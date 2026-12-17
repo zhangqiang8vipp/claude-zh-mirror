@@ -152,3 +152,49 @@ Core Style Rules:
    - Electron/Chromium 会忽略 `--window` 发出的合成事件（`XSendEvent`），而 `--sync` 在 WSLg 下会死等焦点卡死；改用独立虚拟屏 `DISPLAY=:99` + XTest 彻底根治。
 10. **开源/发帖分享前务必脱敏！**
     - 清空 `config.json` 中所有 API Key / SecretKey，清空 `/etc/mihomo/config.yaml` 中固定 IPS 的服务器地址与账密，切勿原样打包上传！
+
+---
+
+## 六、Windows Agent 对接指南（`claude-us` CLI / OpenAI 接口 / MCP）
+
+本机 Windows 内的其他 Agent 或终端脚本可直接把美区 `:99` Claude Desktop 当成串行排队的「高智商纯美外脑」调用，内置**规则级局部提取 + 原位拼接**：
+
+- **纯英文（含全角中文标点自动洗白）**：`0` 次翻译 API 调用，原样直通；
+- **大段英文/代码混夹中文注释或单句**：只抠出中文注释与含中文整句分别走免费机翻与最小化改写，其余 95%+ 英文与代码结构不动；
+- **回传零回译**：默认原样返回 Claude 英文 Markdown，Agent 直接消费。
+
+### 1. CLI 命令行（推荐给 Windows Agent 直接执行）
+
+已内置启动器 [cli/claude-us.js](file:///D:/dev/wsl/claude/mirror-ui/cli/claude-us.js) 与 `claude-us.cmd`：
+
+```powershell
+# 直接提问（纯英文 0 API 调用）
+claude-us "Reply concisely: how does MVCC prevent read locks?"
+
+# 附带本地代码文件 + 新开对话（仅局部翻译其中的中文注释）
+claude-us -n -f src/app.js "Review this file for concurrency bugs"
+
+# 管道传入 diff / 日志
+git diff | claude-us "Summarize risks in this diff"
+
+# 测试规则级局部翻译拼接与 API 节省率（不发送）
+claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
+```
+
+### 2. OpenAI 兼容 HTTP 接口（`http://127.0.0.1:18765/v1`）
+
+- 支持 `GET /v1/models` 与 `POST /v1/chat/completions`（流式与非流式均支持）。
+- 模型名填 `claude-desktop-us`（复用上下文）或 `claude-desktop-us-new`（自动 `Ctrl+N` 新开对话）。
+
+### 3. 标准 MCP Server 配置（[cli/mcp-server.js](file:///D:/dev/wsl/claude/mirror-ui/cli/mcp-server.js)）
+
+```json
+{
+  "mcpServers": {
+    "claude-us-desktop": {
+      "command": "node",
+      "args": ["D:\\dev\\wsl\\claude\\mirror-ui\\cli\\mcp-server.js"]
+    }
+  }
+}
+```

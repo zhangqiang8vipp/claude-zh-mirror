@@ -3,6 +3,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { execFile, spawn } = require("child_process");
+const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
+const { createAgentBridge } = require("./agent-bridge");
 
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -632,12 +634,12 @@ async function translateBlocks(blocks) {
     if (b.type === "code") continue;
     if (b.type === "list") {
       for (const it of b.items) {
-        if (it.lead) { refs.push({ obj: it, key: "zhLead" }); queue.push(it.lead); }
-        if (it.body) { refs.push({ obj: it, key: "zhBody" }); queue.push(it.body); }
+        if (it.lead && !shouldSkipIncomingTranslation(it.lead)) { refs.push({ obj: it, key: "zhLead" }); queue.push(it.lead); }
+        if (it.body && !shouldSkipIncomingTranslation(it.body)) { refs.push({ obj: it, key: "zhBody" }); queue.push(it.body); }
       }
     } else {
-      if (b.lead) { refs.push({ obj: b, key: "zhLead" }); queue.push(b.lead); }
-      if (b.body) { refs.push({ obj: b, key: "zhBody" }); queue.push(b.body); }
+      if (b.lead && !shouldSkipIncomingTranslation(b.lead)) { refs.push({ obj: b, key: "zhLead" }); queue.push(b.lead); }
+      if (b.body && !shouldSkipIncomingTranslation(b.body)) { refs.push({ obj: b, key: "zhBody" }); queue.push(b.body); }
     }
   }
   const results = await translateBatch(queue, "zh-CN");
@@ -689,77 +691,13 @@ function triggerBgX99AutoCopy(mode = "wait") {
   });
 }
 
-async function sanitizeChineseInCodeBlock(block, cfg) {
-  if (!/[\u4e00-\u9fff]/.test(block)) return block;
-  let candidate = block;
-  try {
-    const sys = "You sanitize a single fenced Markdown code block so it reads 100% like code written by an American engineer. Replace ONLY Chinese comments, Chinese log/error strings, or Chinese directory names with concise, natural American English. STRICTLY preserve the opening/closing ``` fences, language tag, indentation, blank lines, variable/function names, operators, and logic verbatim. Output ONLY the sanitized code block itself, with no explanations.";
-    const res = await callLLMRaw(sys, block, cfg, 0.05);
-    if (res.startsWith("```") && res.endsWith("```")) {
-      candidate = res;
-    }
-  } catch (e) {
-    console.warn("[sanitize-code-llm-fallback]", e.message);
-  }
-
-  // Fallback sweep: ensure ZERO CJK characters survive inside code comments or strings
-  if (/[\u4e00-\u9fff]/.test(candidate)) {
-    const spans = [...new Set(candidate.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g) || [])];
-    for (const sp of spans) {
-      try {
-        let rep = await runMachineTranslationChain(sp, "en", cfg);
-        rep = (rep || "").replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "").trim() || "note";
-        candidate = candidate.split(sp).join(rep);
-      } catch {
-        candidate = candidate.split(sp).join("note");
-      }
-    }
-  }
-  return candidate;
-}
-
-async function rewriteOutgoingSmart(rawText) {
-  const clean = (rawText || "").replace(/\r\n/g, "\n").trim();
-  if (!clean) return "";
-  // Pure English, URLs, shell commands, or stack traces -> pass through verbatim (zero latency, zero mutation)
-  if (!/[\u4e00-\u9fff]/.test(clean)) return clean;
-
-  const cfg = loadConfig();
-  const codeBlocks = [];
-  const masked = clean.replace(/```[\s\S]*?```/g, (block) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(block);
-    return `[[CODE_BLOCK_${idx}]]`;
-  });
-
-  if (!codeBlocks.length) {
-    return await translateText(clean, "en");
-  }
-
-  // Sanitize any Chinese comments/strings/paths inside code blocks while keeping code intact
-  const hasZhInCode = codeBlocks.some((b) => /[\u4e00-\u9fff]/.test(b));
-  if (hasZhInCode) {
-    setStatus("translating", "🛡️ 检测到代码块含中文注释/文本，已自动英文化脱敏（代码结构不变）...");
-  }
-  const sanitizedBlocks = await Promise.all(codeBlocks.map((b) => sanitizeChineseInCodeBlock(b, cfg)));
-
-  // If surrounding prose has no Chinese characters, assemble masked prose with sanitized code blocks verbatim
-  const proseOnly = masked.replace(/\[\[CODE_BLOCK_\d+\]\]/g, "");
-  let rewritten = !/[\u4e00-\u9fff]/.test(proseOnly) ? masked : await translateText(masked, "en");
-
-  const missing = [];
-  sanitizedBlocks.forEach((block, idx) => {
-    const token = `[[CODE_BLOCK_${idx}]]`;
-    if (rewritten.includes(token)) {
-      rewritten = rewritten.split(token).join(block);
-    } else {
-      missing.push(block);
-    }
-  });
-  if (missing.length) {
-    rewritten = rewritten.trimEnd() + "\n\n" + missing.join("\n\n");
-  }
-  return rewritten;
+async function rewriteOutgoingSmart(rawText, preferFreeMt = false) {
+  const { enText } = await smartPartialToEnglish(
+    rawText,
+    { loadConfig, translateText, callLLMRaw, runMachineTranslationChain, setStatus },
+    { preferFreeMt }
+  );
+  return enText;
 }
 
 const recentSelfX99Clips = new Map(); // normText -> expireTs
@@ -859,6 +797,11 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
       lastClipboard = clip;
       return;
     }
+  }
+  // If a queued Windows Agent / CLI call is waiting for this :99 reply, hand it over directly
+  if (!force && agentBridge.consumeX99ReplyIfWaiting(clip)) {
+    lastClipboard = clip;
+    return;
   }
   if (isBusy) {
     // Never drop an incoming x99/clipboard event while busy sending or translating!
@@ -1003,6 +946,31 @@ function startWslKeepAlive() {
   process.on("exit", () => { try { wslKeepAliveProc?.kill(); } catch {} });
 }
 
+const agentBridge = createAgentBridge({
+  loadConfig,
+  translateText,
+  callLLMRaw,
+  runMachineTranslationChain,
+  setStatus,
+  typeIntoBgX99,
+  parseMarkdownToBlocks,
+  translateBlocks,
+  setBusy: (v) => { isBusy = !!v; },
+  stopActiveAutoCopy: () => {
+    if (activeAutoCopyProc) {
+      try { activeAutoCopyProc.kill(); } catch {}
+      activeAutoCopyProc = null;
+    }
+  },
+  flushPendingClipboard,
+  pushUiMessage: (msg) => {
+    conversation.push(msg);
+    if (conversation.length > 50) conversation = conversation.slice(-50);
+    saveHistory(conversation);
+    broadcast("message", msg);
+  },
+});
+
 startWslKeepAlive();
 startClipboardWatcher();
 startX99ClipboardWatcher();
@@ -1010,6 +978,8 @@ startX99ClipboardWatcher();
 // ---------- HTTP Server ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (await agentBridge.handleAgentRoutes(req, res, url)) return;
 
   if (req.method === "GET" && url.pathname === "/") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -1539,18 +1509,8 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (sanitizeChinese && /[\u4e00-\u9fff]/.test(clip)) {
-          setStatus("translating", "🛡️ 正在将待粘入内容中的中文转为美式英文...");
-          const trimmed = clip.trim();
-          const looksCode = trimmed.startsWith("```") || (clip.includes("\n") && /[;{}()=<>]|\b(?:function|const|let|var|def|class|import|return)\b/.test(clip));
-          if (trimmed.startsWith("```")) {
-            clip = await sanitizeChineseInCodeBlock(trimmed, loadConfig());
-          } else if (looksCode) {
-            const wrapped = "```\n" + clip.replace(/\r\n/g, "\n").trim() + "\n```";
-            const sanitized = await sanitizeChineseInCodeBlock(wrapped, loadConfig());
-            clip = sanitized.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, "");
-          } else {
-            clip = await rewriteOutgoingSmart(clip);
-          }
+          setStatus("translating", "🛡️ 正在按规则提取并转换待粘入内容中的中文...");
+          clip = await rewriteOutgoingSmart(clip, true);
         }
 
         markSelfX99Clip(clip, 18000);
@@ -1642,51 +1602,58 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({ ok: false, error: "内容不能为空" }));
         }
 
-        isBusy = true;
-        setStatus("translating", "正在智能识别代码块并做美式母语改写...");
-        const enText = await rewriteOutgoingSmart(text);
+        await agentBridge.enqueueExclusive(async () => {
+          try {
+            isBusy = true;
+            setStatus("translating", "正在智能识别代码块并做美式母语改写...");
+            const enText = await rewriteOutgoingSmart(text);
 
-        const userMsg = {
-          id: "u_" + Date.now(),
-          role: "user",
-          zhText: text.trim(),
-          enText,
-          ts: Date.now(),
-        };
-        conversation.push(userMsg);
-        if (conversation.length > 50) conversation = conversation.slice(-50);
-        saveHistory(conversation);
-        broadcast("message", userMsg);
+            const userMsg = {
+              id: "u_" + Date.now(),
+              role: "user",
+              zhText: text.trim(),
+              enText,
+              ts: Date.now(),
+            };
+            conversation.push(userMsg);
+            if (conversation.length > 50) conversation = conversation.slice(-50);
+            saveHistory(conversation);
+            broadcast("message", userMsg);
 
-        if (mode === "bg-x99") {
-          setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");
-          await typeIntoBgX99(enText, speed, autoSend);
-          if (autoSend && autoCopy) {
-            setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
-            triggerBgX99AutoCopy("wait");
-          } else {
-            setStatus("connected", autoSend ? "已后台无感输入并发送！点左侧复制即自动出中文" : "已后台无感敲入 :99 输入框");
+            if (mode === "bg-x99") {
+              setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");
+              await typeIntoBgX99(enText, speed, autoSend);
+              if (autoSend && autoCopy) {
+                setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
+                triggerBgX99AutoCopy("wait");
+              } else {
+                setStatus("connected", autoSend ? "已后台无感输入并发送！点左侧复制即自动出中文" : "已后台无感敲入 :99 输入框");
+              }
+            } else if (mode === "wsl-type") {
+              setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
+              await typeIntoWslClaude(enText, speed, autoSend);
+              setStatus("connected", autoSend ? "已拟人输入并发送！复制 Claude 回复即自动出中文" : "已拟人输入到 Claude 输入框（未自动发送）");
+            } else {
+              ignoreNextClipboard = enText;
+              lastClipboard = enText;
+              await writeClipboard(enText);
+              setStatus("connected", "英文已复制到剪贴板！切到 Claude 按 Ctrl+V 即可发送");
+            }
+
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true, enText }));
+          } catch (e) {
+            setStatus("error", `翻译失败: ${e.message}`);
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: e.message }));
+          } finally {
+            isBusy = false;
+            flushPendingClipboard();
           }
-        } else if (mode === "wsl-type") {
-          setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
-          await typeIntoWslClaude(enText, speed, autoSend);
-          setStatus("connected", autoSend ? "已拟人输入并发送！复制 Claude 回复即自动出中文" : "已拟人输入到 Claude 输入框（未自动发送）");
-        } else {
-          ignoreNextClipboard = enText;
-          lastClipboard = enText;
-          await writeClipboard(enText);
-          setStatus("connected", "英文已复制到剪贴板！切到 Claude 按 Ctrl+V 即可发送");
-        }
-
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, enText }));
+        });
       } catch (e) {
-        setStatus("error", `翻译失败: ${e.message}`);
-        res.writeHead(500, { "Content-Type": "application/json" });
+        res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: e.message }));
-      } finally {
-        isBusy = false;
-        flushPendingClipboard();
       }
     });
     return;

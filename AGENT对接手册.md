@@ -1,0 +1,225 @@
+# Claude ZH Windows Agent 对接手册（`claude-us` / OpenAI Bridge / MCP）
+
+本手册面向需要在 **Windows 宿主机**内调用纯美区独立虚拟屏 `:99` 中运行的官方 **Claude Desktop** 的开发者、终端脚本与各类本地 AI Agent（如 Claude Code、Codex CLI、Cursor、Antigravity 等）。
+
+通过本套桥接能力，Windows 侧调用方无需自己操控鼠标或污染 Windows 剪贴板，只需**一次同步阻塞调用**即可把问题送入美区 Claude Desktop，并在 Claude 回复完毕后**自动把完整 Markdown 原样拿回**。
+
+---
+
+## 一、回复是如何自动“拿回”的？（全链路原理）
+
+所有调用统一经过 [agent-bridge.js](./agent-bridge.js) 中的串行调度器（`enqueueExclusive`）与状态机执行，完整闭环如下：
+
+```text
+Windows 调用方（CLI / HTTP / MCP）
+   │
+   ▼  1. 读取 :99 剪贴板基线（GET http://127.0.0.1:18766/clipboard）
+      全程只读 WSL :99 X11 内存，绝对不碰 Windows 宿主机剪贴板
+   │
+   ▼  2. 规则级局部提取与原位拼接（partial-translate.js -> smartPartialToEnglish）
+      - 纯英文：0 次翻译 API 调用，原文直通
+      - 仅含全角中文标点（如 ，。？（））：0 次 API 调用，本地清洗后直通
+      - 中英/代码混排：保留代码块、行内代码、URL、路径、英文句段，仅将中文短语与含中文整句送往翻译并在原位拼接
+   │
+   ▼  3. （可选）新开对话 + 拟人送入 :99 输入框
+      - 若传了 `-n` / `newChat: true` / `claude-desktop-us-new`，先对 :99 发送 Ctrl+N
+      - 调用后台拟人输入/粘贴脚本将组装好的英文送入 :99 中的 Claude Desktop 并回车
+   │
+   ▼  4. 等待流式输出结束并点击官方 Copy 图标
+      - 后台启动 WSL 内 `x99-auto-copy.py wait`
+      - 持续监测 :99 画面，待 Claude 生成彻底静止后自动移动鼠标点击该条回复底部的官方 Copy 按钮
+   │
+   ▼  5. 双通道秒级捕获回复并回传给调用方
+      - 主通道：`x99-clip-watch.py`（XFixes 事件驱动，零轮询）通过 SSE 实时唤醒 `consumeX99ReplyIfWaiting`
+      - 兜底通道：`x99-auto-copy.py wait` 退出后 220ms 再读一次 `GET /clipboard` 与第 1 步基线比对
+      - 捕获到新文本后按参数决定原样返回英文 Markdown（默认）或按块译回中文（`--zh`），直接写入调用方 stdout / HTTP JSON 响应
+```
+
+### 核心保障机制
+- **防并发撞车**：多个脚本或 Agent 并发请求时，`enqueueExclusive` 会自动按先后顺序排队执行，并在返回字段中给出 `queueWaitMs`。
+- **防宿主机剪贴板串扰**：整个提问、复制、回传均在 `:99` 虚拟屏 X11 内存剪贴板中完成，不影响你正在 Windows 上 Ctrl+C / Ctrl+V 工作。
+- **默认零回译省流**：AI Agent 本身可直接理解高质量英文输出，因此默认原样返回 Claude 的英文 Markdown，避免额外回译损耗与格式失真。
+
+---
+
+## 二、多轮对话控制规则
+
+| 场景 | CLI 参数 | OpenAI 模型名 | `/api/agent/ask` 参数 | 行为说明 |
+| --- | --- | --- | --- | --- |
+| **开启新话题** | `-n` 或 `--new` | `claude-desktop-us-new` | `"newChat": true` | 发送前先在 `:99` 按 `Ctrl+N` 新建会话，隔离历史上下文 |
+| **同窗口连续追问** | **不传 `-n`**（默认） | `claude-desktop-us` | `"newChat": false`（默认） | 直接复用 `:99` 当前已打开的 Claude 会话继续追问，天然保留完整上下文且不占额外历史 Token |
+| **仅重置会话不提问** | `--reset` | — | `POST /api/agent/new-chat` | 在 `:99` 触发一次 `Ctrl+N` 并立即返回，便于批处理脚本开局清场 |
+
+---
+
+## 三、完整可运行示例
+
+### 1. PowerShell 终端多轮对话并“拿回”结果到变量
+
+```powershell
+# 第 1 轮：加 -n 开启新对话，等待 Claude 答完后直接把英文 Markdown 拿回存入 $r1
+$r1 = claude-us -n "Design a minimal token-bucket rate limiter in Go. Output code only."
+Write-Host "=== 第 1 轮拿回结果 ==="
+Write-Host $r1
+
+# 第 2 轮：不加 -n，在同一个会话中接着追问（中英混排时只局部翻译中文句子，Go 代码与术语保留）
+$r2 = claude-us "如果 QPS 到 10w，上面的 Mutex 会成瓶颈吗？Give a lock-free alternative if needed."
+Write-Host "=== 第 2 轮追问结果 ==="
+Write-Host $r2
+
+# 第 3 轮：用 -f 附带本地代码文件（可传多个 -f），并加 --zh 把结论译回简体中文
+$r3 = claude-us -f D:\dev\project\limiter.go --zh "检查这个文件是否有并发竞态或时钟回拨问题"
+Write-Host "=== 第 3 轮中文审查结果 ==="
+Write-Host $r3
+```
+
+### 2. 管道传入 Git Diff / 日志 + 省流预览 + 结构化 JSON
+
+```powershell
+# 管道传给 claude-us 自动封装为 fenced code block，并开启 -v 输出耗时与省流统计（到 stderr）
+git diff HEAD~1 | claude-us -v "Review this diff for regressions and edge cases"
+
+# 仅在本地测试“规则级局部翻译 + 原位拼接”的效果与省流比例（不发送到 :99）
+claude-us --dry-run --json "Explain MVCC（PostgreSQL）in 2 sentences，重点讲快照隔离！"
+
+# 实际发送并拿回完整结构化 JSON（stdout 输出合法 JSON）
+$res = claude-us --json "Explain why this lock deadlocks" | ConvertFrom-Json
+$res.promptEn          # 实际送入美区 Claude 的最终英文提示词
+$res.reply             # 拿回的 Claude 完整回复
+$res.stats.mode        # "passthrough-0-api" | "punct-clean-0-api" | "partial-stitch"
+$res.stats.savedRatio  # 节省字符比例（0 ~ 1）
+$res.stats.apiCalls    # 消耗翻译 API 次数（纯英文或仅清洗全角标点时为 0）
+$res.queueWaitMs       # 串行排队耗时（毫秒）
+$res.elapsedMs         # 本次端到端总耗时（毫秒）
+```
+
+> **常用 CLI 选项速查**（随时可通过 `claude-us --help`、`claude-us help`、`claude-us -?`、`claude-us /?` 查看）：
+> - `-f, --file <path>`：附带本地文件（可多次指定）
+> - `-n, --new`：先新开对话再提问
+> - `--zh`：将回复翻译回简体中文（默认直接输出原始英文）
+> - `--json`：输出完整 JSON 响应与统计
+> - `--dry-run`：仅预览局部翻译结果与省流统计，不发送
+> - `--reset`：仅在 `:99` 新开对话并退出
+> - `--llm`：对中文描述优先使用大模型池润色（默认优先省流拼接/免费机翻）
+> - `--timeout <sec>`：超时秒数（默认 `180`，合法范围限制对应服务端 `15~300` 秒）
+> - `-v, --verbose`：在 `stderr` 打印耗时与省流遥测，不污染 `stdout`
+
+---
+
+### 3. 给其他 AI Agent（Claude Code / Codex / Cursor / Antigravity）的调用提示词
+
+你可以直接把下面一段规则贴进其他项目仓库的 `AGENTS.md` 或你的 Agent 全局提示词中：
+
+```markdown
+当需要借助美区独立环境中的 Claude Desktop 进行代码审计、疑难排查或架构二次复核时，直接调用 Windows CLI `claude-us`：
+- 提问纯英文或仅含极少中文术语时直接传递，工具内部会自动 0-API 直通或规则局部翻译；
+- 新话题使用 `claude-us -n -f <file> "<question>"`，同话题追问省略 `-n`；
+- 命令同步执行并直接在 stdout 返回 Claude 的完整回复文本（加 `--json` 可拿回结构化结果）。
+```
+
+---
+
+### 4. OpenAI 兼容 HTTP 接口（`http://127.0.0.1:18765/v1`）
+
+任何支持自定义 OpenAI Base URL 的客户端、脚本或 Agent 框架都可以零改动接入：
+
+- **Base URL**：`http://127.0.0.1:18765/v1`
+- **模型列表（`GET /v1/models`）**：
+  - `claude-desktop-us`：在当前 `:99` 会话继续对话
+  - `claude-desktop-us-new`：先执行 `Ctrl+N` 新建会话再提问
+- **额外扩展参数**：请求体可附带 `"new_chat": true`、`"return_zh": true`、`"stream": true/false`；非流式响应还额外带有 `claude_zh_stats` 字段。
+
+#### Python（`openai` 官方 SDK）完整示例
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:18765/v1",
+    api_key="local-claude-zh",  # 本机调用无需真实 OpenAI Key
+)
+
+# 1) 非流式新开对话并拿回完整回复
+resp = client.chat.completions.create(
+    model="claude-desktop-us-new",
+    messages=[
+        {"role": "system", "content": "Be concise and factual."},
+        {"role": "user", "content": "List 3 subtle pitfalls in Node.js EventEmitter error handling."},
+    ],
+)
+print("非流式拿回：\n", resp.choices[0].message.content)
+
+# 2) 流式（SSE）在当前会话继续追问
+stream = client.chat.completions.create(
+    model="claude-desktop-us",
+    stream=True,
+    messages=[
+        {"role": "user", "content": "Give a minimal safe pattern for handling uncaught 'error' events."},
+    ],
+)
+for chunk in stream:
+    delta = chunk.choices[0].delta.content
+    if delta:
+        print(delta, end="", flush=True)
+print()
+```
+
+#### Node.js 原生 `fetch` 示例
+
+```javascript
+const r = await fetch("http://127.0.0.1:18765/v1/chat/completions", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    model: "claude-desktop-us-new",
+    messages: [{ role: "user", content: "Explain HTTP 204 vs 205 in two sentences." }],
+  }),
+});
+const data = await r.json();
+console.log(data.choices[0].message.content);
+```
+
+---
+
+### 5. 原生 HTTP REST 接口详情（`127.0.0.1:18765`）
+
+| 端点 | 方法 | 请求体参数 | 返回 JSON 主要字段 |
+| --- | --- | --- | --- |
+| `/api/agent/ask` | `POST` | `prompt`（必填）、`newChat`（bool）、`returnZh`（bool）、`preferFreeMt`（bool，默认 `true`）、`speed`（`"slow"` \| `"natural"` \| `"fast"`，默认 `"fast"`）、`timeoutMs`（`15000`~`300000`，默认 `180000`）、`syncUi`（bool，默认 `true`） | `ok`, `reply`, `replyEn`, `replyZh`（仅 `returnZh=true` 时返回）, `promptEn`, `stats`, `queueWaitMs`, `elapsedMs` |
+| `/api/agent/new-chat` | `POST` | 无需请求体 | `{ "ok": true }` |
+| `/api/agent/translate-preview` | `POST` | `prompt`、`preferFreeMt`（默认 `true`） | `{ "ok": true, "promptEn": "...", "stats": { ... } }` |
+
+---
+
+### 6. 标准 MCP Server 配置（[cli/mcp-server.js](./cli/mcp-server.js)）
+
+支持在 Claude Desktop、Cursor、Antigravity 等支持 stdio MCP 协议的宿主中挂载以下配置：
+
+```json
+{
+  "mcpServers": {
+    "claude-us-desktop": {
+      "command": "node",
+      "args": ["D:\\dev\\wsl\\claude\\mirror-ui\\cli\\mcp-server.js"]
+    }
+  }
+}
+```
+
+暴露的 3 个标准 MCP 工具：
+1. `ask_us_claude`：向美区 `:99` Claude Desktop 提问并等待拿回结果（支持 `prompt`、`newChat`、`returnZh`、`preferFreeMt`、`timeoutMs`）。
+2. `new_us_claude_chat`：在 `:99` 开启一条全新的 Claude 对话。
+3. `preview_us_english_prompt`：仅预览规则级局部翻译拼接结果与省流比例（不发送到 `:99`）。
+
+---
+
+## 四、常见问题排查
+
+1. **首次调用时桌面客户端没打开怎么办？**
+   - 直接运行 `claude-us` 会自动检测 `http://127.0.0.1:18765/api/vnc-ready`；若服务端尚未运行，CLI 会自动后台拉起 `server.js` 并等待就绪，无需手动提前双击图标。
+2. **提问长代码审计时等待时间超过 3 分钟触发超时？**
+   - 通过 `--timeout 300`（最长支持 `300` 秒）延长等待；或在本地使用 `--dry-run` 确认输入长度和拼接结果后再送入。
+3. **如何判断是排队等太久还是 Claude 生成慢？**
+   - 调用 CLI 时加 `-v`（或 `--json`）查看 `queue=<N>ms elapsed=<M>ms`：`queueWaitMs` 是前面并发请求占用串行锁的等待时间，`elapsedMs - queueWaitMs` 则是本次请求在美区 `:99` 实际输入、生成、复制并拿回的耗时。
+4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道健康度？**
+   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `8 / 8`）。

@@ -157,6 +157,8 @@ Core Style Rules:
 
 ## 六、Windows Agent 对接指南（`claude-us` CLI / OpenAI 接口 / MCP）
 
+> 完整工作原理（如何自动等回复并从 `:99` 原样拿回、多轮对话控制）及 PowerShell / Python / OpenAI SDK / Agent 提示词 / REST / MCP 全套实战示例，请直接查阅独立文档：[**AGENT对接手册.md**](./AGENT对接手册.md)（命令行也可随时执行 `claude-us --help` 查看用法）。
+
 本机 Windows 内的其他 Agent 或终端脚本可直接把美区 `:99` Claude Desktop 当成串行排队的「高智商纯美外脑」调用，内置**规则级局部提取 + 原位拼接**：
 
 - **纯英文（含全角中文标点自动洗白）**：`0` 次翻译 API 调用，原样直通；

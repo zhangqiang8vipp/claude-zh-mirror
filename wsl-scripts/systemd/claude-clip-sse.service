@@ -1,0 +1,16 @@
+[Unit]
+Description=Claude :99 X11 XFixes Zero-Polling Clipboard SSE Bridge (18766)
+After=claude-vnc.service
+Wants=claude-vnc.service
+
+[Service]
+Type=simple
+User=claude
+Group=claude
+Environment=DISPLAY=:99
+ExecStart=/usr/local/bin/x99-clip-watch.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

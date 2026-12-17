@@ -1,0 +1,981 @@
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { execFile, spawn } = require("child_process");
+
+const PORT = Number(process.env.PORT || 18765);
+const PUBLIC_DIR = path.join(__dirname, "public");
+const CONFIG_PATH = path.join(__dirname, "config.json");
+
+function loadConfig() {
+  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); } catch { return { engine: "google-batch", llm: {} }; }
+}
+
+// ---------- Zero-CPU Event-Driven Clipboard Helpers (Win32 WM_CLIPBOARDUPDATE via 5KB clip-watch.exe) ----------
+const CLIP_EXE = path.join(__dirname, "clip-watch.exe");
+
+function readClipboardFast() {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      execFile(CLIP_EXE, ["--get"], { windowsHide: true, timeout: 3000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+        if (err || !stdout) return resolve("");
+        try { resolve(Buffer.from(stdout.trim(), "base64").toString("utf8")); } catch { resolve(""); }
+      });
+    } else {
+      resolve("");
+    }
+  });
+}
+
+function writeClipboard(text) {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      const b64 = Buffer.from(text, "utf8").toString("base64");
+      execFile(CLIP_EXE, ["--set", b64], { windowsHide: true, timeout: 3000 }, () => resolve());
+    } else if (process.platform === "darwin") {
+      const child = execFile("pbcopy", [], () => resolve());
+      child.stdin.write(text, "utf8");
+      child.stdin.end();
+    } else {
+      const child = execFile("xclip", ["-selection", "clipboard", "-i"], () => resolve());
+      child.stdin.write(text, "utf8");
+      child.stdin.end();
+    }
+  });
+}
+
+// ---------- State ----------
+let sseClients = new Set();
+let conversation = [];
+let currentStatus = { state: "connected", detail: "仅监听 WSL 复制（0% CPU）· 按 Alt+R 可强制翻译当前剪贴板" };
+let lastClipboard = "";
+let ignoreNextClipboard = "";
+let autoWatch = true;
+let wslOnly = true;
+let isBusy = false;
+
+function broadcast(event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) {
+    try { res.write(payload); } catch {}
+  }
+}
+
+function setStatus(state, detail) {
+  currentStatus = { state, detail, ts: Date.now() };
+  broadcast("status", currentStatus);
+}
+
+// ---------- Markdown Parser (Preserves Headings, Bold Lead-ins, Lists, Quotes, Code Blocks) ----------
+function splitBoldLead(line) {
+  const m = line.match(/^\*\*(.+?)\*\*\s*(.*)$/);
+  if (m) return { lead: m[1].trim(), body: m[2].trim() };
+  return { lead: "", body: line.trim() };
+}
+
+function parseMarkdownToBlocks(md) {
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code block
+    const fence = line.match(/^```([\w+-]*)\s*$/);
+    if (fence) {
+      const lang = fence[1] || "";
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push({ type: "code", lang, text: codeLines.join("\n") });
+      continue;
+    }
+
+    // Blank line
+    if (!line.trim()) { i++; continue; }
+
+    // Heading
+    const hm = line.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) {
+      blocks.push({ type: "heading", level: hm[1].length, lead: "", body: hm[2].trim() });
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(line)) {
+      const qLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^>\s?/, ""));
+        i++;
+      }
+      blocks.push({ type: "quote", lead: "", body: qLines.join("\n").trim() });
+      continue;
+    }
+
+    // Unordered or Ordered List
+    if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
+      const ordered = /^\s*\d+\.\s+/.test(line);
+      const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+        const cleaned = lines[i].replace(/^\s*([-*+]|\d+\.)\s+/, "").trim();
+        items.push(splitBoldLead(cleaned));
+        i++;
+      }
+      blocks.push({ type: "list", ordered, items });
+      continue;
+    }
+
+    // Paragraph (merge consecutive plain lines)
+    const pLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i]) &&
+      !/^#{1,6}\s+/.test(lines[i]) &&
+      !/^>\s?/.test(lines[i]) &&
+      !/^\s*([-*+]|\d+\.)\s+/.test(lines[i])
+    ) {
+      pLines.push(lines[i].trim());
+      i++;
+    }
+    const para = pLines.join(" ");
+    if (para) blocks.push({ type: "p", ...splitBoldLead(para) });
+  }
+
+  return blocks;
+}
+
+// ---------- Provider-Level Round-Robin LLM Translation (1 fail -> immediately skip to NEXT provider) ----------
+let llmProviderCursor = 0;
+const llmModelCursors = new Map();
+
+function buildLLMPrompt(targetLang, textLength = 0) {
+  if (targetLang !== "en") {
+    return [
+      "You are a senior bilingual technical translator.",
+      "Translate the English text into natural, fluent, idiomatic Simplified Chinese.",
+      "Rules:",
+      "- Preserve every [99420] separator marker verbatim on its own line if present.",
+      "- Keep code identifiers, library names, CLI flags, and technical terms accurate and natural for Chinese developers.",
+      "- Output ONLY the Chinese translation, no explanations."
+    ].join("\n");
+  }
+
+  // Calibrated human-like imperfection roll (controlled in code so it's naturally balanced, never overdone):
+  // ~75% clean natural US English | ~15% fast-casual typing (lowercase/no trailing period) | ~10% 1 tiny realistic typo on a common word
+  const roll = Math.random();
+  let humanSpice = "- Keep spelling and grammar clean and natural.";
+  if (roll < 0.12 && textLength >= 15) {
+    humanSpice = "- To sound naturally human, include AT MOST ONE subtle, realistic fast-typing typo on an ordinary non-technical English word (e.g. 'becuase', 'definately', 'seperate', 'recieve', 'occured', 'wiht', or a missing apostrophe like 'dont'). NEVER misspell code, identifiers, commands, file paths, URLs, numbers, or technical terms.";
+  } else if (roll < 0.28) {
+    humanSpice = "- Write with a relaxed, fast-typing US developer vibe: you may skip the trailing period, start a short follow-up lowercase, or use natural casual contractions/shorthand (gonna, kinda, btw, tbh, rn) where it fits naturally.";
+  }
+
+  return [
+    "Rewrite the user's Chinese message into 100% authentic, natural American English—exactly how a native US software engineer in New York or San Francisco chats with Claude.",
+    "",
+    "Core Style Rules:",
+    "1. Think from first principles in US English; NEVER translate word-for-word or mirror Chinese topic-comment syntax.",
+    "2. Match length and casualness to the input: if the Chinese is a short casual follow-up (e.g. '不行，还是报错' or '换个思路'), keep the English equally short and punchy (e.g. 'Nope, still throwing an error.' or 'Let's try another angle.').",
+    "3. Drop stiff/over-polite Chinglish openers ('Please help me to...', 'I want to ask you...', 'Can you kindly...', 'Please give me some suggestions about...'). Use natural US openers ('Can you spin up...', 'What's the cleanest way to...', 'Walk me through...', 'How do I...', 'Let's fix...').",
+    "4. Use natural American contractions (I'm, don't, can't, won't, it's, let's, what's) and US spelling (optimize, behavior, color, analyze, canceled).",
+    "5. Avoid both Chinglish and robotic AI-slop ('delve into', 'utilize', 'in terms of', 'it is worth noting', 'carry out', 'bring about'). Prefer plain, direct American verbs (use, fix, tweak, figure out, break down, tighten up, handle).",
+    "6. Keep all code snippets, error messages, CLI flags, file paths, product names, and URLs 100% verbatim.",
+    "7. Natural human typing balance:",
+    humanSpice,
+    "8. Output ONLY the final English message. No quotes, no explanations, no extra commentary."
+  ].join("\n");
+}
+
+async function callSingleLLMProvider(provider, text, targetLang) {
+  const models = provider.models || [];
+  if (!models.length) throw new Error(`No models configured for ${provider.name}`);
+
+  // Pick 1 model for this provider turn (rotates across future turns, never retries another model on same failing provider)
+  const mIdx = llmModelCursors.get(provider.name) || 0;
+  llmModelCursors.set(provider.name, (mIdx + 1) % models.length);
+  const m = typeof models[mIdx] === "string" ? { id: models[mIdx] } : models[mIdx];
+
+  const payload = {
+    model: m.id,
+    temperature: targetLang === "en" ? 0.35 : 0.1,
+    messages: [
+      { role: "system", content: buildLLMPrompt(targetLang, text.length) },
+      { role: "user", content: text },
+    ],
+  };
+  if (m.reasoningEffort) payload.reasoning_effort = m.reasoningEffort;
+
+  const res = await fetch(`${provider.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${provider.apiKey}` },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (!res.ok) throw new Error(`${provider.name}/${m.id} HTTP ${res.status}`);
+  const data = await res.json();
+  const out = (data.choices?.[0]?.message?.content || "").trim();
+  if (!out) throw new Error(`${provider.name}/${m.id} empty content`);
+  console.log(`[trans:${targetLang}] via LLM ${provider.name} (${m.id})`);
+  return out;
+}
+
+async function translateWithLLMPool(text, targetLang, cfg) {
+  const providers = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length);
+  if (!providers.length && cfg.llm?.apiKey) {
+    providers.push({
+      name: "default-llm",
+      baseUrl: cfg.llm.baseUrl,
+      apiKey: cfg.llm.apiKey,
+      models: [{ id: cfg.llm.model || "qwen/qwen3.8-27b", reasoningEffort: cfg.llm.reasoningEffort }],
+    });
+  }
+  if (!providers.length) throw new Error("No LLM providers configured");
+
+  // Round-robin start provider; on failure immediately move to NEXT provider
+  const start = llmProviderCursor % providers.length;
+  llmProviderCursor = (start + 1) % providers.length;
+
+  let lastErr = null;
+  for (let i = 0; i < providers.length; i++) {
+    const prov = providers[(start + i) % providers.length];
+    try {
+      return await callSingleLLMProvider(prov, text, targetLang);
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[llm-skip-provider] ${prov.name} failed (${e.message}) -> switching to next provider`);
+    }
+  }
+  throw lastErr || new Error("All LLM providers failed");
+}
+
+// ---------- Domestic Ultra-Fast Free MT Engines (30-80ms CN Direct, Zero Dependencies) ----------
+function hmacSha256(key, msg, encoding) {
+  return crypto.createHmac("sha256", key).update(msg, "utf8").digest(encoding);
+}
+
+// 1. Tencent Cloud TMT (5M chars/month free) - TC3-HMAC-SHA256
+async function translateTencent(text, targetLang, cfg) {
+  const host = "tmt.tencentcloudapi.com";
+  const service = "tmt";
+  const action = "TextTranslate";
+  const version = "2018-03-21";
+  const timestamp = Math.floor(Date.now() / 1000);
+  const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const payload = JSON.stringify({
+    SourceText: text,
+    Source: "auto",
+    Target: targetLang === "en" ? "en" : "zh",
+    ProjectId: 0,
+  });
+  const hashedPayload = crypto.createHash("sha256").update(payload, "utf8").digest("hex");
+  const canonicalRequest = `POST\n/\n\ncontent-type:application/json; charset=utf-8\nhost:${host}\n\ncontent-type;host\n${hashedPayload}`;
+  const credentialScope = `${date}/${service}/tc3_request`;
+  const stringToSign = `TC3-HMAC-SHA256\n${timestamp}\n${credentialScope}\n${crypto.createHash("sha256").update(canonicalRequest, "utf8").digest("hex")}`;
+  const kDate = hmacSha256("TC3" + cfg.secretKey, date);
+  const kService = hmacSha256(kDate, service);
+  const kSigning = hmacSha256(kService, "tc3_request");
+  const signature = hmacSha256(kSigning, stringToSign, "hex");
+  const auth = `TC3-HMAC-SHA256 Credential=${cfg.secretId}/${credentialScope}, SignedHeaders=content-type;host, Signature=${signature}`;
+
+  const res = await fetch(`https://${host}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      Host: host,
+      "X-TC-Action": action,
+      "X-TC-Version": version,
+      "X-TC-Timestamp": String(timestamp),
+      "X-TC-Region": cfg.region || "ap-beijing",
+      Authorization: auth,
+    },
+    body: payload,
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (data?.Response?.TargetText) return data.Response.TargetText.trim();
+  throw new Error(data?.Response?.Error?.Message || "Tencent TMT error");
+}
+
+// 2. Volcengine Translate (2M chars/month free) - HMAC-SHA256 v4
+async function translateVolcengine(text, targetLang, cfg) {
+  const host = "translate.volcengineapi.com";
+  const region = "cn-north-1";
+  const service = "translate";
+  const query = "Action=TranslateText&Version=2020-06-01";
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const shortDate = amzDate.slice(0, 8);
+  const body = JSON.stringify({
+    TargetLanguage: targetLang === "en" ? "en" : "zh",
+    TextList: [text],
+  });
+  const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
+  const canonicalHeaders = `content-type:application/json\nhost:${host}\nx-content-sha256:${bodyHash}\nx-date:${amzDate}\n`;
+  const signedHeaders = "content-type;host;x-content-sha256;x-date";
+  const canonicalReq = `POST\n/\n${query}\n${canonicalHeaders}\n${signedHeaders}\n${bodyHash}`;
+  const scope = `${shortDate}/${region}/${service}/request`;
+  const strToSign = `HMAC-SHA256\n${amzDate}\n${scope}\n${crypto.createHash("sha256").update(canonicalReq, "utf8").digest("hex")}`;
+  const kDate = hmacSha256(cfg.secretAccessKey, shortDate);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "request");
+  const sig = hmacSha256(kSigning, strToSign, "hex");
+  const auth = `HMAC-SHA256 Credential=${cfg.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${sig}`;
+
+  const res = await fetch(`https://${host}/?${query}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Host: host,
+      "X-Date": amzDate,
+      "X-Content-Sha256": bodyHash,
+      Authorization: auth,
+    },
+    body,
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (data?.TranslationList?.[0]?.Translation) return data.TranslationList[0].Translation.trim();
+  throw new Error(data?.ResponseMetadata?.Error?.Message || "Volcengine error");
+}
+
+// 3. Baidu Translate (1M chars/month free for verified accounts) - MD5
+async function translateBaidu(text, targetLang, cfg) {
+  const salt = String(Date.now());
+  const sign = crypto.createHash("md5").update(cfg.appId + text + salt + cfg.secretKey, "utf8").digest("hex");
+  const params = new URLSearchParams({
+    q: text,
+    from: "auto",
+    to: targetLang === "en" ? "en" : "zh",
+    appid: cfg.appId,
+    salt,
+    sign,
+  });
+  const res = await fetch("https://fanyi-api.baidu.com/api/trans/vip/translate", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params,
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (Array.isArray(data?.trans_result)) {
+    return data.trans_result.map((x) => x.dst).join("\n").trim();
+  }
+  throw new Error(data?.error_msg || "Baidu Translate error");
+}
+
+// 4. NiuTrans 小牛翻译 (200k chars/day free ~6M/month, never bills)
+async function translateNiuTrans(text, targetLang, cfg) {
+  const res = await fetch("https://api.niutrans.com/NiuTransServer/translation", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from: "auto",
+      to: targetLang === "en" ? "en" : "zh",
+      apikey: cfg.apiKey,
+      src_text: text,
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (data?.tgt_text) return data.tgt_text.trim();
+  throw new Error(data?.error_msg || "NiuTrans error");
+}
+
+// 5. Microsoft Azure Translator (F0 Free Tier: 2M chars/month free)
+async function translateMicrosoft(text, targetLang, cfg) {
+  const to = targetLang === "en" ? "en" : "zh-Hans";
+  const res = await fetch(`https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=${to}`, {
+    method: "POST",
+    headers: {
+      "Ocp-Apim-Subscription-Key": cfg.key,
+      "Ocp-Apim-Subscription-Region": cfg.region || "eastasia",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify([{ Text: text }]),
+    signal: AbortSignal.timeout(8000),
+  });
+  const data = await res.json();
+  if (data?.[0]?.translations?.[0]?.text) return data[0].translations[0].text.trim();
+  throw new Error(data?.error?.message || `Microsoft HTTP ${res.status}`);
+}
+
+async function runMachineTranslationChain(text, targetLang, cfg) {
+  const mt = cfg.mt || {};
+
+  // 1. NiuTrans 小牛 (200k/day free ~6M/month, 475ms CN direct)
+  if (mt.niutrans?.apiKey) {
+    try {
+      const out = await translateNiuTrans(text, targetLang, mt.niutrans);
+      console.log(`[trans:${targetLang}] via niutrans`);
+      return out;
+    } catch (e) { console.warn("[niutrans]", e.message); }
+  }
+
+  // 2. Baidu 百度 (1M/month free, 473ms CN direct)
+  if (mt.baidu?.appId && mt.baidu?.secretKey) {
+    try {
+      const out = await translateBaidu(text, targetLang, mt.baidu);
+      console.log(`[trans:${targetLang}] via baidu`);
+      return out;
+    } catch (e) { console.warn("[baidu]", e.message); }
+  }
+
+  // 3. Microsoft Azure Translator (F0 2M/month free)
+  if (mt.microsoft?.key) {
+    try {
+      const out = await translateMicrosoft(text, targetLang, mt.microsoft);
+      console.log(`[trans:${targetLang}] via microsoft`);
+      return out;
+    } catch (e) { console.warn("[microsoft]", e.message); }
+  }
+
+  // 4. Tencent TMT / Volcengine (optional if configured)
+  if (mt.tencent?.secretId && mt.tencent?.secretKey) {
+    try {
+      const out = await translateTencent(text, targetLang, mt.tencent);
+      console.log(`[trans:${targetLang}] via tencent`);
+      return out;
+    } catch (e) { console.warn("[tencent]", e.message); }
+  }
+  if (mt.volcengine?.accessKeyId && mt.volcengine?.secretAccessKey) {
+    try {
+      const out = await translateVolcengine(text, targetLang, mt.volcengine);
+      console.log(`[trans:${targetLang}] via volcengine`);
+      return out;
+    } catch (e) { console.warn("[volcengine]", e.message); }
+  }
+
+  // 5. Google Chrome Extension endpoint (clients5.google.com — free, ~700ms)
+  try {
+    const u1 = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${targetLang}&q=${encodeURIComponent(text)}`;
+    const r1 = await fetch(u1, { signal: AbortSignal.timeout(10000) });
+    if (r1.ok) {
+      const d1 = await r1.json();
+      if (Array.isArray(d1) && d1.length > 0) {
+        const out = Array.isArray(d1[0]) ? d1.map((x) => (Array.isArray(x) ? x[0] : x)).join("") : d1.join("");
+        if (out && out.trim()) {
+          console.log(`[trans:${targetLang}] via google-clients5`);
+          return out.trim();
+        }
+      }
+    }
+  } catch {}
+
+  // 6. Google gtx endpoint
+  try {
+    const u2 = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
+    const r2 = await fetch(u2, { signal: AbortSignal.timeout(10000) });
+    if (r2.ok) {
+      const d2 = await r2.json();
+      const out = (d2[0] || []).map((s) => s[0] || "").join("").trim();
+      if (out) {
+        console.log(`[trans:${targetLang}] via google-gtx`);
+        return out;
+      }
+    }
+  } catch {}
+
+  // 7. MyMemory free fallback
+  const pair = targetLang === "en" ? "zh-CN|en" : "en|zh-CN";
+  const u3 = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 480))}&langpair=${pair}`;
+  const r3 = await fetch(u3, { signal: AbortSignal.timeout(10000) });
+  if (r3.ok) {
+    const d3 = await r3.json();
+    const out = (d3?.responseData?.translatedText || "").trim();
+    if (out) {
+      console.log(`[trans:${targetLang}] via mymemory`);
+      return out;
+    }
+  }
+
+  throw new Error("All machine translation engines failed");
+}
+
+async function translateText(text, targetLang = "zh-CN") {
+  if (!text || !text.trim()) return text;
+  const cfg = loadConfig();
+
+  if (targetLang === "en") {
+    // Outgoing to Claude (Zh -> En): Provider-level round-robin LLM FIRST, MT chain fallback
+    try {
+      return await translateWithLLMPool(text, "en", cfg);
+    } catch (e) { console.warn("[llm-pool->en failed]", e.message); }
+    return await runMachineTranslationChain(text, "en", cfg);
+  } else {
+    // Incoming from Claude (En -> Zh): Free MT chain FIRST, LLM pool final fallback
+    try {
+      return await runMachineTranslationChain(text, "zh-CN", cfg);
+    } catch (mtErr) {
+      console.warn("[mt->zh failed, falling back to llm-pool]", mtErr.message);
+      return await translateWithLLMPool(text, "zh-CN", cfg);
+    }
+  }
+}
+
+async function translateBatch(texts, targetLang = "zh-CN") {
+  if (!texts.length) return [];
+  if (texts.length === 1) return [await translateText(texts[0], targetLang)];
+
+  const SEP = "\n[99420]\n";
+  const joined = texts.join(SEP);
+  if (joined.length <= 800) {
+    try {
+      const translated = await translateText(joined, targetLang);
+      const parts = translated.split(/\s*\[99420\]\s*/);
+      if (parts.length === texts.length) return parts.map((p) => p.trim());
+    } catch {}
+  }
+  // Chunk sequentially in small groups of 3 to avoid triggering rate limits
+  const out = [];
+  for (let i = 0; i < texts.length; i += 3) {
+    const slice = texts.slice(i, i + 3);
+    const res = await Promise.all(slice.map((t) => translateText(t, targetLang).catch(() => t)));
+    out.push(...res);
+  }
+  return out;
+}
+
+async function translateBlocks(blocks) {
+  const queue = [];
+  const refs = [];
+  for (const b of blocks) {
+    if (b.type === "code") continue;
+    if (b.type === "list") {
+      for (const it of b.items) {
+        if (it.lead) { refs.push({ obj: it, key: "zhLead" }); queue.push(it.lead); }
+        if (it.body) { refs.push({ obj: it, key: "zhBody" }); queue.push(it.body); }
+      }
+    } else {
+      if (b.lead) { refs.push({ obj: b, key: "zhLead" }); queue.push(b.lead); }
+      if (b.body) { refs.push({ obj: b, key: "zhBody" }); queue.push(b.body); }
+    }
+  }
+  const results = await translateBatch(queue, "zh-CN");
+  refs.forEach((r, idx) => { r.obj[r.key] = results[idx] || ""; });
+  return blocks;
+}
+
+function looksLikeEnglish(text) {
+  if (!text || text.length < 4) return false;
+  const trimmed = text.trim();
+  // Ignore single URLs, Windows file paths (even with spaces/Chinese), or Unix paths
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return false;
+  if (/^[a-zA-Z]:\\[^\n]+$/.test(trimmed)) return false;
+  if (/^\/[^\s\n]+$/.test(trimmed)) return false;
+  const latin = (trimmed.match(/[a-zA-Z]/g) || []).length;
+  const cjk = (trimmed.match(/[\u4e00-\u9fff]/g) || []).length;
+  return latin >= 6 && latin > cjk * 2;
+}
+
+let activeAutoCopyProc = null;
+function triggerBgX99AutoCopy(mode = "wait") {
+  if (activeAutoCopyProc) {
+    try { activeAutoCopyProc.kill(); } catch {}
+    activeAutoCopyProc = null;
+  }
+  activeAutoCopyProc = spawn("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-auto-copy.py", mode], {
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  activeAutoCopyProc.stdout.on("data", (d) => {
+    const msg = d.toString().trim();
+    console.log("[auto-copy]", msg);
+    if (msg.includes("STATUS:WAITING_FOR_COPY_ICON")) {
+      setStatus("generating", "Claude 仍在思考/输出中，继续等待复制按钮出现...");
+    } else if (msg.includes("STATUS:STILL_STREAMING")) {
+      setStatus("generating", "检测到 Claude 仍在流式输出，等待结束后自动复制...");
+    } else if (msg.includes("STATUS:CLIP_UNCHANGED_RETRY")) {
+      setStatus("generating", "剪贴板尚未更新，正在自动复核并重试点击复制...");
+    }
+  });
+  activeAutoCopyProc.stderr.on("data", (d) => console.warn("[auto-copy]", d.toString().trim()));
+  activeAutoCopyProc.on("exit", () => { activeAutoCopyProc = null; });
+}
+
+// ---------- Background Xvnc :99 Human-Like Typing (100% Isolated, NEVER Steals Windows Focus!) ----------
+function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
+  return new Promise((resolve, reject) => {
+    const delayMap = { slow: "65", natural: "38", fast: "20" };
+    const baseDelay = delayMap[speedMode] || "38";
+    const b64 = Buffer.from(enText, "utf8").toString("base64");
+    const sendFlag = autoSend ? "1" : "0";
+
+    console.log(`[type-x99] Background typing ${enText.length} chars into DISPLAY=:99 (delay=${baseDelay}ms, autoSend=${autoSend})`);
+    execFile(
+      "wsl.exe",
+      ["-d", "claude", "--", "/usr/local/bin/x99-human-type.js", b64, baseDelay, sendFlag],
+      { windowsHide: true, timeout: 90000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          console.error(`[type-x99] FAILED:`, (stderr || err.message || "").trim());
+          return reject(new Error((stderr || err.message || "").trim()));
+        }
+        console.log(`[type-x99] DONE`);
+        resolve();
+      }
+    );
+  });
+}
+
+// ---------- Native C# Win32 Human-Like Typing (EnumWindows + SetForegroundWindow + Hardware keybd_event) ----------
+function typeIntoWslClaude(enText, speedMode = "natural", autoSend = true) {
+  return new Promise((resolve, reject) => {
+    const delayMap = { slow: 65, natural: 38, fast: 20 };
+    const baseDelay = String(delayMap[speedMode] || 38);
+    const b64 = Buffer.from(enText, "utf8").toString("base64");
+    const sendFlag = autoSend ? "1" : "0";
+    const exePath = path.join(__dirname, "type-claude.exe");
+
+    console.log(`[type-native] Typing ${enText.length} chars into Claude Desktop (delay=${baseDelay}ms, autoSend=${autoSend})`);
+    execFile(
+      exePath,
+      [b64, baseDelay, sendFlag],
+      { windowsHide: true, timeout: 60000 },
+      (err, stdout, stderr) => {
+        if (err) {
+          console.error(`[type-native] FAILED:`, (stderr || err.message || "").trim());
+          return reject(new Error((stderr || err.message || "").trim()));
+        }
+        console.log(`[type-native] DONE`);
+        resolve();
+      }
+    );
+  });
+}
+
+// ---------- Zero-CPU Event-Driven Clipboard Watcher (WM_CLIPBOARDUPDATE + WSL Process Filter + Alt+R Force) ----------
+const WSL_PROCS = new Set(["msrdc", "wsl", "wslhost", "windowsterminal", "mstsc", "x99"]);
+
+let pendingClipboard = null;
+
+function flushPendingClipboard() {
+  if (!isBusy && pendingClipboard) {
+    const next = pendingClipboard;
+    pendingClipboard = null;
+    setImmediate(() => handleClipboardChange(next.clip, next.sourceProc, next.force));
+  }
+}
+
+async function handleClipboardChange(clip, sourceProc = "unknown", force = false) {
+  if (!clip) return;
+  if (isBusy) {
+    // Never drop an incoming x99/clipboard event while busy sending or translating!
+    pendingClipboard = { clip, sourceProc, force };
+    return;
+  }
+
+  if (!force) {
+    if (!autoWatch) return;
+    if (clip === lastClipboard) return;
+    lastClipboard = clip;
+
+    if (ignoreNextClipboard && clip === ignoreNextClipboard) {
+      ignoreNextClipboard = "";
+      return;
+    }
+
+    // Only auto-translate copies coming from WSLg (msrdc) / Windows Terminal when wslOnly is ON
+    if (wslOnly && !WSL_PROCS.has((sourceProc || "").toLowerCase())) {
+      console.log(`[clip-skip] non-WSL source=${sourceProc}`);
+      return;
+    }
+
+    if (!looksLikeEnglish(clip)) return;
+  } else {
+    lastClipboard = clip;
+  }
+
+  try {
+    isBusy = true;
+    setStatus("translating", force ? "快捷键/手动触发：正在翻译当前剪贴板..." : `检测到 WSL (${sourceProc}) 复制英文，正在极速翻译...`);
+    const blocks = parseMarkdownToBlocks(clip);
+    const translated = await translateBlocks(blocks);
+    const msg = {
+      id: "a_" + Date.now(),
+      role: "assistant",
+      blocks: translated,
+      rawEn: clip,
+      ts: Date.now(),
+    };
+    conversation.push(msg);
+    if (conversation.length > 60) conversation = conversation.slice(-60);
+    broadcast("message", msg);
+    setStatus("connected", wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译");
+  } catch (e) {
+    setStatus("error", `翻译失败: ${e.message}`);
+  } finally {
+    isBusy = false;
+    flushPendingClipboard();
+  }
+}
+
+let clipWatcherProc = null;
+function startClipboardWatcher() {
+  if (process.platform !== "win32") return;
+  clipWatcherProc = spawn(CLIP_EXE, [], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  let buf = "";
+  clipWatcherProc.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) {
+        try {
+          const parts = line.split("|");
+          if (parts.length >= 3) {
+            const kind = parts[0];
+            const proc = parts[1];
+            const text = Buffer.from(parts.slice(2).join("|"), "base64").toString("utf8");
+            handleClipboardChange(text, proc, kind === "FORCE");
+          } else {
+            const text = Buffer.from(line, "base64").toString("utf8");
+            handleClipboardChange(text, "unknown", false);
+          }
+        } catch {}
+      }
+    }
+  });
+  process.on("exit", () => { try { clipWatcherProc.kill(); } catch {} });
+}
+
+// ---------- Pure In-Memory TCP SSE Bridge to WSL :99 Clipboard (127.0.0.1:18766, ZERO Disk I/O!) ----------
+function startX99ClipboardWatcher() {
+  const connect = () => {
+    const req = http.get("http://127.0.0.1:18766/events", (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return setTimeout(connect, 2000);
+      }
+      console.log("[x99-sse] Connected in-memory to WSL 127.0.0.1:18766");
+      let buf = "";
+      res.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const frame = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 2);
+          if (frame.startsWith("data:")) {
+            try {
+              const { text } = JSON.parse(frame.slice(5).trim());
+              if (text) handleClipboardChange(text, "x99", false);
+            } catch {}
+          }
+        }
+      });
+      res.on("end", () => setTimeout(connect, 1500));
+      res.on("error", () => setTimeout(connect, 1500));
+    });
+    req.on("error", () => setTimeout(connect, 2000));
+  };
+  connect();
+}
+
+// ---------- WSL Keepalive (Prevents WSL2 8s Auto-Shutdown & Keeps User D-Bus/GNOME Keyring Alive!) ----------
+let wslKeepAliveProc = null;
+function startWslKeepAlive() {
+  if (process.platform !== "win32") return;
+  const boot = () => {
+    wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", "sudo systemctl start mihomo claude-vnc claude-clip-sse 2>/dev/null; exec sleep infinity"], {
+      windowsHide: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    wslKeepAliveProc.on("exit", () => setTimeout(boot, 2000));
+  };
+  boot();
+  process.on("exit", () => { try { wslKeepAliveProc?.kill(); } catch {} });
+}
+
+startWslKeepAlive();
+startClipboardWatcher();
+startX99ClipboardWatcher();
+
+// ---------- HTTP Server ----------
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+
+  if (req.method === "GET" && url.pathname === "/") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "index.html")));
+  }
+
+  if (req.method === "GET" && url.pathname === "/icon.svg") {
+    res.writeHead(200, { "Content-Type": "image/svg+xml" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "icon.svg")));
+  }
+
+  if (req.method === "GET" && url.pathname === "/icon.png") {
+    res.writeHead(200, { "Content-Type": "image/png" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "icon.png")));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/vnc-ready") {
+    let vncOk = false;
+    let sseOk = false;
+    try {
+      const r1 = await fetch("http://127.0.0.1:6080/vnc.html", { signal: AbortSignal.timeout(1200) });
+      vncOk = r1.ok;
+    } catch {}
+    try {
+      const r2 = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
+      sseOk = r2.ok;
+    } catch {}
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ vncOk, sseOk }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/vnc-restart") {
+    execFile("wsl.exe", ["-d", "claude", "-u", "root", "--", "systemctl", "restart", "claude-vnc", "claude-clip-sse"], { windowsHide: true, timeout: 25000 }, () => {});
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/config") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify(loadConfig()));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/config") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        const next = JSON.parse(body || "{}");
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly })}\n\n`);
+    sseClients.add(res);
+    req.on("close", () => sseClients.delete(res));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/toggle-watch") {
+    autoWatch = !autoWatch;
+    setStatus(autoWatch ? "connected" : "paused", autoWatch ? (wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译") : "已暂停自动监听（Alt+R 仍可手动触发）");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, autoWatch }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/toggle-wsl-only") {
+    wslOnly = !wslOnly;
+    setStatus("connected", wslOnly ? "已切为：仅监听 WSL 复制（忽略宿主机复制）" : "已切为：监听全部窗口复制");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true, wslOnly }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/translate-clipboard") {
+    const clip = await readClipboardFast();
+    if (!clip) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: "剪贴板为空" }));
+    }
+    handleClipboardChange(clip, "manual", true);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-zoom") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const { dir = "in" } = JSON.parse(body || "{}");
+      const key = dir === "in" ? "ctrl+equal" : dir === "out" ? "ctrl+minus" : "ctrl+0";
+      const cmd = `export DISPLAY=:99; WID=$(xdotool search --name "Claude" 2>/dev/null | head -n 1); [ -n "$WID" ] && xdotool windowactivate "$WID" 2>/dev/null || true; xdotool key --clearmodifiers ${key}`;
+      execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout: 5000 }, () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, key }));
+      });
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/send") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        const { text, mode = "bg-x99", speed = "natural", autoSend = true, autoCopy = true } = JSON.parse(body || "{}");
+        if (!text || !text.trim()) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, error: "内容不能为空" }));
+        }
+
+        isBusy = true;
+        setStatus("translating", "正在用美式母语改写...");
+        const enText = await translateText(text.trim(), "en");
+
+        const userMsg = {
+          id: "u_" + Date.now(),
+          role: "user",
+          zhText: text.trim(),
+          enText,
+          ts: Date.now(),
+        };
+        conversation.push(userMsg);
+        broadcast("message", userMsg);
+
+        if (mode === "bg-x99") {
+          setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");
+          await typeIntoBgX99(enText, speed, autoSend);
+          if (autoSend && autoCopy) {
+            setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
+            triggerBgX99AutoCopy("wait");
+          } else {
+            setStatus("connected", autoSend ? "已后台无感输入并发送！点左侧复制即自动出中文" : "已后台无感敲入 :99 输入框");
+          }
+        } else if (mode === "wsl-type") {
+          setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
+          await typeIntoWslClaude(enText, speed, autoSend);
+          setStatus("connected", autoSend ? "已拟人输入并发送！复制 Claude 回复即自动出中文" : "已拟人输入到 Claude 输入框（未自动发送）");
+        } else {
+          ignoreNextClipboard = enText;
+          lastClipboard = enText;
+          await writeClipboard(enText);
+          setStatus("connected", "英文已复制到剪贴板！切到 Claude 按 Ctrl+V 即可发送");
+        }
+
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, enText }));
+      } catch (e) {
+        setStatus("error", `翻译失败: ${e.message}`);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      } finally {
+        isBusy = false;
+        flushPendingClipboard();
+      }
+    });
+    return;
+  }
+
+  res.writeHead(404);
+  res.end("Not Found");
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`[Claude Clipboard Mirror] Ready at http://127.0.0.1:${PORT}`);
+});

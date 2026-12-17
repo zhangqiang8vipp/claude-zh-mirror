@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -e
+export TZ="America/New_York"
+export LANG="en_US.UTF-8"
+export LC_ALL="en_US.UTF-8"
+export DISPLAY=":99"
+export XDG_RUNTIME_DIR="/run/user/1000"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"
+
+# Stop any existing DISPLAY=:0 claude-desktop or old :99 VNC
+pkill -x claude-desktop 2>/dev/null || true
+pkill -f "Xvnc :99" 2>/dev/null || true
+pkill -f "websockify.*6080" 2>/dev/null || true
+rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+sleep 1
+
+# Openbox config: auto-maximize Claude without titlebar decorations
+mkdir -p /home/claude/.config/openbox
+cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <maximized>true</maximized>
+    </application>
+  </applications>
+</openbox_config>
+OBEOF
+
+# 1. Start isolated virtual X11 display :99 (1280x960)
+Xvnc :99 -geometry 1280x960 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 >/tmp/xvnc99.log 2>&1 &
+sleep 1.5
+
+# 2. Start Openbox window manager on :99
+openbox --config-file /home/claude/.config/openbox/rc.xml >/tmp/openbox99.log 2>&1 &
+sleep 0.5
+
+# 3. Start noVNC websockify on 127.0.0.1:6080
+websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
+sleep 0.5
+
+# 4. Unlock GNOME Keyring and launch Claude Desktop on :99 (with --disable-gpu so zero WebGL errors!)
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -S "/run/user/$(id -u)/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+fi
+if ! pgrep -u "$(id -u)" -x gnome-keyring-daemon >/dev/null 2>&1; then
+  eval "$(printf "\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null)" || true
+fi
+
+exec /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret

@@ -1,0 +1,44 @@
+{
+  "llmProviders": [
+    {
+      "name": "groq",
+      "baseUrl": "https://api.groq.com/openai/v1",
+      "apiKey": "YOUR_GROQ_API_KEY",
+      "models": [
+        { "id": "qwen/qwen3-32b", "extra": { "reasoning_effort": "none" } },
+        { "id": "openai/gpt-oss-120b", "extra": { "reasoning_effort": "low" } }
+      ]
+    },
+    {
+      "name": "local-gateway",
+      "baseUrl": "http://127.0.0.1:3425/v1",
+      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "models": [
+        { "id": "your-fast-model-1" },
+        { "id": "your-fast-model-2" }
+      ]
+    }
+  ],
+  "mt": {
+    "niutrans": {
+      "apiKey": "YOUR_NIUTRANS_API_KEY"
+    },
+    "baidu": {
+      "appId": "YOUR_BAIDU_APP_ID",
+      "secretKey": "YOUR_BAIDU_SECRET_KEY"
+    },
+    "microsoft": {
+      "key": "",
+      "region": "eastasia"
+    },
+    "tencent": {
+      "secretId": "",
+      "secretKey": "",
+      "region": "ap-beijing"
+    },
+    "volcengine": {
+      "accessKeyId": "",
+      "secretAccessKey": ""
+    }
+  }
+}

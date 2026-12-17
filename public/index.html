@@ -1,0 +1,1298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Claude ZH</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <style>
+    :root {
+      --bg: #FAF9F5;
+      --surface: #FFFFFF;
+      --surface-soft: #F2F0E8;
+      --user-bg: #EFECE3;
+      --border: #E6E2D8;
+      --border-subtle: #EEECE4;
+      --text: #1F1E1D;
+      --text-muted: #75726B;
+      --accent: #D97757;
+      --accent-hover: #C66444;
+      --accent-soft: rgba(217, 119, 87, 0.12);
+      --code-bg: #232220;
+      --code-text: #F4F2EC;
+      --radius-card: 18px;
+      --zh-font: 16.5px;
+      --vnc-size: 50%;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ============ Minimalist Header ============ */
+    header {
+      height: 52px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(250, 249, 245, 0.92);
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(204, 102, 68, 0.22);
+    }
+
+    .brand-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-weight: 650;
+      font-size: 14.5px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      max-width: 340px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #9E9B93;
+      flex-shrink: 0;
+    }
+    .brand-dot.connected { background: #2F9E66; }
+    .brand-dot.working { background: var(--accent); animation: pulse 1.1s infinite; }
+    .brand-dot.error { background: #D64545; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-soft);
+      padding: 2px;
+      border-radius: 9px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .seg-btn {
+      font-family: inherit;
+      font-size: 12px;
+      height: 26px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s;
+    }
+    .seg-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.55); }
+    .seg-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 500;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+    }
+    .seg-select {
+      font-family: inherit;
+      font-size: 12px;
+      height: 26px;
+      padding: 0 6px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text);
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+    }
+    .seg-select:hover { background: rgba(255, 255, 255, 0.65); }
+
+    .icon-btn {
+      font-family: inherit;
+      font-size: 12px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s;
+    }
+    .icon-btn:hover { background: var(--surface-soft); border-color: #D2CEC2; }
+
+    /* ============ Split Workspace ============ */
+    .workspace {
+      flex: 1;
+      display: flex;
+      flex-direction: row;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+    }
+    .workspace.layout-swap { flex-direction: row-reverse; }
+    .workspace.layout-vertical { flex-direction: column; }
+    .workspace.layout-vertical-swap { flex-direction: column-reverse; }
+
+    .vnc-pane {
+      flex: 0 0 var(--vnc-size, 50%);
+      min-width: 260px;
+      min-height: 170px;
+      background: #ECEAE2;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .workspace.layout-vertical .vnc-pane,
+    .workspace.layout-vertical-swap .vnc-pane {
+      min-width: 0;
+      width: 100%;
+    }
+    .vnc-pane.hidden { display: none; }
+    .vnc-pane.expanded { flex: 1 1 100% !important; width: 100% !important; height: 100% !important; }
+
+    .splitter {
+      width: 5px;
+      cursor: col-resize;
+      background: var(--border-subtle);
+      flex-shrink: 0;
+      transition: background 0.15s;
+      z-index: 5;
+    }
+    .workspace.layout-vertical .splitter,
+    .workspace.layout-vertical-swap .splitter {
+      width: auto;
+      height: 5px;
+      cursor: row-resize;
+    }
+    .splitter:hover, .splitter.dragging { background: var(--accent); }
+    .splitter.hidden { display: none; }
+
+    .vnc-bar {
+      height: 36px;
+      padding: 0 12px;
+      background: #F4F2EA;
+      color: var(--text-muted);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .vnc-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .vnc-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .vnc-actions button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 11.5px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .vnc-actions button:hover { background: var(--surface-soft); border-color: #CFCBC0; }
+
+    .vnc-stage {
+      flex: 1;
+      position: relative;
+      display: flex;
+      background: #EAE7DF;
+      padding: 8px;
+    }
+    .vnc-frame {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #FFFFFF;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.05);
+    }
+    .vnc-loader {
+      position: absolute;
+      inset: 8px;
+      border-radius: 12px;
+      background: rgba(250, 249, 245, 0.96);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      z-index: 4;
+      border: 1px solid var(--border);
+      transition: opacity 0.25s;
+    }
+    .vnc-loader.hide { opacity: 0; pointer-events: none; }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 3px solid rgba(217, 119, 87, 0.2);
+      border-top-color: var(--accent);
+      animation: spin 0.85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .vnc-loader-title { font-size: 14px; font-weight: 600; }
+    .vnc-loader-sub { font-size: 12px; color: var(--text-muted); }
+    body.resizing .vnc-frame { pointer-events: none; }
+
+    /* ============ Right ZH Panel ============ */
+    .zh-pane {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      min-width: 300px;
+      min-height: 200px;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .workspace.layout-vertical .zh-pane,
+    .workspace.layout-vertical-swap .zh-pane {
+      min-width: 0;
+      width: 100%;
+    }
+    .zh-pane.hidden { display: none; }
+
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 26px 24px;
+    }
+    main::-webkit-scrollbar { width: 6px; }
+    main::-webkit-scrollbar-thumb { background: #DDD9CE; border-radius: 99px; }
+
+    .chat-container {
+      max-width: 840px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    /* Refined Empty State */
+    .empty-state {
+      max-width: 440px;
+      margin: 9vh auto 0;
+      text-align: center;
+    }
+    .empty-state img {
+      width: 58px;
+      height: 58px;
+      border-radius: 15px;
+      margin-bottom: 16px;
+      box-shadow: 0 10px 28px rgba(204, 102, 68, 0.22);
+    }
+    .empty-state h1 {
+      font-family: Georgia, "Noto Serif SC", serif;
+      font-size: 26px;
+      font-weight: 500;
+      color: var(--text);
+      margin-bottom: 8px;
+    }
+    .empty-state .subtitle {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-bottom: 22px;
+    }
+    .hint-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      text-align: left;
+    }
+    .hint-card {
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 12px 14px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
+    }
+    .hint-card .hc-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+    .hint-card .hc-desc {
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+
+    /* User Bubble */
+    .msg-user {
+      align-self: flex-end;
+      max-width: 85%;
+      background: var(--user-bg);
+      padding: 11px 16px;
+      border-radius: 16px 16px 4px 16px;
+      font-size: 15px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+    }
+    .msg-user .sub-en {
+      margin-top: 7px;
+      padding-top: 7px;
+      border-top: 1px dashed #D6D2C6;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* Assistant Message */
+    .msg-assistant {
+      align-self: stretch;
+      font-size: var(--zh-font, 16.5px);
+      line-height: 1.78;
+      color: var(--text);
+      padding: 4px 0;
+    }
+    .msg-assistant p { margin-bottom: 14px; }
+    .msg-assistant p:last-child { margin-bottom: 0; }
+    .msg-assistant h1, .msg-assistant h2, .msg-assistant h3 {
+      font-weight: 650;
+      margin: 18px 0 10px;
+      line-height: 1.35;
+    }
+    .msg-assistant h1 { font-size: 1.25em; }
+    .msg-assistant h2 { font-size: 1.12em; }
+    .msg-assistant h3 { font-size: 1.02em; }
+    .msg-assistant strong { font-weight: 650; color: #141413; }
+    .msg-assistant ul, .msg-assistant ol { margin: 10px 0 14px 22px; }
+    .msg-assistant li { margin-bottom: 8px; }
+    .msg-assistant blockquote {
+      border-left: 3px solid var(--accent);
+      padding: 4px 0 4px 14px;
+      margin: 12px 0;
+      color: var(--text-muted);
+    }
+    .msg-assistant code.inline {
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 0.86em;
+      background: #EFECE3;
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #8C3B23;
+    }
+
+    .code-card {
+      margin: 14px 0;
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--code-bg);
+      color: var(--code-text);
+      border: 1px solid #353330;
+    }
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 14px;
+      background: #1B1A18;
+      font-size: 12px;
+      color: #A8A49B;
+    }
+    .code-copy {
+      background: transparent;
+      border: none;
+      color: #D5D1C7;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .code-copy:hover { color: #FFF; }
+    .code-card pre {
+      padding: 14px;
+      overflow-x: auto;
+      font-family: "JetBrains Mono", Consolas, monospace;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    .en-sub {
+      display: none;
+      margin-top: 4px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text-muted);
+    }
+    body.bilingual .en-sub { display: block; }
+
+    .msg-footer {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .msg-footer button {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .msg-footer button:hover { background: var(--surface-soft); color: var(--text); }
+
+    /* ============ Sleek Claude-Style Bottom Composer ============ */
+    footer {
+      padding: 8px 20px 18px;
+      background: linear-gradient(to top, var(--bg) 80%, rgba(250, 249, 245, 0));
+      flex-shrink: 0;
+    }
+
+    .composer {
+      max-width: 840px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.045);
+      padding: 14px 14px 10px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .composer:focus-within {
+      border-color: #CBC6B8;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.075);
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 46px;
+      max-height: 180px;
+      border: none;
+      outline: none;
+      resize: none;
+      font-family: inherit;
+      font-size: 15px;
+      line-height: 1.6;
+      color: var(--text);
+      background: transparent;
+    }
+    textarea::placeholder { color: #9E9A90; }
+
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .mini-select, .mini-toggle {
+      font-family: inherit;
+      font-size: 12px;
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .mini-select:hover, .mini-toggle:hover {
+      background: #EAE7DD;
+      color: var(--text);
+    }
+    .mini-toggle input { accent-color: var(--accent); cursor: pointer; }
+
+    .send-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: none;
+      background: var(--accent);
+      color: #FFF;
+      font-size: 17px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(217, 119, 87, 0.3);
+      transition: all 0.15s;
+    }
+    .send-btn:hover { background: var(--accent-hover); transform: translateY(-1px); }
+    .send-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+    /* ============ Settings Modal ============ */
+    .modal-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 20, 19, 0.35);
+      backdrop-filter: blur(5px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+    }
+    .modal-mask.open { display: flex; }
+    .modal {
+      width: 520px;
+      max-width: 92vw;
+      max-height: 86vh;
+      overflow-y: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18);
+    }
+    .modal h2 { font-size: 17px; margin-bottom: 4px; }
+    .modal .desc { font-size: 12.5px; color: var(--text-muted); margin-bottom: 16px; }
+    .group {
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+    }
+    .group h3 { font-size: 13px; margin-bottom: 8px; color: var(--text); }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 0;
+      font-size: 13px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+    .field:last-child { margin-bottom: 0; }
+    .field label { font-size: 11.5px; color: var(--text-muted); }
+    .field input {
+      font-family: Consolas, monospace;
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      outline: none;
+    }
+    .field input:focus { border-color: var(--accent); }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+    .btn-primary {
+      background: var(--accent);
+      color: #FFF;
+      border-color: var(--accent);
+    }
+    .btn-primary:hover { background: var(--accent-hover); color: #FFF; }
+
+    /* ============ Responsive Viewport Modes (Wide / Tall / Narrow) ============ */
+    /* 高屏 / 竖屏模式：上下分栏，收紧上下留白，空状态居中紧凑 */
+    body.vp-tall main { padding: 18px 20px 14px; }
+    body.vp-tall .empty-state { margin: 3vh auto 0; max-width: 500px; }
+    body.vp-tall .empty-state img { width: 46px; height: 46px; margin-bottom: 10px; }
+    body.vp-tall .empty-state h1 { font-size: 22px; }
+    body.vp-tall .empty-state .subtitle { margin-bottom: 14px; }
+    body.vp-tall footer { padding: 6px 16px 12px; }
+    body.vp-tall .composer { padding: 10px 12px 8px 14px; gap: 8px; }
+    body.vp-tall textarea { min-height: 40px; }
+
+    /* 窄屏 / 侧边挂件模式：精简顶栏、单列卡片、紧凑输入 */
+    body.vp-narrow header { padding: 0 10px; gap: 6px; height: 48px; }
+    body.vp-narrow .brand-title { font-size: 13.5px; }
+    body.vp-narrow .status-chip { padding: 4px; background: transparent; max-width: none; }
+    body.vp-narrow #statusText { display: none; }
+    body.vp-narrow .controls { gap: 4px; }
+    body.vp-narrow .seg-btn { padding: 0 7px; font-size: 11.5px; }
+    body.vp-narrow .icon-btn { padding: 0 8px; height: 28px; font-size: 11.5px; }
+    body.vp-narrow .hide-narrow { display: none; }
+    body.vp-narrow main { padding: 16px 14px 12px; }
+    body.vp-narrow .empty-state { margin: 5vh auto 0; max-width: 340px; }
+    body.vp-narrow .empty-state img { width: 48px; height: 48px; margin-bottom: 12px; }
+    body.vp-narrow .empty-state h1 { font-size: 21px; }
+    body.vp-narrow .hint-cards { grid-template-columns: 1fr; }
+    body.vp-narrow footer { padding: 6px 10px 12px; }
+    body.vp-narrow .composer { padding: 10px 10px 8px 12px; border-radius: 14px; }
+    body.vp-narrow .mini-select, body.vp-narrow .mini-toggle { font-size: 11.5px; padding: 0 6px; height: 26px; }
+    body.vp-narrow .vnc-label-text { display: none; }
+
+    /* 宽屏大显示器优化：更舒展的阅读宽度与留白 */
+    body.vp-wide .chat-container,
+    body.vp-wide .composer { max-width: 880px; }
+
+    @media (max-width: 1120px) {
+      .status-chip { max-width: 180px; }
+    }
+    @media (max-width: 900px) {
+      .vnc-label-text { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="brand-logo" src="/icon.svg" alt="Claude ZH" />
+      <div class="brand-meta">
+        <span class="brand-title">Claude ZH</span>
+        <span class="status-chip" id="statusChip" title="运行状态">
+          <span id="dot" class="brand-dot connected"></span>
+          <span id="statusText">就绪 · XFixes</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="seg-group">
+        <select id="vpModeSelect" class="seg-select" title="窗口形态：自动识别或手动锁定 宽屏 / 高屏 / 窄屏">
+          <option value="auto">🖥️ 自动</option>
+          <option value="wide">⬛ 宽屏</option>
+          <option value="tall">📱 高屏</option>
+          <option value="narrow">▫️ 窄屏</option>
+        </select>
+        <button id="vncToggleBtn" class="seg-btn active" title="显示/隐藏后台 :99 Claude Desktop 画面">👁️<span class="hide-narrow"> 后台屏</span></button>
+        <button id="swapBtn" class="seg-btn" title="宽屏左右互换 / 高屏上下互换">⇄<span class="hide-narrow"> 互换</span></button>
+      </div>
+      <div class="seg-group">
+        <button id="fontDownBtn" class="seg-btn" title="缩小阅读字号">A-</button>
+        <button id="fontUpBtn" class="seg-btn" title="放大阅读字号">A+</button>
+        <button id="bilingualBtn" class="seg-btn" title="切换中英双语对照">中英</button>
+      </div>
+      <button id="forceClipBtn" class="icon-btn" title="强制翻译当前剪贴板（全局快捷键 Alt+R）">📋<span class="hide-narrow"> 强翻</span></button>
+      <button id="settingsBtn" class="icon-btn" title="监听开关与翻译引擎密钥">⚙️<span class="hide-narrow"> 设置</span></button>
+    </div>
+  </header>
+
+  <div id="workspace" class="workspace">
+    <section id="vncPane" class="vnc-pane">
+      <div class="vnc-bar">
+        <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
+        <div class="vnc-actions">
+          <button id="x99ZoomOutBtn" title="缩小 Claude 内部内容">−</button>
+          <button id="x99ZoomResetBtn" title="重置为 100%">100%</button>
+          <button id="x99ZoomInBtn" title="放大 Claude 内部内容">+</button>
+          <button id="vncScaleBtn" title="切换自适应 / 1:1 原图">自适应</button>
+          <button id="vncExpandBtn" title="全屏/还原后台屏">⛶</button>
+          <button id="reloadVncBtn" title="重新连接">↻</button>
+          <button id="restartVncBtn" title="重启 :99 虚拟屏与 Claude Desktop">重启</button>
+        </div>
+      </div>
+      <div class="vnc-stage">
+        <div id="vncLoader" class="vnc-loader">
+          <div class="spinner"></div>
+          <div id="vncLoaderTitle" class="vnc-loader-title">正在连接 WSL 后台屏 :99...</div>
+          <div id="vncLoaderSub" class="vnc-loader-sub">自动检测 noVNC (6080)，就绪后自动呈现画面</div>
+        </div>
+        <iframe id="vncFrame" class="vnc-frame" src="about:blank"></iframe>
+      </div>
+    </section>
+
+    <div id="splitter" class="splitter" title="拖拽调整分屏比例"></div>
+
+    <section id="zhPane" class="zh-pane">
+      <main id="chatScroll">
+        <div id="chatList" class="chat-container">
+          <div id="emptyState" class="empty-state">
+            <img src="/icon.svg" alt="Claude ZH" />
+            <h1>Claude 中文镜像</h1>
+            <p class="subtitle">纯美区 WSL 隔离 · 后台无感操作 · 全自动中英闭环</p>
+            <div class="hint-cards">
+              <div class="hint-card">
+                <div class="hc-title">✍️ 中文发消息</div>
+                <div class="hc-desc">下方微软拼音输入回车，4 家大模型美式母语改写并后台拟人敲入发送</div>
+              </div>
+              <div class="hint-card">
+                <div class="hc-title">✨ 自动出中文</div>
+                <div class="hc-desc">Claude 回复完自动滚到底点复制，XFixes 内存直通 0.5 秒出暖白排版</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer>
+        <div class="composer">
+          <textarea id="inputBox" rows="2" placeholder="用微软拼音输入中文...（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <select id="modeSelect" class="mini-select" title="输出到 Claude 的方式">
+                <option value="bg-x99" selected>⚡ 后台 :99 无感输入</option>
+                <option value="wsl-type">前台 WSLg 输入</option>
+                <option value="clipboard">仅复制英文</option>
+              </select>
+              <select id="speedSelect" class="mini-select" title="拟人打字节奏">
+                <option value="slow">慢速</option>
+                <option value="natural" selected>自然</option>
+                <option value="fast">稍快</option>
+              </select>
+              <label class="mini-toggle" title="敲完自动按回车发送">
+                <input id="autoSendChk" type="checkbox" checked />自动发送
+              </label>
+              <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
+                <input id="autoCopyChk" type="checkbox" checked />自动复制
+              </label>
+            </div>
+            <button id="sendBtn" class="send-btn" title="美式改写并发送">↑</button>
+          </div>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- Settings & API Keys Modal -->
+  <div id="modalMask" class="modal-mask">
+    <div class="modal">
+      <h2>监听设置与翻译密钥</h2>
+      <p class="desc">发给 Claude 走 4 家大模型美式改写；复制回译按 小牛 → 百度 → 微软 → Google → 大模型 顺序自动容灾。</p>
+
+      <div class="group">
+        <h3>监听控制</h3>
+        <div class="switch-row">
+          <span>仅监听 WSL 复制（忽略宿主机微信/IDE复制）</span>
+          <button id="wslOnlyBtn" class="icon-btn">仅 WSL：开</button>
+        </div>
+        <div class="switch-row">
+          <span>自动监听复制回译（关闭后仍可用 Alt+R 强翻）</span>
+          <button id="watchBtn" class="icon-btn">自动监听：开</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <h3>1. 小牛翻译 NiuTrans（每天 20 万字符免费）</h3>
+        <div class="field"><label>API Key</label><input id="nApiKey" type="password" placeholder="粘贴小牛 API-KEY" /></div>
+      </div>
+
+      <div class="group">
+        <h3>2. 百度翻译开放平台（100 万字符/月免费）</h3>
+        <div class="field"><label>APP ID</label><input id="bAppId" placeholder="APP ID" /></div>
+        <div class="field"><label>密钥 (SecretKey)</label><input id="bSecret" type="password" placeholder="SecretKey" /></div>
+      </div>
+
+      <div class="group">
+        <h3>3. 微软 Azure Translator（F0 免费层 200 万字符/月）</h3>
+        <div class="field"><label>Subscription Key</label><input id="mKey" type="password" placeholder="Azure Key" /></div>
+        <div class="field"><label>Region</label><input id="mRegion" placeholder="eastasia" /></div>
+      </div>
+
+      <div class="group">
+        <h3>4. 腾讯 / 火山（可选备用）</h3>
+        <div class="field"><label>腾讯 SecretId / SecretKey</label><input id="tSecretId" placeholder="SecretId" /></div>
+        <div class="field"><input id="tSecretKey" type="password" placeholder="SecretKey" /></div>
+        <div class="field"><label>火山 AccessKeyId / SecretAccessKey</label><input id="vKeyId" placeholder="AccessKeyId" /></div>
+        <div class="field"><input id="vSecret" type="password" placeholder="SecretAccessKey" /></div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="cancelModal" class="icon-btn">取消</button>
+        <button id="saveModal" class="icon-btn btn-primary">保存并立即生效</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const chatList = document.getElementById("chatList");
+    const chatScroll = document.getElementById("chatScroll");
+    const emptyState = document.getElementById("emptyState");
+    const inputBox = document.getElementById("inputBox");
+    const sendBtn = document.getElementById("sendBtn");
+    const dot = document.getElementById("dot");
+    const statusText = document.getElementById("statusText");
+    const statusChip = document.getElementById("statusChip");
+    const bilingualBtn = document.getElementById("bilingualBtn");
+    const watchBtn = document.getElementById("watchBtn");
+    const wslOnlyBtn = document.getElementById("wslOnlyBtn");
+    const forceClipBtn = document.getElementById("forceClipBtn");
+    const vncToggleBtn = document.getElementById("vncToggleBtn");
+    const vncPane = document.getElementById("vncPane");
+    const zhPane = document.getElementById("zhPane");
+    const vncFrame = document.getElementById("vncFrame");
+    const reloadVncBtn = document.getElementById("reloadVncBtn");
+    const vncScaleBtn = document.getElementById("vncScaleBtn");
+    const vncExpandBtn = document.getElementById("vncExpandBtn");
+    const vpModeSelect = document.getElementById("vpModeSelect");
+    const swapBtn = document.getElementById("swapBtn");
+    const workspace = document.getElementById("workspace");
+    const splitter = document.getElementById("splitter");
+    const fontDownBtn = document.getElementById("fontDownBtn");
+    const fontUpBtn = document.getElementById("fontUpBtn");
+    const modeSelect = document.getElementById("modeSelect");
+    const speedSelect = document.getElementById("speedSelect");
+    const autoSendChk = document.getElementById("autoSendChk");
+    const autoCopyChk = document.getElementById("autoCopyChk");
+    const settingsBtn = document.getElementById("settingsBtn");
+    const modalMask = document.getElementById("modalMask");
+    let cachedCfg = {};
+
+    // Font Size
+    let zhFont = parseFloat(localStorage.getItem("claude_zh_font") || "16.5");
+    const applyFont = () => {
+      document.documentElement.style.setProperty("--zh-font", zhFont + "px");
+      localStorage.setItem("claude_zh_font", String(zhFont));
+    };
+    applyFont();
+    fontDownBtn.onclick = () => { zhFont = Math.max(13, zhFont - 1.5); applyFont(); };
+    fontUpBtn.onclick = () => { zhFont = Math.min(23, zhFont + 1.5); applyFont(); };
+
+    // Viewport Modes (Auto / Wide / Tall / Narrow) + Swap + Independent H/V Split Memory
+    let vpPref = localStorage.getItem("claude_zh_vp_pref") || "auto";
+    let isSwapped = localStorage.getItem("claude_zh_swap") === "1";
+    let splitH = parseFloat(localStorage.getItem("claude_zh_split_h") || "50");
+    let splitV = parseFloat(localStorage.getItem("claude_zh_split_v") || "44");
+    let userForcedVnc = null; // null = follow viewport default, true/false = user toggled manually
+    let currentVp = "wide";
+    vpModeSelect.value = vpPref;
+
+    function detectViewport() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      if (w < 780) return "narrow";
+      if (h > w * 1.04) return "tall";
+      return "wide";
+    }
+
+    function applySplitSize() {
+      const isVert = currentVp === "tall" || currentVp === "narrow";
+      const pct = isVert ? splitV : splitH;
+      document.documentElement.style.setProperty("--vnc-size", pct + "%");
+    }
+
+    function applyViewport(resetManualVnc = false) {
+      if (resetManualVnc) userForcedVnc = null;
+      const prevVp = currentVp;
+      currentVp = vpPref === "auto" ? detectViewport() : vpPref;
+      if (prevVp !== currentVp && vpPref === "auto") userForcedVnc = null;
+
+      document.body.classList.remove("vp-wide", "vp-tall", "vp-narrow");
+      document.body.classList.add("vp-" + currentVp);
+
+      workspace.classList.remove("layout-swap", "layout-vertical", "layout-vertical-swap");
+      if (currentVp === "tall" || currentVp === "narrow") {
+        workspace.classList.add(isSwapped ? "layout-vertical-swap" : "layout-vertical");
+      } else {
+        if (isSwapped) workspace.classList.add("layout-swap");
+      }
+      swapBtn.classList.toggle("active", isSwapped);
+
+      // Update auto option label to show active detected mode
+      const autoOpt = vpModeSelect.querySelector('option[value="auto"]');
+      const cnMap = { wide: "宽屏", tall: "高屏", narrow: "窄屏" };
+      if (autoOpt) autoOpt.textContent = vpPref === "auto" ? `🖥️ 自动(${cnMap[currentVp]})` : "🖥️ 自动";
+
+      // In narrow mode, default to hiding VNC for clean single-column focus unless user explicitly opens it
+      const showVnc = userForcedVnc !== null ? userForcedVnc : (currentVp !== "narrow");
+      if (!vncExpanded) {
+        vncPane.classList.toggle("hidden", !showVnc);
+        splitter.classList.toggle("hidden", !showVnc);
+        vncToggleBtn.classList.toggle("active", showVnc);
+      }
+      applySplitSize();
+    }
+
+    let vncExpanded = false;
+    let vncScaleMode = "scale";
+    applyViewport(false);
+
+    vpModeSelect.onchange = () => {
+      vpPref = vpModeSelect.value;
+      localStorage.setItem("claude_zh_vp_pref", vpPref);
+      applyViewport(true);
+    };
+    swapBtn.onclick = () => {
+      isSwapped = !isSwapped;
+      localStorage.setItem("claude_zh_swap", isSwapped ? "1" : "0");
+      applyViewport(false);
+    };
+    let resizeRaf = null;
+    window.addEventListener("resize", () => {
+      if (vpPref !== "auto") return;
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => applyViewport(false));
+    });
+
+    // Draggable Splitter (saves horizontal & vertical ratios independently)
+    let dragging = false;
+    splitter.addEventListener("mousedown", (e) => {
+      e.preventDefault(); dragging = true;
+      splitter.classList.add("dragging"); document.body.classList.add("resizing");
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const rect = workspace.getBoundingClientRect();
+      const isVert = currentVp === "tall" || currentVp === "narrow";
+      if (isVert) {
+        const raw = isSwapped ? ((rect.bottom - e.clientY) / rect.height) * 100 : ((e.clientY - rect.top) / rect.height) * 100;
+        splitV = Math.max(22, Math.min(76, raw));
+        localStorage.setItem("claude_zh_split_v", splitV.toFixed(1));
+      } else {
+        const raw = isSwapped ? ((rect.right - e.clientX) / rect.width) * 100 : ((e.clientX - rect.left) / rect.width) * 100;
+        splitH = Math.max(24, Math.min(76, raw));
+        localStorage.setItem("claude_zh_split_h", splitH.toFixed(1));
+      }
+      applySplitSize();
+    });
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      splitter.classList.remove("dragging"); document.body.classList.remove("resizing");
+    });
+
+    // VNC Controls & Smart Loader
+    vncToggleBtn.onclick = () => {
+      vncExpanded = false;
+      vncPane.classList.remove("expanded");
+      zhPane.classList.remove("hidden");
+      const hidden = vncPane.classList.toggle("hidden");
+      userForcedVnc = !hidden;
+      splitter.classList.toggle("hidden", hidden);
+      vncToggleBtn.classList.toggle("active", !hidden);
+      vncExpandBtn.textContent = "⛶";
+    };
+    vncExpandBtn.onclick = () => {
+      vncExpanded = !vncExpanded;
+      vncPane.classList.toggle("expanded", vncExpanded);
+      zhPane.classList.toggle("hidden", vncExpanded);
+      splitter.classList.toggle("hidden", vncExpanded);
+      vncExpandBtn.textContent = vncExpanded ? "还原" : "⛶";
+    };
+    vncScaleBtn.onclick = () => {
+      vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
+      vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
+      vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&t=${Date.now()}`;
+    };
+    document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
+    document.getElementById("x99ZoomOutBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "out" }) });
+    document.getElementById("x99ZoomResetBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "reset" }) });
+
+    const vncLoader = document.getElementById("vncLoader");
+    const vncLoaderTitle = document.getElementById("vncLoaderTitle");
+    const vncLoaderSub = document.getElementById("vncLoaderSub");
+    const restartVncBtn = document.getElementById("restartVncBtn");
+    let vncPollTimer = null;
+
+    function connectVncWhenReady(customTitle) {
+      if (vncPollTimer) clearInterval(vncPollTimer);
+      vncLoader.classList.remove("hide");
+      vncLoaderTitle.textContent = customTitle || "正在连接 WSL 后台屏 :99...";
+      vncLoaderSub.textContent = "等待 noVNC (6080) 就绪，无需手动刷新...";
+      vncFrame.src = "about:blank";
+      let tries = 0;
+      const check = async () => {
+        tries++;
+        try {
+          const r = await (await fetch("/api/vnc-ready")).json();
+          if (r.vncOk) {
+            clearInterval(vncPollTimer); vncPollTimer = null;
+            vncLoaderTitle.textContent = "后台屏已就绪，正在呈现画面...";
+            vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&t=${Date.now()}`;
+            setTimeout(() => vncLoader.classList.add("hide"), 450);
+            return;
+          }
+          vncLoaderSub.textContent = `正在唤醒 WSL 虚拟屏与 Claude Desktop（第 ${tries} 次探测）...`;
+        } catch {
+          vncLoaderSub.textContent = `等待本地服务响应（第 ${tries} 次探测）...`;
+        }
+      };
+      check();
+      vncPollTimer = setInterval(check, 800);
+    }
+    reloadVncBtn.onclick = () => connectVncWhenReady("正在重新连接后台屏 :99...");
+    restartVncBtn.onclick = async () => {
+      vncLoader.classList.remove("hide");
+      vncLoaderTitle.textContent = "正在重启 WSL :99 与 Claude Desktop...";
+      vncLoaderSub.textContent = "约需 5-8 秒，完成后自动连接...";
+      await fetch("/api/vnc-restart", { method: "POST" });
+      setTimeout(() => connectVncWhenReady("等待后台屏重启完成..."), 2000);
+    };
+    connectVncWhenReady();
+
+    // Toggles & Settings Modal
+    bilingualBtn.onclick = () => {
+      document.body.classList.toggle("bilingual");
+      bilingualBtn.classList.toggle("active");
+    };
+    watchBtn.onclick = async () => {
+      const r = await (await fetch("/api/toggle-watch", { method: "POST" })).json();
+      watchBtn.textContent = r.autoWatch ? "自动监听：开" : "自动监听：关";
+    };
+    wslOnlyBtn.onclick = async () => {
+      const r = await (await fetch("/api/toggle-wsl-only", { method: "POST" })).json();
+      wslOnlyBtn.textContent = r.wslOnly ? "仅 WSL：开" : "仅 WSL：关";
+    };
+    forceClipBtn.onclick = () => fetch("/api/translate-clipboard", { method: "POST" });
+
+    settingsBtn.onclick = async () => {
+      cachedCfg = await (await fetch("/api/config")).json();
+      const mt = cachedCfg.mt || {};
+      document.getElementById("nApiKey").value = mt.niutrans?.apiKey || "";
+      document.getElementById("tSecretId").value = mt.tencent?.secretId || "";
+      document.getElementById("tSecretKey").value = mt.tencent?.secretKey || "";
+      document.getElementById("vKeyId").value = mt.volcengine?.accessKeyId || "";
+      document.getElementById("vSecret").value = mt.volcengine?.secretAccessKey || "";
+      document.getElementById("bAppId").value = mt.baidu?.appId || "";
+      document.getElementById("bSecret").value = mt.baidu?.secretKey || "";
+      document.getElementById("mKey").value = mt.microsoft?.key || "";
+      document.getElementById("mRegion").value = mt.microsoft?.region || "eastasia";
+      modalMask.classList.add("open");
+    };
+    document.getElementById("cancelModal").onclick = () => modalMask.classList.remove("open");
+    modalMask.onclick = (e) => { if (e.target === modalMask) modalMask.classList.remove("open"); };
+    document.getElementById("saveModal").onclick = async () => {
+      cachedCfg.mt = {
+        niutrans: { apiKey: document.getElementById("nApiKey").value.trim() },
+        baidu: { appId: document.getElementById("bAppId").value.trim(), secretKey: document.getElementById("bSecret").value.trim() },
+        microsoft: { key: document.getElementById("mKey").value.trim(), region: document.getElementById("mRegion").value.trim() || "eastasia" },
+        tencent: { secretId: document.getElementById("tSecretId").value.trim(), secretKey: document.getElementById("tSecretKey").value.trim(), region: cachedCfg.mt?.tencent?.region || "ap-beijing" },
+        volcengine: { accessKeyId: document.getElementById("vKeyId").value.trim(), secretAccessKey: document.getElementById("vSecret").value.trim() },
+      };
+      await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cachedCfg) });
+      modalMask.classList.remove("open");
+      updateStatus({ state: "connected", detail: "翻译密钥已保存并立即生效" });
+    };
+
+    // Rendering
+    function esc(str) {
+      return (str || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+    }
+    function formatInline(str) {
+      return esc(str)
+        .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;">$1</a>')
+        .replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;">$2</a>');
+    }
+
+    function renderAssistantBlocks(msg) {
+      const wrap = document.createElement("div");
+      wrap.className = "msg-assistant";
+      for (const b of msg.blocks || []) {
+        if (b.type === "code") {
+          const card = document.createElement("div");
+          card.className = "code-card";
+          card.innerHTML = `<div class="code-head"><span>${esc(b.lang || "code")}</span><button class="code-copy">复制代码</button></div><pre><code>${esc(b.text)}</code></pre>`;
+          card.querySelector(".code-copy").onclick = (e) => {
+            navigator.clipboard.writeText(b.text);
+            e.target.textContent = "已复制";
+            setTimeout(() => (e.target.textContent = "复制代码"), 1200);
+          };
+          wrap.appendChild(card);
+        } else if (b.type === "heading") {
+          const h = document.createElement("h" + Math.min(3, Math.max(1, b.level || 2)));
+          h.innerHTML = `${formatInline(b.zhBody || b.body)}<div class="en-sub">${formatInline(b.body)}</div>`;
+          wrap.appendChild(h);
+        } else if (b.type === "list") {
+          const list = document.createElement(b.ordered ? "ol" : "ul");
+          for (const it of b.items || []) {
+            const li = document.createElement("li");
+            const zhLead = it.zhLead ? `<strong>${esc(it.zhLead)}</strong> ` : "";
+            const enLead = it.lead ? `<strong>${esc(it.lead)}</strong> ` : "";
+            li.innerHTML = `${zhLead}${formatInline(it.zhBody || it.body)}<div class="en-sub">${enLead}${formatInline(it.body)}</div>`;
+            list.appendChild(li);
+          }
+          wrap.appendChild(list);
+        } else if (b.type === "quote") {
+          const q = document.createElement("blockquote");
+          q.innerHTML = `${formatInline(b.zhBody || b.body)}<div class="en-sub">${formatInline(b.body)}</div>`;
+          wrap.appendChild(q);
+        } else {
+          const p = document.createElement("p");
+          const zhLead = b.zhLead ? `<strong>${esc(b.zhLead)}</strong> ` : "";
+          const enLead = b.lead ? `<strong>${esc(b.lead)}</strong> ` : "";
+          p.innerHTML = `${zhLead}${formatInline(b.zhBody || b.body)}<div class="en-sub">${enLead}${formatInline(b.body)}</div>`;
+          wrap.appendChild(p);
+        }
+      }
+      const foot = document.createElement("div");
+      foot.className = "msg-footer";
+      const timeStr = new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      foot.innerHTML = `<span>${timeStr}</span><button class="copy-zh">复制中文</button><button class="copy-en">复制英文原文</button>`;
+      foot.querySelector(".copy-zh").onclick = (e) => {
+        const plain = (msg.blocks || []).map((b) => (b.type === "code" ? b.text : b.type === "list" ? b.items.map((i) => `- ${i.zhLead || ""} ${i.zhBody || ""}`).join("\n") : `${b.zhLead || ""} ${b.zhBody || ""}`)).join("\n\n");
+        navigator.clipboard.writeText(plain.trim());
+        e.target.textContent = "已复制";
+        setTimeout(() => (e.target.textContent = "复制中文"), 1200);
+      };
+      foot.querySelector(".copy-en").onclick = (e) => {
+        navigator.clipboard.writeText(msg.rawEn || "");
+        e.target.textContent = "已复制";
+        setTimeout(() => (e.target.textContent = "复制英文原文"), 1200);
+      };
+      wrap.appendChild(foot);
+      return wrap;
+    }
+
+    function appendMessage(msg) {
+      if (emptyState) emptyState.style.display = "none";
+      if (msg.role === "user") {
+        const div = document.createElement("div");
+        div.className = "msg-user";
+        div.innerHTML = `${esc(msg.zhText)}<div class="sub-en">→ ${esc(msg.enText)}</div>`;
+        chatList.appendChild(div);
+      } else {
+        chatList.appendChild(renderAssistantBlocks(msg));
+      }
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+    }
+
+    function updateStatus(st) {
+      const txt = st.detail || st.state;
+      statusText.textContent = txt;
+      statusChip.title = txt;
+      dot.className = "brand-dot";
+      if (st.state === "connected") dot.classList.add("connected");
+      else if (["typing", "generating", "translating"].includes(st.state)) dot.classList.add("working");
+      else if (st.state === "error") dot.classList.add("error");
+    }
+
+    const es = new EventSource("/api/events");
+    es.addEventListener("init", (e) => {
+      const data = JSON.parse(e.data);
+      updateStatus(data.status);
+      if (typeof data.autoWatch === "boolean") watchBtn.textContent = data.autoWatch ? "自动监听：开" : "自动监听：关";
+      if (typeof data.wslOnly === "boolean") wslOnlyBtn.textContent = data.wslOnly ? "仅 WSL：开" : "仅 WSL：关";
+      chatList.innerHTML = "";
+      if (!data.conversation || data.conversation.length === 0) {
+        chatList.appendChild(emptyState);
+        emptyState.style.display = "block";
+      } else {
+        for (const m of data.conversation) appendMessage(m);
+      }
+    });
+    es.addEventListener("status", (e) => updateStatus(JSON.parse(e.data)));
+    es.addEventListener("message", (e) => appendMessage(JSON.parse(e.data)));
+
+    async function sendMessage() {
+      const text = inputBox.value.trim();
+      if (!text || sendBtn.disabled) return;
+      sendBtn.disabled = true;
+      inputBox.value = "";
+      inputBox.style.height = "auto";
+      try {
+        await fetch("/api/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text,
+            mode: modeSelect.value,
+            speed: speedSelect.value,
+            autoSend: autoSendChk.checked,
+            autoCopy: autoCopyChk.checked,
+          }),
+        });
+      } finally {
+        sendBtn.disabled = false;
+        inputBox.focus();
+      }
+    }
+
+    sendBtn.onclick = sendMessage;
+    inputBox.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+    inputBox.addEventListener("input", () => {
+      inputBox.style.height = "auto";
+      inputBox.style.height = Math.min(180, inputBox.scrollHeight) + "px";
+    });
+    window.addEventListener("focus", () => inputBox.focus());
+    window.addEventListener("keydown", (e) => {
+      if (e.altKey && (e.key === "t" || e.key === "T")) {
+        e.preventDefault();
+        inputBox.focus();
+      }
+    });
+  </script>
+</body>
+</html>

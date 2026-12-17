@@ -1,0 +1,10 @@
+[Unit]
+Description=Force US America/New_York Timezone
+After=systemd-timedated.service local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "ln -sf /usr/share/zoneinfo/America/New_York /etc/localtime && echo America/New_York > /etc/timezone"
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,154 @@
+# Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
+
+> 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出暖白中文排版”的完整开源方案。
+
+---
+
+## 一、实测效果与硬件/资源门槛
+
+### 1. 真机实测环境评分
+| 检测站 | 实测结果 | 关键亮点 |
+| :--- | :--- | :--- |
+| **`fuck-claude.com`** | **`3 / 100`（Low risk，相当于 97 分）** | 时区、语言、0 中文字体、Locale、偏移、浏览器、设备 7 大核心项全 `+0`（仅 Linux OS 固有 `+3`），终端代理环境变量全空 |
+| **`whoer.net`** | **IP 质量 `100%`** | DNS 100% 美国无泄露、WebRTC 无泄露、无黑名单、无代理特征 |
+| **`ping0.cc`** | **原生 IP · 风控 `20%`（纯净）** | 共享人数 `1-10`、AI 应用 4 星推荐 |
+
+### 2. 硬件与资源实测占用（真机实测）
+| 资源项 | 实测占用 | 推荐配置 |
+| :--- | :--- | :--- |
+| **磁盘空间** | WSL 内部已用 **`4.9 GB`**，`ext4.vhdx` 镜像 **`5.82 GB`** | 目标盘预留 **10–15 GB**（**切勿装在快满的 C 盘**，建议装在 `D:\dev\wsl\claude`） |
+| **内存占用** | 整套满血运行（WSL2 + `mihomo` + `Xvnc :99` + `noVNC` + `Claude Desktop`）实测 **`~1.2 GB`（1196 MB）**；Windows 侧 `server.js` + `clip-watch.exe` 约 **`60 MB`** | 宿主机 **16 GB 及以上内存**即可完全无感流畅运行 |
+| **CPU 占用** | 平时待机接近 **`0%`**（剪贴板全走 Win32 内核事件 + 内存 TCP SSE，零轮询进程） | 任意支持 WSL2 虚拟化的现代 x64 CPU |
+| **前置条件** | Windows 10/11（WSL 2.4+ / 3.0）、1 个干净的**美国固定静态 ISP（SOCKS5）**、宿主机代理客户端（如 Clash Verge 用于中转加速固定 IPS）、Node.js 22 | 国内免费翻译推荐：小牛翻译（20万/天免费）+ 百度翻译（100万/月免费）；美式改写推荐：Groq 或本地 OpenAI 兼容网关 |
+
+---
+
+## 二、从零搭建纯美区 WSL 镜像（完整清单）
+
+### 1. 新建独立 Ubuntu 24.04 WSL 镜像（装到非系统盘）
+```powershell
+New-Item -ItemType Directory -Force -Path D:\dev\wsl\claude
+wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launch
+```
+
+### 2. 初始化纯美区系统指纹（非 root 用户 + 锁定美东时区 + 0 中文字体 + 禁 IPv6）
+- 创建普通用户 `claude`（免密 sudo，Electron / Chrome 必须用非 root 运行）；
+- `/etc/wsl.conf` 开启 `systemd=true`、`default=claude`、`generateResolvConf=false`（防止 WSL 自动写入宿主机国内 DNS）；
+- 安装 `tzdata`，锁定为与美国固定 IPS 所在城市一致的时区（例如纽约 `America/New_York`），并建一个 `us-timezone.service` 防止 WSL 重启时被宿主机同步回北京时间；
+- 生成并锁定 `LANG=en_US.UTF-8`、`LC_ALL=en_US.UTF-8`；
+- 只装基础英文字体（`fonts-liberation`、`fonts-dejavu-core`），**严禁安装任何中文字体**；
+- `/etc/sysctl.d/99-disable-ipv6.conf` 全面禁用 IPv6（防 IPv4 在美国、IPv6 暴露本地运营商）。
+
+### 3. 配置 `mihomo`（Clash Meta）透明代理（100% 锁死唯一美国固定 IPS）
+- 在 WSL 内安装 `mihomo` 并注册为 `systemd` 开机自启服务（`/etc/mihomo/config.yaml`）：
+  - **仅配置唯一出口节点 `US-IPS`**（你的美国固定 SOCKS5）；
+  - **TUN 模式透明接管所有流量**（`fake-ip-range` 使用 `198.19.0.1/16`，与宿主机 Clash Verge 的 `198.18.0.1/16` 错开防冲突）；
+  - **规则极简锁死**：私有局域网 `DIRECT` → 非 DNS 的 UDP 全部 `REJECT`（彻底消灭 WebRTC 公网 IP 泄露）→ `MATCH,US-IPS`（**不做国内分流**，让整个 WSL 100% 表现得像一台放在纽约的纯美国机器）；
+  - **DNS**：`tun.dns-hijack` 劫持 53 端口，全部走 `https://1.1.1.1/dns-query#US-IPS`；
+  - **中转加速技巧**：如果直连美国固定 IPS 不通或慢，宿主机 Clash Verge 开启 TUN 并将该固定 IPS 的 IP 定向走你最快的美国/专线节点中转（实测经美西节点中转到纽约延迟 ~310ms，峰值下载 3 MB/s）。
+
+### 4. WSL 内必装软件清单
+| 类别 | 组件 | 作用 |
+| :--- | :--- | :--- |
+| **运行环境** | `Node.js 22 LTS`、`python3-pil`、`python3-numpy` | 运行 CLI、虚拟屏控制、纯内存截帧匹配 |
+| **Claude 全家桶** | `@anthropic-ai/claude-code`、`claude-desktop`（Anthropic 官方 Ubuntu APT 源） | 官方命令行 + 官方 Linux 桌面版 |
+| **密钥加密** | `gnome-keyring` + `/usr/local/bin/claude-desktop` 包装脚本 | 自动解锁钥匙串并传 `--password-store=gnome-libsecret` |
+| **浏览器与自动化** | `google-chrome-stable`、`playwright` | 美区环境检测与网页自动化 |
+| **后台虚拟屏** | `tigervnc-standalone-server`、`openbox`、`novnc`、`websockify`、`xdotool`、`xclip` | 跑独立后台 `DISPLAY=:99`（`1280×960`）、内嵌网页实时画面、完全不抢 Windows 键鼠 |
+
+---
+
+## 三、全自动闭环与源码清单（100% 明文，零黑盒）
+
+### 工作流闭环（全程只打中文按回车，手不离键盘）
+1. 你在右侧 **`Claude ZH`** 暖白窗口底部用**微软拼音打中文**按 `Enter`；
+2. **中 → 英（发给 Claude）**：优先 **4 家大模型渠道按“家”轮询**（一家挂了直接跳下一家，不在同一家内死磕）+ **美式母语工程师提示词** + **代码层概率控制的自然微瑕疵**（绝不拼错代码/路径/命令），全部失败自动降级免费机翻；
+3. **后台无感拟人敲入**：WSL `/usr/local/bin/x99-human-type.js` 在隔离屏 `DISPLAY=:99` 内生成**三次贝塞尔曲线**划入输入框点击 → 按**美式盲打快慢波段 + 高频双字母加速 + 偶尔邻键退格自纠**敲完并回车发送（**Windows 物理鼠键纹丝不动**）；
+4. **自动检测回复完结 + 拟人点复制**：`/usr/local/bin/x99-auto-copy.py` 纯内存 `libX11` 截帧监测到 Claude 停止吐字 2.2 秒后，用 `numpy` 多尺度匹配定位最新回复左下角复制按钮（实测命中率 `1.000`），贝塞尔鼠标划过去点一下复制再划回输入框；
+5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.js` 通过 X11 `TIMESTAMP` 检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先免费国内直连机翻**（小牛 20万/天 475ms → 百度 100万/月 473ms → 微软 F0 → Google 免费通道 → MyMemory → 大模型池兜底）→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
+
+### 源码清单
+- **Windows 侧（`D:\dev\wsl\claude\mirror-ui\`）**：
+  - `server.js`：纯 Node.js 22 后端（零第三方依赖），负责 4 家大模型按家轮询、免费机翻容灾链、Markdown 块级批量翻译、内存 SSE 桥接与内部缩放接口；
+  - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持 noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
+  - `ClipWatch.cs` → `clip-watch.exe`（6.6 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
+  - `TypeClaude.cs` → `type-claude.exe`（10 KB）：前台 WSLg 模式备用拟人打字器（带前台焦点安全锁）；
+  - `public/icon.svg` / `claude-zh.ico`：暖陶色 Claude 星芒 + 右下角 `ZH` 徽标；
+  - `config.json`：渠道池与翻译密钥配置（热加载）；
+  - `启动-Claude中文镜像.bat`：一键清旧进程、保活 `:99` 并拉起 Edge 无边框应用。
+- **WSL 侧（`wsl -d claude`）**：
+  - `/etc/mihomo/config.yaml`
+  - `/usr/local/bin/start-claude-vnc.sh`
+  - `/usr/local/bin/claude-desktop`
+  - `/usr/local/bin/x99-human-type.js`
+  - `/usr/local/bin/x99-clip-watch.js`
+  - `/usr/local/bin/x99-auto-copy.py`
+
+---
+
+## 四、给 AI 的提示词模板（可直接抄去复刻！）
+
+### 模板 1：让 AI 帮你从零一键复刻整套环境（发给 Antigravity / Claude Code / Codex）
+```text
+帮我在 Windows 上搭建一套完整的「纯美区 WSL2 隔离 + 后台虚拟屏全自动 Claude 中文镜像」环境，硬要求如下：
+
+1. 新建独立 Ubuntu 24.04 WSL 镜像（名为 claude，安装到 D:\dev\wsl\claude，不要装 C 盘）：
+   - 创建普通用户 claude（免密 sudo），开启 systemd=true、generateResolvConf=false；
+   - 锁定与我美国固定 IPS 城市一致的时区（用 tzdata + systemd 开机锁定防 WSL 覆写）、LANG=en_US.UTF-8；
+   - 严禁安装任何中文字体或 Linux 中文输入法，全面禁用 IPv6；
+   - 在 WSL 内安装 mihomo（systemd 自启 + TUN 模式，fake-ip 段用 198.19.0.1/16 避开宿主机 Clash），仅配置我提供的唯一美国固定 SOCKS5 IPS，拦截非 DNS 的 UDP（防 WebRTC 泄露），所有流量 100% 走美国固定 IPS（不做国内分流），DNS 走美区 DoH。
+
+2. 在 WSL 内安装：
+   - Node.js 22 LTS、@anthropic-ai/claude-code、官方 APT 源的 claude-desktop（配 gnome-keyring + --password-store=gnome-libsecret 包装脚本）、Google Chrome、Playwright；
+   - 后台虚拟屏套件：tigervnc-standalone-server、openbox（配置窗口无边框最大化）、novnc、websockify（127.0.0.1:6080）、xdotool、xclip、python3-pil、python3-numpy；
+   - 将 claude-desktop 运行在独立后台屏 DISPLAY=:99（1280x960，加 --disable-gpu），使其与 Windows 物理键鼠 100% 隔离。
+
+3. 在 Windows 侧用纯 Node.js（零第三方 npm 依赖）+ 原生 HTML/CSS + 轻量 Win32 C# 搭建 Claude ZH 镜像工作台（端口 18765）：
+   - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；
+   - 中→英（发给 Claude）：优先多厂商大模型池按“家”轮询（一家失败直接跳下一家），使用美式工程师母语提示词 + 代码层概率控制的自然微瑕疵；通过 :99 后台贝塞尔曲线鼠标划入点击 + 美式盲打快慢节奏 + 偶尔邻键退格自纠敲入发送，不抢 Windows 前台焦点；
+   - 自动复制与英→中：发送后后台纯内存 libX11 截帧监测回复结束，用 numpy 模板匹配定位最新回复左下角复制按钮并拟人点击；:99 剪贴板通过 X11 TIMESTAMP + 纯内存 TCP SSE (127.0.0.1:18766) 推送给 Windows（零磁盘 I/O，不污染宿主机剪贴板），优先免费国内直连机翻（小牛/百度/微软/Google）并由大模型池兜底；
+   - 用 Win32 C# 编译 0% CPU 事件剪贴板监听器（WM_CLIPBOARDUPDATE + 前台进程过滤默认仅 WSL + 全局 Alt+R 强翻），并生成带 Claude+ZH 图标的桌面快捷方式。
+
+我的美国固定 IPS 是：<填你的 IP:端口:账号:密码>
+我的免费翻译/大模型 Key 是：<填你的 Key>
+```
+
+### 模板 2：美式工程师母语改写 + 受控真人微瑕疵 System Prompt
+```text
+Rewrite the user's Chinese message into 100% authentic, natural American English—exactly how a native US software engineer in New York or San Francisco chats with Claude.
+
+Core Style Rules:
+1. Think from first principles in US English; NEVER translate word-for-word or mirror Chinese topic-comment syntax.
+2. Match length and casualness to the input: if the Chinese is a short casual follow-up (e.g. "不行，还是报错" or "换个思路"), keep the English equally short and punchy (e.g. "Nope, still throwing an error." or "Let's try another angle.").
+3. Drop stiff/over-polite Chinglish openers ("Please help me to...", "I want to ask you...", "Can you kindly...", "Please give me some suggestions about..."). Use natural US openers ("Can you spin up...", "What's the cleanest way to...", "Walk me through...", "How do I...", "Let's fix...").
+4. Use natural American contractions (I'm, don't, can't, won't, it's, let's, what's) and US spelling (optimize, behavior, color, analyze, canceled).
+5. Avoid both Chinglish and robotic AI-slop ("delve into", "utilize", "in terms of", "it is worth noting", "carry out", "bring about"). Prefer plain, direct American verbs (use, fix, tweak, figure out, break down, tighten up, handle).
+6. Keep all code snippets, error messages, CLI flags, file paths, product names, and URLs 100% verbatim.
+7. [代码层按概率动态注入]：约 72% 正常干净；约 16% 美式随手快打（短句小写开头/省句号/自然用 gonna, btw, rn）；约 12%（长句）最多允许 1 个普通非技术词的真实顺手拼写小失误（如 becuase / definately / seperate / dont），严禁拼错代码、路径或命令。
+8. Output ONLY the final English message. No quotes, no explanations, no extra commentary.
+```
+
+---
+
+## 五、血泪避坑清单（一定要避免的 10 件事！）
+
+1. **严禁在 WSL 里装中文字体或 Linux 中文输入法（`fcitx5` 等）**
+   - 一旦装了中文字体，`fuck-claude.com` / `ping0.cc` 的 Canvas 字体探测会直接扫出 CJK 字体并大幅扣分。打中文一律留在 Windows 侧用微软拼音。
+2. **严禁对美区专用 WSL 开启“国内直连分流”**
+   - 像 `checkcc.org` 这类检测站会故意请求国内 IP 查询接口来抓分流代理；WSL 专用镜像必须 100% 全局锁死同一个美国固定 IPS（仅宿主机自己做日常分流）。
+3. **严禁在专用美区 WSL Chrome 里登录国内网站（如 QQ 邮箱、国内网盘）**
+   - 收验证码请直接在 Windows 宿主机浏览器收，不要污染美区浏览器的 Cookie 和历史记录。
+4. **严禁给官方 `claude-desktop` 传 `--remote-debugging-port`，也不要用带 `9222` CDP 的 Chrome 登录 `claude.ai`**
+   - 官方 Linux `claude-desktop` 检测到调试开关会直接拒绝启动；`claude.ai` 登录页也会拦截挂着 CDP 调试端口的 Chrome。
+5. **严禁修改官方 `.asar` 汉化包或装自签 MITM 根证书抓包改包**
+   - 会破坏 TLS 指纹或客户端完整性校验，极易触发账号风控。
+6. **严禁把 Linux Chrome 的 `User-Agent` 伪装成 Windows 去刷 `fuck-claude.com` 的最后 3 分**
+   - 伪造 UA 会导致 `User-Agent` 与底层 `Client Hints`、字体、图形栈、TCP 栈矛盾，在真实风控里属于高危作弊特征。老老实实做一名真实的美国 Ubuntu 开发者（`3/100`）最安全。
+7. **严禁同一个 Claude 账号在宿主机和 WSL 之间双出口混用**
+   - 首次 CLI `claude login` 弹出的 OAuth 链接，务必在走同一个美国固定 IPS 的浏览器里完成，杜绝同账号瞬间跨国 IP 跳变。
+8. **严禁用 `powershell.exe` 定时轮询剪贴板或用文件 I/O 跨 WSL 传剪贴板**
+   - 每秒拉起多次 PowerShell 会让电脑明显卡顿；跨 `/mnt/d` 9P 文件 I/O 也有延迟。正确姿势是 **Win32 `WM_CLIPBOARDUPDATE` 内核事件 + 本机内存 TCP SSE**。
+9. **严禁在 WSLg `DISPLAY=:0` 里对 `xdotool` 使用 `--window` 或 `--sync`**
+   - Electron/Chromium 会忽略 `--window` 发出的合成事件（`XSendEvent`），而 `--sync` 在 WSLg 下会死等焦点卡死；改用独立虚拟屏 `DISPLAY=:99` + XTest 彻底根治。
+10. **开源/发帖分享前务必脱敏！**
+    - 清空 `config.json` 中所有 API Key / SecretKey，清空 `/etc/mihomo/config.yaml` 中固定 IPS 的服务器地址与账密，切勿原样打包上传！

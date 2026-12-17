@@ -967,33 +967,53 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && url.pathname === "/api/ai-topic") {
     try {
-      setStatus("translating", "正在抓取今日最新 AI / 科技热点...");
-      let picked = null;
-      try {
-        const idsRes = await fetch("https://hacker-news.firebaseio.com/v0/topstories.json", { signal: AbortSignal.timeout(6000) });
-        if (idsRes.ok) {
-          const ids = (await idsRes.json()).slice(0, 28);
-          const stories = await Promise.all(
-            ids.map((id) =>
-              fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, { signal: AbortSignal.timeout(4000) })
-                .then((r) => (r.ok ? r.json() : null))
-                .catch(() => null)
-            )
-          );
-          const valid = stories.filter((s) => s && s.title && !s.dead);
-          const aiRe = /\b(ai|llm|gpt|claude|openai|anthropic|gemini|model|agent|inference|gpu|nvidia|rust|python|linux|mcp|coding|cursor|benchmark|reasoning|transformer|rag|deepseek|qwen)\b/i;
-          const aiHits = valid.filter((s) => aiRe.test(s.title));
-          const pool = aiHits.length >= 3 ? aiHits : valid;
-          if (pool.length > 0) {
-            picked = pool[Math.floor(Math.random() * Math.min(pool.length, 12))];
-          }
+      setStatus("translating", "正在抓取美国/全球最新 AI 科技热点（HN / TechCrunch / The Verge）...");
+      const candidates = [];
+
+      // Source 1: Hacker News (Silicon Valley / Global Tech)
+      const fetchHN = async () => {
+        const idsRes = await fetch("https://hacker-news.firebaseio.com/v0/topstories.json", { signal: AbortSignal.timeout(5000) });
+        if (!idsRes.ok) return;
+        const ids = (await idsRes.json()).slice(0, 24);
+        const items = await Promise.all(
+          ids.map((id) => fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, { signal: AbortSignal.timeout(3500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null))
+        );
+        for (const s of items) {
+          if (s && s.title && !s.dead) candidates.push({ source: "Hacker News", title: s.title.trim(), url: s.url || "" });
         }
-      } catch {}
+      };
+
+      // Source 2 & 3: US Tech/AI RSS feeds (TechCrunch AI + The Verge AI)
+      const fetchRss = async (source, rssUrl) => {
+        const r = await fetch(rssUrl, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(5000) });
+        if (!r.ok) return;
+        const xml = await r.text();
+        const matches = [...xml.matchAll(/<(?:item|entry)[\s\S]*?<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/gi)].slice(0, 12);
+        for (const m of matches) {
+          const title = (m[1] || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/<[^>]+>/g, "").trim();
+          if (title && title.length > 10) candidates.push({ source, title, url: "" });
+        }
+      };
+
+      await Promise.allSettled([
+        fetchHN(),
+        fetchRss("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
+        fetchRss("MIT Tech Review AI", "https://www.technologyreview.com/topic/artificial-intelligence/feed"),
+        fetchRss("Ars Technica", "https://feeds.arstechnica.com/arstechnica/technology-lab"),
+      ]);
+
+      // Prioritize US/global AI & software engineering topics; exclude CN-local topics
+      const aiRe = /\b(ai|llm|gpt|claude|openai|anthropic|gemini|meta|nvidia|google|microsoft|apple|aws|model|agent|inference|gpu|rust|python|linux|mcp|coding|cursor|benchmark|reasoning|startup|silicon valley)\b/i;
+      const cnExcludeRe = /\b(china|chinese|beijing|shanghai|baidu|alibaba|tencent|bytedance|weibo|wechat)\b/i;
+      const clean = candidates.filter((c) => !cnExcludeRe.test(c.title));
+      const aiPool = clean.filter((c) => aiRe.test(c.title));
+      const pool = aiPool.length >= 3 ? aiPool : clean;
+      const picked = pool.length > 0 ? pool[Math.floor(Math.random() * Math.min(pool.length, 20))] : null;
 
       const cfg = loadConfig();
       let zhPrompt = "";
       if (picked) {
-        const sys = "你是一名关注美国科技圈和 AI 动态的软件工程师。根据下面这条今天 Hacker News 的真实新闻标题，用一句非常自然、口语化的简体中文，写一个适合拿去和 Claude 随口探讨的开场问题（不超过 45 个字，不要翻译腔，不要带引号或多余解释）。";
+        const sys = "你是一名生活在纽约/硅谷的美国软件工程师。根据下面这条今天美国科技媒体（Hacker News / TechCrunch / The Verge）的真实 AI/科技热点标题，写一句自然口语化的简体中文开场问题（给用户预览，发送后会自动翻成美式英文发给 Claude）。要求：完全站在美国本土工程师视角，只讨论技术、产品或行业本身，严禁出现任何中国/国内视角或字眼，不超过 45 个字，不要带引号或解释。";
         try {
           const providers = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length);
           if (providers.length > 0) {
@@ -1011,7 +1031,7 @@ const server = http.createServer(async (req, res) => {
                 ...extra,
                 messages: [
                   { role: "system", content: sys },
-                  { role: "user", content: `热点标题：${picked.title}` },
+                  { role: "user", content: `[${picked.source}] ${picked.title}` },
                 ],
               }),
               signal: AbortSignal.timeout(12000),
@@ -1023,21 +1043,21 @@ const server = http.createServer(async (req, res) => {
           }
         } catch {}
         if (!zhPrompt) {
-          zhPrompt = `今天看到 Hacker News 上都在聊「${picked.title}」，你怎么看这个方向在实际开发里的价值？`;
+          zhPrompt = `刚在 ${picked.source} 上看到「${picked.title}」，你怎么看这件事对实际开发的影响？`;
         }
       } else {
         const fallback = [
-          "最近美国这边 AI Agent 做代码审查越来越火，你觉得现阶段最容易翻车的点在哪？",
-          "如果让你从零搭一个轻量级 RAG 系统，现在还会选向量数据库还是直接上混合检索？",
-          "最近看到不少团队在讨论长上下文模型会不会取代 RAG，你怎么看这个趋势？",
-          "写后端服务时，Go 和 Rust 在 AI 基础设施这块现在各自最不可替代的优势是什么？",
+          "最近硅谷这边都在聊 AI Agent 接管 CI/CD 和代码审查，你觉得现阶段最容易翻车的点在哪？",
+          "如果让你从零搭一个生产级 RAG 服务，现在还会上专门的向量库还是直接 PostgreSQL pgvector？",
+          "最近看到不少团队在讨论长上下文模型会不会取代传统 RAG，你怎么看这个趋势？",
+          "在云原生和 AI 推理基础设施这块，Go 和 Rust 现在各自最不可替代的优势是什么？",
         ];
         zhPrompt = fallback[Math.floor(Math.random() * fallback.length)];
       }
 
-      setStatus("connected", picked ? `已抓取今日热点：${picked.title.slice(0, 48)}` : "已生成 AI 技术讨论话题，按 Enter 即可发送");
+      setStatus("connected", picked ? `[${picked.source}] ${picked.title.slice(0, 52)}` : "已生成美国/全球 AI 技术讨论话题，按 Enter 发送");
       res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ ok: true, zhPrompt, sourceTitle: picked?.title || "", sourceUrl: picked?.url || "" }));
+      return res.end(JSON.stringify({ ok: true, zhPrompt, source: picked?.source || "US Tech", sourceTitle: picked?.title || "", sourceUrl: picked?.url || "" }));
     } catch (e) {
       setStatus("error", `抓取热点失败: ${e.message}`);
       res.writeHead(500, { "Content-Type": "application/json" });

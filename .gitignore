@@ -1,15 +1,19 @@
 # Local secrets & runtime config (NEVER commit real keys)
 config.json
+history.json
 
 # Compiled Windows binaries (rebuild from ClipWatch.cs / TypeClaude.cs / PinIcon.cs)
 *.exe
 
-# Isolated Edge/WebView2 profiles & compiled desktop-shell output
+# Isolated Edge/WebView2 profiles & compiled desktop-shell / ocr output
 edge-profile/
 webview2-data/
 app/
+ocr-bin/
 desktop-shell/bin/
 desktop-shell/obj/
+ocr-tool/bin/
+ocr-tool/obj/
 
 # Logs & temp files
 *.log

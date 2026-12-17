@@ -284,6 +284,26 @@
       background: #EAE7DF;
       padding: 8px;
     }
+    .vnc-busy-pill {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 6;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(31, 30, 29, 0.86);
+      color: #FAF9F5;
+      font-size: 12px;
+      font-weight: 500;
+      display: none;
+      align-items: center;
+      gap: 7px;
+      pointer-events: none;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+      white-space: nowrap;
+    }
+    .vnc-busy-pill.show { display: inline-flex; }
     .vnc-frame {
       flex: 1;
       width: 100%;
@@ -886,6 +906,7 @@
         <button id="bilingualBtn" class="seg-btn" title="切换中英双语对照">中英</button>
       </div>
       <button id="forceClipBtn" class="icon-btn" title="强制翻译当前剪贴板（全局快捷键 Alt+R）">📋<span class="hide-narrow"> 强翻</span></button>
+      <button id="clearHistBtn" class="icon-btn" title="清空右侧中文翻译记录">🗑️</button>
       <button id="envCheckBtn" class="icon-btn" title="环境自检与一键自动初始化"><span id="envDot" class="env-badge-dot"></span><span class="hide-narrow"> 环境</span></button>
       <button id="settingsBtn" class="icon-btn" title="监听开关与翻译引擎密钥">⚙️<span class="hide-narrow"> 设置</span></button>
       <button id="powerBtn" class="icon-btn" title="关闭选项：后台运行或彻底关闭 (Alt+Shift+W)">⏻</button>
@@ -907,6 +928,7 @@
         </div>
       </div>
       <div class="vnc-stage">
+        <div id="vncBusyPill" class="vnc-busy-pill"><span class="brand-dot working"></span><span id="vncBusyText">后台正在操作 :99 键鼠...</span></div>
         <div id="vncLoader" class="vnc-loader">
           <div class="spinner"></div>
           <div id="vncLoaderTitle" class="vnc-loader-title">正在连接 WSL 后台屏 :99...</div>
@@ -960,6 +982,7 @@
               <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
                 <input id="autoCopyChk" type="checkbox" checked />自动复制
               </label>
+              <button id="ocrReadBtn" class="mini-toggle" type="button" title="后台静默截屏 + 离线 OCR 翻译（0 点击 Claude，Alt+Shift+O）">👁️ 静默读屏</button>
               <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
               <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
             </div>
@@ -1256,7 +1279,7 @@
     vncScaleBtn.onclick = () => {
       vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
       vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
-      vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&reconnect_delay=1200&t=${Date.now()}`;
+      vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&t=${Date.now()}`;
       syncUiStateToServer();
     };
     document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
@@ -1283,7 +1306,7 @@
           if (r.vncOk) {
             clearInterval(vncPollTimer); vncPollTimer = null;
             vncLoaderTitle.textContent = "后台屏已就绪，正在呈现画面...";
-            vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&reconnect_delay=1200&t=${Date.now()}`;
+            vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&t=${Date.now()}`;
             setTimeout(() => vncLoader.classList.add("hide"), 450);
             return;
           }
@@ -1526,6 +1549,9 @@
       chatScroll.scrollTop = chatScroll.scrollHeight;
     }
 
+    const vncBusyPill = document.getElementById("vncBusyPill");
+    const vncBusyText = document.getElementById("vncBusyText");
+
     function updateStatus(st) {
       const txt = st.detail || st.state;
       statusText.textContent = txt;
@@ -1534,6 +1560,17 @@
       if (st.state === "connected") dot.classList.add("connected");
       else if (["typing", "generating", "translating"].includes(st.state)) dot.classList.add("working");
       else if (st.state === "error") dot.classList.add("error");
+
+      // Show non-intrusive live banner over VNC ONLY when background automation is actively controlling :99 mouse/keyboard
+      if (st.state === "typing") {
+        vncBusyText.textContent = "⌨️ 后台正在拟人敲字中，请稍候（勿抢 :99 鼠标）";
+        vncBusyPill.classList.add("show");
+      } else if (st.state === "generating") {
+        vncBusyText.textContent = "🖱️ 后台正在等待回复完毕并自动复制，请稍候...";
+        vncBusyPill.classList.add("show");
+      } else {
+        vncBusyPill.classList.remove("show");
+      }
     }
 
     const es = new EventSource("/api/events");
@@ -1560,6 +1597,12 @@
     });
     es.addEventListener("status", (e) => updateStatus(JSON.parse(e.data)));
     es.addEventListener("message", (e) => appendMessage(JSON.parse(e.data)));
+    es.addEventListener("clear", () => {
+      chatList.innerHTML = "";
+      chatList.appendChild(emptyState);
+      emptyState.style.display = "block";
+    });
+    document.getElementById("clearHistBtn").onclick = () => fetch("/api/clear-history", { method: "POST" });
 
     async function sendMessage() {
       const text = inputBox.value.trim();
@@ -1586,8 +1629,21 @@
     }
 
     sendBtn.onclick = sendMessage;
+    const ocrReadBtn = document.getElementById("ocrReadBtn");
     const aiTopicBtn = document.getElementById("aiTopicBtn");
     const newChatBtn = document.getElementById("newChatBtn");
+
+    ocrReadBtn.onclick = async () => {
+      if (ocrReadBtn.disabled) return;
+      ocrReadBtn.disabled = true;
+      ocrReadBtn.textContent = "⏳ 读屏中...";
+      try {
+        await fetch("/api/ocr-read", { method: "POST" });
+      } finally {
+        ocrReadBtn.disabled = false;
+        ocrReadBtn.textContent = "👁️ 静默读屏";
+      }
+    };
 
     aiTopicBtn.onclick = async () => {
       if (aiTopicBtn.disabled) return;
@@ -1634,6 +1690,7 @@
       { id: "globalForceClip", label: "🌐 全局强制翻译当前剪贴板", def: "Alt+R", isGlobal: true },
       { id: "focusInput", label: "聚焦中文输入框", def: "Alt+Shift+I" },
       { id: "autoCopyNow", label: "立即自动滚到底复制最新回复", def: "Alt+Shift+C" },
+      { id: "ocrRead", label: "👁️ 后台静默截屏离线 OCR 翻译", def: "Alt+Shift+O" },
       { id: "forceTranslate", label: "窗内强制翻译当前剪贴板", def: "Alt+Shift+R" },
       { id: "toggleVnc", label: "显示 / 隐藏后台屏 :99", def: "Alt+Shift+V" },
       { id: "cycleViewport", label: "切换窗口形态（自动/宽/高/窄）", def: "Alt+Shift+M" },
@@ -1736,6 +1793,7 @@
     function runHotkeyAction(id) {
       if (id === "focusInput") { inputBox.focus(); }
       else if (id === "autoCopyNow") { fetch("/api/auto-copy-now", { method: "POST" }); }
+      else if (id === "ocrRead") { ocrReadBtn.click(); }
       else if (id === "forceTranslate") { forceClipBtn.click(); }
       else if (id === "toggleVnc") { vncToggleBtn.click(); }
       else if (id === "cycleViewport") {

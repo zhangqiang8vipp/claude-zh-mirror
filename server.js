@@ -7,6 +7,19 @@ const { execFile, spawn } = require("child_process");
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "config.json");
+const HISTORY_PATH = path.join(__dirname, "history.json");
+const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
+
+function loadHistory() {
+  try {
+    const arr = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8").replace(/^\uFEFF/, ""));
+    return Array.isArray(arr) ? arr.slice(-50) : [];
+  } catch { return []; }
+}
+
+function saveHistory(list) {
+  try { fs.writeFileSync(HISTORY_PATH, JSON.stringify(list.slice(-50), null, 2), "utf8"); } catch {}
+}
 
 function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, "")); } catch { return { engine: "google-batch", llm: {} }; }
@@ -47,7 +60,7 @@ function writeClipboard(text) {
 
 // ---------- State ----------
 let sseClients = new Set();
-let conversation = [];
+let conversation = loadHistory();
 let currentStatus = { state: "connected", detail: "仅监听 WSL 复制（0% CPU）· 按 Alt+R 可强制翻译当前剪贴板" };
 let lastClipboard = "";
 let ignoreNextClipboard = "";
@@ -598,7 +611,12 @@ function triggerBgX99AutoCopy(mode = "wait") {
     }
   });
   activeAutoCopyProc.stderr.on("data", (d) => console.warn("[auto-copy]", d.toString().trim()));
-  activeAutoCopyProc.on("exit", () => { activeAutoCopyProc = null; });
+  activeAutoCopyProc.on("exit", () => {
+    activeAutoCopyProc = null;
+    if (currentStatus.state === "generating") {
+      setStatus("connected", wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译");
+    }
+  });
 }
 
 // ---------- Background Xvnc :99 Human-Like Typing (100% Isolated, NEVER Steals Windows Focus!) ----------
@@ -707,7 +725,8 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
       ts: Date.now(),
     };
     conversation.push(msg);
-    if (conversation.length > 60) conversation = conversation.slice(-60);
+    if (conversation.length > 50) conversation = conversation.slice(-50);
+    saveHistory(conversation);
     broadcast("message", msg);
     setStatus("connected", wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译");
   } catch (e) {
@@ -953,6 +972,45 @@ const server = http.createServer(async (req, res) => {
     const passed = items.filter((x) => x.ok).length;
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/clear-history") {
+    conversation = [];
+    saveHistory(conversation);
+    broadcast("clear", { ok: true });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/ocr-read") {
+    try {
+      if (!fs.existsSync(OCR_EXE)) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ ok: false, error: "win-ocr.exe 未就绪" }));
+      }
+      setStatus("translating", "👁️ 正在后台静默截屏并用 Windows 离线 OCR 识别...");
+      const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
+      const wslTmp = "/mnt/" + tmpPng[0].toLowerCase() + tmpPng.slice(2).replace(/\\/g, "/");
+      await new Promise((resolve, reject) => {
+        execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
+      });
+      const ocrText = await new Promise((resolve, reject) => {
+        execFile(OCR_EXE, [tmpPng], { windowsHide: true, timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve((stdout || "").trim())));
+      });
+      try { fs.unlinkSync(tmpPng); } catch {}
+      if (!ocrText || ocrText.length < 4) {
+        setStatus("connected", "未在当前画面中识别到可翻译正文");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ ok: false, error: "未识别到正文" }));
+      }
+      handleClipboardChange(ocrText, "ocr-silent", true);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, chars: ocrText.length }));
+    } catch (e) {
+      setStatus("error", `静默读屏失败: ${e.message}`);
+      res.writeHead(500, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: e.message }));
+    }
   }
 
   if (req.method === "POST" && url.pathname === "/api/x99-new-chat") {
@@ -1346,6 +1404,8 @@ const server = http.createServer(async (req, res) => {
           ts: Date.now(),
         };
         conversation.push(userMsg);
+        if (conversation.length > 50) conversation = conversation.slice(-50);
+        saveHistory(conversation);
         broadcast("message", userMsg);
 
         if (mode === "bg-x99") {

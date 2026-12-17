@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import ctypes
 import hashlib
+import os
 import random
 import subprocess
 import sys
@@ -143,8 +144,8 @@ def _ncc_fft(roi, tpl):
 
 
 def find_bottom_copy_button(gray, min_score=0.76):
-    # Wide ROI covers: sidebar collapsed/expanded, zoomed UI, short/long replies, split Artifact panel
-    x_off, y_off = 60, 80
+    # Exclude left sidebar (x < 240) and right user-message copy button (x > 880)
+    x_off, y_off = 240, 80
     roi = gray[y_off:910, x_off:880]
     base_tpl = get_base_tpl()
     best_pt = None
@@ -230,6 +231,63 @@ def bezier_move(tx, ty):
         time.sleep(random.uniform(0.008, 0.018))
 
 
+def bezier_drag(x1, y1, x2, y2):
+    # Smooth human drag selection across text (like reading while highlighting)
+    bezier_move(x1, y1)
+    time.sleep(random.uniform(0.05, 0.14))
+    xdo("mousedown", "1")
+    time.sleep(random.uniform(0.04, 0.10))
+    steps = random.randint(12, 20)
+    mid_y = (y1 + y2) / 2 + random.randint(-6, 6)
+    for i in range(1, steps + 1):
+        raw = i / steps
+        t = 4 * raw**3 if raw < 0.5 else 1 - ((-2 * raw + 2) ** 3) / 2
+        x = int(x1 + (x2 - x1) * t)
+        y = int((1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * mid_y + t * t * y2)
+        xdo("mousemove", str(x), str(y))
+        time.sleep(random.uniform(0.010, 0.026))
+    time.sleep(random.uniform(0.05, 0.12))
+    xdo("mouseup", "1")
+
+
+FORCE_HL_FLAG = "/tmp/force-highlight-once"
+
+
+def human_maybe_highlight_while_reading(copy_x, copy_y):
+    # Programmer habit: ~42% of the time casually highlight a phrase/line while reading; ~58% skip it
+    forced = os.path.exists(FORCE_HL_FLAG)
+    if forced:
+        try:
+            os.remove(FORCE_HL_FLAG)
+        except Exception:
+            pass
+    elif random.random() >= 0.42:
+        return
+    if copy_y < 160:
+        return
+    text_y = max(135, copy_y - random.randint(42, min(185, copy_y - 110)))
+    start_x = max(260, min(720, copy_x + random.randint(10, 150)))
+
+    if forced or random.random() < 0.68:
+        # Casual drag-select half a line or 1-2 lines
+        end_x = min(980, start_x + random.randint(110, 320))
+        end_y = min(copy_y - 24, text_y + random.choice([0, 0, random.randint(14, 34)]))
+        bezier_drag(start_x, text_y, end_x, end_y)
+        time.sleep(random.uniform(0.55, 1.35))
+        # Half the time click nearby blank area to clear selection before moving on
+        if random.random() < 0.55:
+            bezier_move(min(1140, end_x + random.randint(35, 110)), text_y + random.randint(-12, 18))
+            time.sleep(random.uniform(0.05, 0.12))
+            xdo("click", "1")
+            time.sleep(random.uniform(0.18, 0.48))
+    else:
+        # Occasional quick double-click to highlight a single word while scanning
+        bezier_move(start_x + random.randint(20, 180), text_y)
+        time.sleep(random.uniform(0.06, 0.14))
+        xdo("click", "--repeat", "2", "--delay", str(random.randint(55, 105)), "1")
+        time.sleep(random.uniform(0.40, 1.10))
+
+
 def human_scroll_until_bottom():
     # Center-left of chat stream works with sidebar open/closed AND Artifact panel open/closed
     bezier_move(random.randint(470, 660), random.randint(380, 600))
@@ -238,10 +296,10 @@ def human_scroll_until_bottom():
     if prev is None:
         return None
     for _ in range(22):
-        for _ in range(random.randint(4, 6)):
+        for _ in range(random.randint(3, 6)):
             xdo("click", "5")
-            time.sleep(random.uniform(0.03, 0.065))
-        time.sleep(0.16)
+            time.sleep(random.uniform(0.028, 0.082))
+        time.sleep(random.uniform(0.12, 0.29))
         cur = grab_gray()
         if cur is None:
             break
@@ -259,7 +317,7 @@ def wait_for_reply_stable(prev_frame, deadline, before_sig, min_stable_s=2.0, ma
     stable_since = None
 
     while time.time() < deadline:
-        time.sleep(0.75)
+        time.sleep(random.uniform(0.58, 1.15))
         # If user already manually clicked Copy, exit immediately!
         if before_sig != clip_sig(read_x99_clip()) and read_x99_clip():
             return None, True
@@ -318,6 +376,8 @@ def main():
             print("ERR:COPY_ICON_NOT_FOUND", file=sys.stderr)
             sys.exit(2)
         cx, cy, score = pt
+        if os.path.exists(FORCE_HL_FLAG):
+            human_maybe_highlight_while_reading(cx, cy)
         ok, _ = click_and_verify(cx, cy, before_sig, expect_change=False)
         bezier_move(random.randint(520, 740), random.randint(876, 898))
         print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} verified={ok}")
@@ -328,16 +388,17 @@ def main():
     # - Handles ultra-short fast replies & long scrolling replies
     # - Handles sidebar open/closed, Artifact split-pane, and Ctrl+/-/0 zoom
     # - Verifies X11 clipboard actually changed; retries if old Copy button was clicked or focus ate click
-    deadline = time.time() + 180.0
-    time.sleep(1.5)
+    deadline = time.time() + random.uniform(165.0, 195.0)
+    time.sleep(random.uniform(1.1, 2.3))
     prev_frame = grab_gray()
     round_num = 0
     unchanged_clicks = 0
 
     while time.time() < deadline and unchanged_clicks < 6:
         round_num += 1
-        stable_s = 2.0 if round_num == 1 else 1.7
-        init_wait = 16.0 if round_num == 1 else 6.0
+        # Randomized settle duration so Copy clicks NEVER happen at a fixed N-second interval
+        stable_s = random.uniform(1.9, 4.4) if round_num == 1 else random.uniform(1.5, 3.1)
+        init_wait = random.uniform(14.0, 20.0) if round_num == 1 else random.uniform(5.0, 8.5)
 
         gray, already_copied = wait_for_reply_stable(
             prev_frame, deadline, before_sig, min_stable_s=stable_s, max_initial_wait_s=init_wait
@@ -346,7 +407,7 @@ def main():
             print("AUTO_COPIED_ALREADY_BY_USER")
             sys.exit(0)
         if gray is None:
-            time.sleep(1.0)
+            time.sleep(random.uniform(0.8, 1.5))
             continue
 
         # Scroll to guaranteed true bottom
@@ -355,7 +416,7 @@ def main():
         prev_frame = gray
 
         # Confirm Claude didn't stream new tokens right as we reached the bottom
-        time.sleep(0.55)
+        time.sleep(random.uniform(0.45, 0.95))
         check_frame = grab_gray()
         if check_frame is not None and chat_changed_pixels(check_frame, gray) >= 100:
             prev_frame = check_frame
@@ -368,34 +429,44 @@ def main():
             # No copy icon visible yet -> Claude is still thinking / searching / first message loading!
             # Do NOT burn unchanged_clicks; keep waiting patiently until deadline.
             print(f"STATUS:WAITING_FOR_COPY_ICON round={round_num}", flush=True)
-            time.sleep(2.2)
+            time.sleep(random.uniform(1.8, 3.4))
             prev_frame = grab_gray()
             continue
 
         cx, cy, score = pt
-        time.sleep(random.uniform(0.22, 0.48))
+        # Natural human reading pause before clicking Copy (varies widely: 0.7s..3.2s, occasionally longer)
+        pause = random.uniform(0.75, 2.9)
+        if random.random() < 0.25:
+            pause += random.uniform(1.1, 2.8)
+        time.sleep(pause)
+        # Sometimes (~42%) casually highlight text while reading like a real developer
+        human_maybe_highlight_while_reading(cx, cy)
         ok, new_text = click_and_verify(cx, cy, before_sig, expect_change=True)
         if ok:
-            time.sleep(random.uniform(0.15, 0.30))
-            bezier_move(random.randint(520, 740), random.randint(876, 898))
+            time.sleep(random.uniform(0.25, 0.85))
+            # Don't robotically snap cursor back to the exact same spot every single time
+            if random.random() < 0.65:
+                bezier_move(random.randint(480, 790), random.randint(865, 905))
+            else:
+                bezier_move(random.randint(520, 880), random.randint(460, 720))
             print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} round={round_num} len={len(new_text)}")
             sys.exit(0)
 
         # Clipboard unchanged: try 1 quick re-click (in case focus ate the first click)
         unchanged_clicks += 1
         print(f"STATUS:CLIP_UNCHANGED_RETRY round={round_num} clicks={unchanged_clicks} x={cx} y={cy} score={score:.3f}", flush=True)
-        time.sleep(0.35)
+        time.sleep(random.uniform(0.3, 0.75))
         ok2, new_text2 = click_and_verify(cx, cy, before_sig, expect_change=True)
         if ok2:
-            time.sleep(random.uniform(0.15, 0.30))
-            bezier_move(random.randint(520, 740), random.randint(876, 898))
+            time.sleep(random.uniform(0.25, 0.85))
+            bezier_move(random.randint(480, 790), random.randint(865, 905))
             print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} round={round_num}b len={len(new_text2)}")
             sys.exit(0)
 
         # Likely clicked an OLD message's Copy button while new reply is still thinking/generating.
-        # Park mouse back in input box and wait for new output to arrive.
-        bezier_move(random.randint(520, 740), random.randint(876, 898))
-        time.sleep(2.5)
+        # Park mouse off icon and wait a jittered interval for new output to arrive.
+        bezier_move(random.randint(500, 780), random.randint(860, 905))
+        time.sleep(random.uniform(2.1, 3.8))
         prev_frame = grab_gray()
 
     print("ERR:COPY_TIMEOUT_OR_UNCHANGED", file=sys.stderr)

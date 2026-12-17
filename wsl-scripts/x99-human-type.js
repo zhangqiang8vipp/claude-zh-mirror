@@ -30,39 +30,58 @@ function getMousePos() {
   }
 }
 
-// Smooth cubic Bezier mouse sweep + natural click inside isolated DISPLAY=:99
+// Natural mouse entry: if cursor is ALREADY in the Reply box, click in-place without drifting;
+// otherwise sweep smoothly into Claude's bottom Reply box.
 async function humanMouseMoveAndClick() {
   const cur = getMousePos();
-  // Target: near current cursor if user already placed it in input box, else bottom-center input area of 1280x960
-  const hasPos = cur.x > 180 && cur.y > 180;
-  const tx = hasPos ? cur.x + rand(-8, 8) : rand(560, 740);
-  const ty = hasPos ? cur.y + rand(-5, 5) : rand(845, 875);
+  let sx = cur.x > 0 && cur.x < 1275 ? cur.x : rand(520, 760);
+  let sy = cur.y > 0 && cur.y < 955 ? cur.y : rand(420, 680);
 
-  // Start point: gentle arc offset away from target so mouse sweeps naturally
-  const sx = Math.max(80, Math.min(1200, tx + (Math.random() < 0.5 ? -1 : 1) * rand(90, 210)));
-  const sy = Math.max(80, Math.min(900, ty - rand(60, 170)));
-
-  // Bezier control points for organic curve
-  const c1x = sx + (tx - sx) * 0.35 + rand(-55, 55);
-  const c1y = sy + (ty - sy) * 0.15 + rand(-40, 40);
-  const c2x = sx + (tx - sx) * 0.78 + rand(-35, 35);
-  const c2y = sy + (ty - sy) * 0.85 + rand(-30, 30);
-
-  const steps = rand(14, 20);
-  for (let s = 0; s <= steps; s++) {
-    const rawT = s / steps;
-    // Ease-in-out cubic
-    const t = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
-    const u = 1 - t;
-    const x = Math.round(u*u*u*sx + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*tx);
-    const y = Math.round(u*u*u*sy + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*ty);
-    xdo(["mousemove", String(x), String(y)]);
-    await sleep(rand(9, 22));
+  // If cursor is already inside the bottom Reply input box, NEVER jump/drift away — just click gently!
+  const alreadyInBox = sx >= 420 && sx <= 870 && sy >= 868 && sy <= 922;
+  if (alreadyInBox) {
+    await sleep(rand(40, 100));
+    xdo(["click", "1"]);
+    await sleep(rand(90, 190));
+    return;
   }
 
-  await sleep(rand(60, 130));
+  // Target: ALWAYS inside Claude Desktop's bottom Reply input box on 1280x960 (x: 460..820, y: 882..908)
+  const tx = rand(460, 820);
+  const ty = rand(882, 908);
+
+  // Only when cursor is far away/parked, occasionally (~30%) enter from left/right edge
+  if (Math.random() < 0.30) {
+    if (Math.random() < 0.5) { sx = rand(24, 110); sy = rand(540, 860); }
+    else { sx = rand(1160, 1255); sy = rand(540, 860); }
+    xdo(["mousemove", String(sx), String(sy)]);
+    await sleep(rand(20, 45));
+  }
+
+  const dist = Math.hypot(tx - sx, ty - sy);
+  if (dist > 6) {
+    // Organic single-arc Bezier sweep directly into the Reply box
+    const bend = Math.min(56, Math.max(10, dist * 0.14)) * (Math.random() < 0.5 ? -1 : 1);
+    const c1x = sx + (tx - sx) * 0.33 + bend * 0.6 + rand(-14, 14);
+    const c1y = sy + (ty - sy) * 0.28 + bend * 0.4 + rand(-12, 12);
+    const c2x = sx + (tx - sx) * 0.72 + bend * 0.3 + rand(-10, 10);
+    const c2y = sy + (ty - sy) * 0.78 + rand(-8, 8);
+
+    const steps = Math.max(9, Math.min(26, Math.round(dist / 28) + rand(4, 8)));
+    for (let s = 1; s <= steps; s++) {
+      const rawT = s / steps;
+      const t = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+      const u = 1 - t;
+      const x = Math.round(u*u*u*sx + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*tx);
+      const y = Math.round(u*u*u*sy + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*ty);
+      xdo(["mousemove", String(x), String(y)]);
+      await sleep(rand(8, 19));
+    }
+  }
+
+  await sleep(rand(55, 135));
   xdo(["click", "1"]);
-  await sleep(rand(110, 220));
+  await sleep(rand(110, 240));
 }
 
 function calcDelay(prev, curr, base, burst) {
@@ -99,7 +118,7 @@ function calcDelay(prev, curr, base, burst) {
     if (wid) {
       xdo(["windowactivate", wid]);
       xdo(["windowfocus", wid]);
-      await sleep(90);
+      await sleep(rand(70, 190));
     }
   } catch {}
 
@@ -141,7 +160,7 @@ function calcDelay(prev, curr, base, burst) {
   }
 
   if (autoSend) {
-    await sleep(rand(220, 440));
+    await sleep(rand(260, 780));
     xdo(["key", "--clearmodifiers", "Return"]);
   }
 })().catch((e) => { console.error(e.message); process.exit(1); });

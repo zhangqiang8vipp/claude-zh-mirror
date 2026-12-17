@@ -138,7 +138,8 @@ def _ncc_fft(roi, tpl):
     var = np.maximum(win_sq - (win_sum * win_sum) / n_pix, 1e-6)
     w_norm = np.sqrt(var)
 
-    return (num / (w_norm * t_norm)).astype(np.float32)
+    # Use |NCC| so the same Copy icon template works identically in BOTH Light Mode and Dark Mode!
+    return np.abs(num / (w_norm * t_norm)).astype(np.float32)
 
 
 def find_bottom_copy_button(gray, min_score=0.76):

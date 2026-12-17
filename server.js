@@ -606,6 +606,8 @@ function triggerBgX99AutoCopy(mode = "wait") {
       setStatus("generating", "Claude 仍在思考/输出中，继续等待复制按钮出现...");
     } else if (msg.includes("STATUS:STILL_STREAMING")) {
       setStatus("generating", "检测到 Claude 仍在流式输出，等待结束后自动复制...");
+    } else if (msg.includes("STATUS:USER_MOUSE_ACTIVE_YIELD")) {
+      setStatus("generating", "检测到你在 VNC 内操作鼠标，后台已暂让出控制权...");
     } else if (msg.includes("STATUS:CLIP_UNCHANGED_RETRY")) {
       setStatus("generating", "剪贴板尚未更新，正在自动复核并重试点击复制...");
     }
@@ -1190,9 +1192,10 @@ const server = http.createServer(async (req, res) => {
     const initCmd = [
       "sudo loginctl enable-linger claude 2>/dev/null || true",
       "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts ]; then " +
-        "for f in start-claude-vnc.sh x99-clip-watch.py x99-human-type.js x99-auto-copy.py; do " +
+        "for f in start-claude-vnc.sh x99-clip-watch.py x99-human-type.js x99-auto-copy.py x99-grab-chat.py patch-novnc.py; do " +
           "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f ] && tr -d '\\r' < /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f > /tmp/$f && sudo mv /tmp/$f /usr/local/bin/$f && sudo chmod +x /usr/local/bin/$f; " +
         "done; " +
+        "[ -x /usr/local/bin/patch-novnc.py ] && sudo python3 /usr/local/bin/patch-novnc.py; " +
         "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png ] && sudo cp /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png /usr/local/share/claude-copy-tpl.png; " +
         "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd ]; then " +
           "for u in /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd/*.service; do " +
@@ -1218,7 +1221,7 @@ const server = http.createServer(async (req, res) => {
     let vncOk = false;
     let sseOk = false;
     try {
-      const r1 = await fetch("http://127.0.0.1:6080/vnc.html", { signal: AbortSignal.timeout(1200) });
+      const r1 = await fetch("http://127.0.0.1:6080/vnc_clean.html", { signal: AbortSignal.timeout(1200) });
       vncOk = r1.ok;
     } catch {}
     try {

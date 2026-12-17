@@ -1279,7 +1279,7 @@
     vncScaleBtn.onclick = () => {
       vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
       vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
-      vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&t=${Date.now()}`;
+      vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
       syncUiStateToServer();
     };
     document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
@@ -1306,7 +1306,7 @@
           if (r.vncOk) {
             clearInterval(vncPollTimer); vncPollTimer = null;
             vncLoaderTitle.textContent = "后台屏已就绪，正在呈现画面...";
-            vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&t=${Date.now()}`;
+            vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
             setTimeout(() => vncLoader.classList.add("hide"), 450);
             return;
           }
@@ -1682,7 +1682,10 @@
       inputBox.style.height = "auto";
       inputBox.style.height = Math.min(180, inputBox.scrollHeight) + "px";
     });
-    window.addEventListener("focus", () => inputBox.focus());
+    window.addEventListener("focus", () => {
+      if (document.activeElement === vncFrame || vncPane.matches(":hover")) return;
+      inputBox.focus({ preventScroll: true });
+    });
 
     // ============ Customizable Non-Conflicting Hotkeys (Global + In-App) ============
     const HOTKEY_DEFS = [

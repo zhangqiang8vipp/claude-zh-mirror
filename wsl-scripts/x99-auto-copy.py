@@ -310,17 +310,42 @@ def human_scroll_until_bottom():
     return prev
 
 
+def wait_if_user_moving_mouse(deadline, before_sig):
+    # Sample :99 pointer before touching wheel/cursor; if user is moving mouse in VNC, yield until idle >= 1.6s.
+    prev = get_mouse()
+    warned = False
+    last_move_ts = None
+    while time.time() < deadline:
+        now_clip = read_x99_clip()
+        if now_clip and clip_sig(now_clip) != before_sig:
+            return True
+        time.sleep(0.22)
+        cur = get_mouse()
+        if abs(cur[0] - prev[0]) > 3 or abs(cur[1] - prev[1]) > 3:
+            prev = cur
+            last_move_ts = time.time()
+            if not warned:
+                print("STATUS:USER_MOUSE_ACTIVE_YIELD", flush=True)
+                warned = True
+            continue
+        if last_move_ts is None or (time.time() - last_move_ts) >= 1.6:
+            return False
+    return False
+
+
 def wait_for_reply_stable(prev_frame, deadline, before_sig, min_stable_s=2.0, max_initial_wait_s=18.0):
     t_enter = time.time()
     prev = prev_frame if prev_frame is not None else grab_gray()
     started = False
     stable_since = None
+    had_activity = False
 
     while time.time() < deadline:
         time.sleep(random.uniform(0.58, 1.15))
         # If user already manually clicked Copy, exit immediately!
-        if before_sig != clip_sig(read_x99_clip()) and read_x99_clip():
-            return None, True
+        now_clip = read_x99_clip()
+        if before_sig != clip_sig(now_clip) and now_clip:
+            return None, True, True
 
         cur = grab_gray()
         if cur is None:
@@ -328,21 +353,22 @@ def wait_for_reply_stable(prev_frame, deadline, before_sig, min_stable_s=2.0, ma
         changed = chat_changed_pixels(cur, prev)
         if changed >= 85:
             started = True
+            had_activity = True
             stable_since = None
         else:
             if started:
                 if stable_since is None:
                     stable_since = time.time()
                 elif time.time() - stable_since >= min_stable_s:
-                    return cur, False
+                    return cur, False, had_activity
             elif time.time() - t_enter >= max_initial_wait_s:
-                return cur, False
+                return cur, False, had_activity
             elif time.time() - t_enter >= 3.5:
                 # Ultra-fast short reply may have already finished before first diff sample
                 if find_bottom_copy_button(cur, min_score=0.80) is not None:
-                    return cur, False
+                    return cur, False, True
         prev = cur
-    return grab_gray(), False
+    return grab_gray(), False, had_activity
 
 
 def click_and_verify(cx, cy, before_sig, expect_change):
@@ -384,11 +410,12 @@ def main():
         sys.exit(0 if ok else 3)
 
     # Full closed-loop wait mode:
+    # - Yields automatically whenever the user moves the mouse inside VNC
     # - Handles 1st-message welcome->chat layout jump & extended thinking/web-search pauses
     # - Handles ultra-short fast replies & long scrolling replies
-    # - Handles sidebar open/closed, Artifact split-pane, and Ctrl+/-/0 zoom
-    # - Verifies X11 clipboard actually changed; retries if old Copy button was clicked or focus ate click
-    deadline = time.time() + random.uniform(165.0, 195.0)
+    # - Exits cleanly if idle >= 38s with no visual change and no new clipboard content
+    deadline = time.time() + random.uniform(85.0, 105.0)
+    last_active_ts = time.time()
     time.sleep(random.uniform(1.1, 2.3))
     prev_frame = grab_gray()
     round_num = 0
@@ -400,15 +427,25 @@ def main():
         stable_s = random.uniform(1.9, 4.4) if round_num == 1 else random.uniform(1.5, 3.1)
         init_wait = random.uniform(14.0, 20.0) if round_num == 1 else random.uniform(5.0, 8.5)
 
-        gray, already_copied = wait_for_reply_stable(
+        gray, already_copied, had_activity = wait_for_reply_stable(
             prev_frame, deadline, before_sig, min_stable_s=stable_s, max_initial_wait_s=init_wait
         )
         if already_copied:
             print("AUTO_COPIED_ALREADY_BY_USER")
             sys.exit(0)
+        if had_activity:
+            last_active_ts = time.time()
         if gray is None:
+            if time.time() - last_active_ts >= 38.0:
+                print("AUTO_COPY_IDLE_EXIT")
+                sys.exit(0)
             time.sleep(random.uniform(0.8, 1.5))
             continue
+
+        # Yield if user is actively moving the cursor inside :99 before we touch scroll or mouse
+        if wait_if_user_moving_mouse(deadline, before_sig):
+            print("AUTO_COPIED_ALREADY_BY_USER")
+            sys.exit(0)
 
         # Scroll to guaranteed true bottom
         scrolled = human_scroll_until_bottom()
@@ -420,25 +457,35 @@ def main():
         check_frame = grab_gray()
         if check_frame is not None and chat_changed_pixels(check_frame, gray) >= 100:
             prev_frame = check_frame
+            last_active_ts = time.time()
             unchanged_clicks = 0
             print(f"STATUS:STILL_STREAMING round={round_num}", flush=True)
             continue
 
         pt = find_bottom_copy_button(gray)
         if not pt:
-            # No copy icon visible yet -> Claude is still thinking / searching / first message loading!
-            # Do NOT burn unchanged_clicks; keep waiting patiently until deadline.
+            # Exit cleanly if idle for >= 38s with no Copy icon & no screen activity
+            if time.time() - last_active_ts >= 38.0:
+                print("AUTO_COPY_IDLE_EXIT")
+                sys.exit(0)
             print(f"STATUS:WAITING_FOR_COPY_ICON round={round_num}", flush=True)
             time.sleep(random.uniform(1.8, 3.4))
             prev_frame = grab_gray()
             continue
 
+        last_active_ts = time.time()
         cx, cy, score = pt
         # Natural human reading pause before clicking Copy (varies widely: 0.7s..3.2s, occasionally longer)
         pause = random.uniform(0.75, 2.9)
         if random.random() < 0.25:
             pause += random.uniform(1.1, 2.8)
         time.sleep(pause)
+
+        # Check again right before moving cursor to highlight/click
+        if wait_if_user_moving_mouse(deadline, before_sig):
+            print("AUTO_COPIED_ALREADY_BY_USER")
+            sys.exit(0)
+
         # Sometimes (~42%) casually highlight text while reading like a real developer
         human_maybe_highlight_while_reading(cx, cy)
         ok, new_text = click_and_verify(cx, cy, before_sig, expect_change=True)

@@ -29,16 +29,16 @@ cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
 </openbox_config>
 OBEOF
 
-# 1. Start isolated virtual X11 display :99 (1280x960)
-Xvnc :99 -geometry 1280x960 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 >/tmp/xvnc99.log 2>&1 &
+# 1. Start isolated virtual X11 display :99 (1280x960, AlwaysShared + never idle-disconnect!)
+Xvnc :99 -geometry 1280x960 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 -AlwaysShared -IdleTimeout=0 -MaxConnectionTime=0 -MaxDisconnectionTime=0 >/tmp/xvnc99.log 2>&1 &
 sleep 1.5
 
 # 2. Start Openbox window manager on :99
 openbox --config-file /home/claude/.config/openbox/rc.xml >/tmp/openbox99.log 2>&1 &
 sleep 0.5
 
-# 3. Start noVNC websockify on 127.0.0.1:6080
-websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
+# 3. Start noVNC websockify on 127.0.0.1:6080 with 20s heartbeat (prevents WSL2 idle TCP drop!)
+websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
 sleep 0.5
 
 # 4. Unlock GNOME Keyring and launch Claude Desktop on :99 (with --disable-gpu so zero WebGL errors!)

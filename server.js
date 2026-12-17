@@ -955,6 +955,96 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items }));
   }
 
+  if (req.method === "POST" && url.pathname === "/api/x99-new-chat") {
+    const cmd = `export DISPLAY=:99; WID=$(xdotool search --name "Claude" 2>/dev/null | head -n 1); [ -n "$WID" ] && xdotool windowactivate "$WID" 2>/dev/null || true; sleep 0.1; xdotool key --clearmodifiers ctrl+n`;
+    execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout: 6000 }, () => {
+      setStatus("connected", "已在后台屏 :99 打开新对话窗口");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/ai-topic") {
+    try {
+      setStatus("translating", "正在抓取今日最新 AI / 科技热点...");
+      let picked = null;
+      try {
+        const idsRes = await fetch("https://hacker-news.firebaseio.com/v0/topstories.json", { signal: AbortSignal.timeout(6000) });
+        if (idsRes.ok) {
+          const ids = (await idsRes.json()).slice(0, 28);
+          const stories = await Promise.all(
+            ids.map((id) =>
+              fetch(`https://hacker-news.firebaseio.com/v0/item/${id}.json`, { signal: AbortSignal.timeout(4000) })
+                .then((r) => (r.ok ? r.json() : null))
+                .catch(() => null)
+            )
+          );
+          const valid = stories.filter((s) => s && s.title && !s.dead);
+          const aiRe = /\b(ai|llm|gpt|claude|openai|anthropic|gemini|model|agent|inference|gpu|nvidia|rust|python|linux|mcp|coding|cursor|benchmark|reasoning|transformer|rag|deepseek|qwen)\b/i;
+          const aiHits = valid.filter((s) => aiRe.test(s.title));
+          const pool = aiHits.length >= 3 ? aiHits : valid;
+          if (pool.length > 0) {
+            picked = pool[Math.floor(Math.random() * Math.min(pool.length, 12))];
+          }
+        }
+      } catch {}
+
+      const cfg = loadConfig();
+      let zhPrompt = "";
+      if (picked) {
+        const sys = "你是一名关注美国科技圈和 AI 动态的软件工程师。根据下面这条今天 Hacker News 的真实新闻标题，用一句非常自然、口语化的简体中文，写一个适合拿去和 Claude 随口探讨的开场问题（不超过 45 个字，不要翻译腔，不要带引号或多余解释）。";
+        try {
+          const providers = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length);
+          if (providers.length > 0) {
+            const p = providers[Math.floor(Math.random() * providers.length)];
+            const m = p.models[0];
+            const modelId = typeof m === "string" ? m : m.id;
+            const extra = typeof m === "object" && m.extra ? m.extra : {};
+            const r = await fetch(`${p.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.apiKey}` },
+              body: JSON.stringify({
+                model: modelId,
+                temperature: 0.7,
+                max_tokens: 120,
+                ...extra,
+                messages: [
+                  { role: "system", content: sys },
+                  { role: "user", content: `热点标题：${picked.title}` },
+                ],
+              }),
+              signal: AbortSignal.timeout(12000),
+            });
+            if (r.ok) {
+              const d = await r.json();
+              zhPrompt = (d?.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim().replace(/^["'「]|["'」]$/g, "");
+            }
+          }
+        } catch {}
+        if (!zhPrompt) {
+          zhPrompt = `今天看到 Hacker News 上都在聊「${picked.title}」，你怎么看这个方向在实际开发里的价值？`;
+        }
+      } else {
+        const fallback = [
+          "最近美国这边 AI Agent 做代码审查越来越火，你觉得现阶段最容易翻车的点在哪？",
+          "如果让你从零搭一个轻量级 RAG 系统，现在还会选向量数据库还是直接上混合检索？",
+          "最近看到不少团队在讨论长上下文模型会不会取代 RAG，你怎么看这个趋势？",
+          "写后端服务时，Go 和 Rust 在 AI 基础设施这块现在各自最不可替代的优势是什么？",
+        ];
+        zhPrompt = fallback[Math.floor(Math.random() * fallback.length)];
+      }
+
+      setStatus("connected", picked ? `已抓取今日热点：${picked.title.slice(0, 48)}` : "已生成 AI 技术讨论话题，按 Enter 即可发送");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, zhPrompt, sourceTitle: picked?.title || "", sourceUrl: picked?.url || "" }));
+    } catch (e) {
+      setStatus("error", `抓取热点失败: ${e.message}`);
+      res.writeHead(500, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error: e.message }));
+    }
+  }
+
   if (req.method === "POST" && url.pathname === "/api/open-wsl-chrome") {
     let body = "";
     req.on("data", (c) => (body += c));

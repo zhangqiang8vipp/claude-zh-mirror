@@ -960,6 +960,8 @@
               <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
                 <input id="autoCopyChk" type="checkbox" checked />自动复制
               </label>
+              <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
+              <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
             </div>
             <button id="sendBtn" class="send-btn" title="美式改写并发送">↑</button>
           </div>
@@ -1254,7 +1256,7 @@
     vncScaleBtn.onclick = () => {
       vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
       vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
-      vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&t=${Date.now()}`;
+      vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&reconnect_delay=1200&t=${Date.now()}`;
       syncUiStateToServer();
     };
     document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
@@ -1281,7 +1283,7 @@
           if (r.vncOk) {
             clearInterval(vncPollTimer); vncPollTimer = null;
             vncLoaderTitle.textContent = "后台屏已就绪，正在呈现画面...";
-            vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&t=${Date.now()}`;
+            vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&reconnect_delay=1200&t=${Date.now()}`;
             setTimeout(() => vncLoader.classList.add("hide"), 450);
             return;
           }
@@ -1584,6 +1586,36 @@
     }
 
     sendBtn.onclick = sendMessage;
+    const aiTopicBtn = document.getElementById("aiTopicBtn");
+    const newChatBtn = document.getElementById("newChatBtn");
+
+    aiTopicBtn.onclick = async () => {
+      if (aiTopicBtn.disabled) return;
+      aiTopicBtn.disabled = true;
+      const oldText = aiTopicBtn.textContent;
+      aiTopicBtn.textContent = "⏳ 抓热点...";
+      try {
+        const res = await (await fetch("/api/ai-topic", { method: "POST" })).json();
+        if (res.ok && res.zhPrompt) {
+          inputBox.value = res.zhPrompt;
+          inputBox.style.height = "auto";
+          inputBox.style.height = Math.min(180, inputBox.scrollHeight) + "px";
+          inputBox.focus();
+        }
+      } catch {} finally {
+        aiTopicBtn.disabled = false;
+        aiTopicBtn.textContent = oldText;
+      }
+    };
+
+    newChatBtn.onclick = async () => {
+      newChatBtn.textContent = "⏳ 新建中...";
+      try {
+        await fetch("/api/x99-new-chat", { method: "POST" });
+      } finally {
+        setTimeout(() => (newChatBtn.textContent = "🆕 新对话"), 900);
+      }
+    };
     inputBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();

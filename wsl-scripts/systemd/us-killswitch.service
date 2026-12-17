@@ -1,0 +1,21 @@
+[Unit]
+Description=US Proxy Outbound Kill-Switch for uid 1000 (Prevent eth0 IP Leak)
+After=network-pre.target
+Before=claude-vnc.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c '\
+  for p in 8995 8996 31990 31991 31992 31993 32000; do while ip rule del pref $p 2>/dev/null; do :; done; done; \
+  ip rule add pref 8995 uidrange 1000-1000 oif eth0 to 172.16.0.0/12 lookup main; \
+  ip rule add pref 8996 uidrange 1000-1000 oif eth0 unreachable; \
+  ip rule add pref 31990 uidrange 1000-1000 to 127.0.0.0/8 lookup main; \
+  ip rule add pref 31991 uidrange 1000-1000 to 10.0.0.0/8 lookup main; \
+  ip rule add pref 31992 uidrange 1000-1000 to 172.16.0.0/12 lookup main; \
+  ip rule add pref 31993 uidrange 1000-1000 to 198.18.0.0/15 lookup main; \
+  ip rule add pref 32000 uidrange 1000-1000 unreachable'
+ExecStop=/bin/bash -c 'for p in 8995 8996 31990 31991 31992 31993 32000; do while ip rule del pref $p 2>/dev/null; do :; done; done'
+
+[Install]
+WantedBy=multi-user.target

@@ -41,6 +41,16 @@ static class Program
             return;
         }
 
+        // Auto-cleanup any hot-swap leftover *.old* binaries from previous in-place updates
+        try
+        {
+            foreach (var oldFile in Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "*.old*"))
+            {
+                try { File.Delete(oldFile); } catch { }
+            }
+        }
+        catch { }
+
         ApplicationConfiguration.Initialize();
         Application.Run(new MainForm());
     }
@@ -193,7 +203,8 @@ class MainForm : Form
             ui["winMax"] = WindowState == FormWindowState.Maximized;
             root["uiState"] = ui;
 
-            File.WriteAllText(_configPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+            File.WriteAllText(_configPath + ".tmp", root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+            File.Move(_configPath + ".tmp", _configPath, true);
         }
         catch { }
     }
@@ -306,6 +317,9 @@ class MainForm : Form
 
     private async Task ShutdownAndExit(bool stopWsl)
     {
+        _allowRealClose = true;
+        _watchdogTimer.Stop();
+        _saveTimer.Stop();
         SaveGeometryToConfig();
         try
         {
@@ -313,7 +327,6 @@ class MainForm : Form
             await _http.PostAsync("http://127.0.0.1:18765/api/shutdown", body);
         }
         catch { }
-        _allowRealClose = true;
         Close();
     }
 

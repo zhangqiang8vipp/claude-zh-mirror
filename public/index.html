@@ -918,6 +918,7 @@
       <div class="vnc-bar">
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
+          <button id="pasteToX99Btn" title="将 Windows 当前剪贴板单向粘入 :99 (Alt+Shift+P)">📋 粘入</button>
           <button id="x99ZoomOutBtn" title="缩小 Claude 内部内容">−</button>
           <button id="x99ZoomResetBtn" title="重置为 100%">100%</button>
           <button id="x99ZoomInBtn" title="放大 Claude 内部内容">+</button>
@@ -1107,6 +1108,28 @@
     </div>
   </div>
 
+  <!-- Chinese Guard Modal for One-Way Paste -->
+  <div id="cnGuardModalMask" class="modal-mask">
+    <div class="modal" style="width: 440px;">
+      <h2>🛡️ 检测到剪贴板中含有中文</h2>
+      <p class="desc">为防止手滑将中文注释、路径或日志直接粘进纯美区窗口，请选择处理方式：</p>
+      <div id="cnGuardPreview" style="background:var(--surface-soft); border:1px solid var(--border); border-radius:9px; padding:9px 11px; font-size:12px; color:var(--text-muted); margin-bottom:14px; word-break:break-all;"></div>
+      <div class="close-choices">
+        <button id="cnGuardSanitizeBtn" class="close-choice" type="button">
+          <span class="cc-title">🛡️ 自动转英文再粘入（推荐）</span>
+          <span class="cc-desc">自动将中文注释/话术转为地道英文并保留代码结构后粘入 :99</span>
+        </button>
+        <button id="cnGuardRawBtn" class="close-choice danger" type="button">
+          <span class="cc-title">⚠️ 仍原样粘入</span>
+          <span class="cc-desc">不经过转换，直接把含中文的原始内容粘入 :99</span>
+        </button>
+      </div>
+      <div class="modal-actions">
+        <button id="cnGuardCancelBtn" class="icon-btn" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const chatList = document.getElementById("chatList");
     const chatScroll = document.getElementById("chatScroll");
@@ -1282,6 +1305,48 @@
       vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
       syncUiStateToServer();
     };
+    const pasteToX99Btn = document.getElementById("pasteToX99Btn");
+    const cnGuardModalMask = document.getElementById("cnGuardModalMask");
+    const cnGuardPreview = document.getElementById("cnGuardPreview");
+    const cnGuardSanitizeBtn = document.getElementById("cnGuardSanitizeBtn");
+    const cnGuardRawBtn = document.getElementById("cnGuardRawBtn");
+    const cnGuardCancelBtn = document.getElementById("cnGuardCancelBtn");
+
+    async function doPasteToX99(opts = {}) {
+      if (pasteToX99Btn.disabled) return;
+      pasteToX99Btn.disabled = true;
+      pasteToX99Btn.textContent = opts.sanitizeChinese ? "⏳ 脱敏粘入..." : "⏳ 粘入中...";
+      try {
+        const res = await fetch("/api/paste-to-x99", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(opts),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.hasChinese) {
+          cnGuardPreview.textContent = data.preview ? `预览片段：「${data.preview}」` : `共检测到 ${data.chars || 0} 个字符含中文`;
+          cnGuardModalMask.classList.add("open");
+          pasteToX99Btn.disabled = false;
+          pasteToX99Btn.textContent = "📋 粘入";
+          return;
+        }
+        pasteToX99Btn.textContent = res.ok && data.ok ? (data.sanitized ? "✅ 已转英粘入" : "✅ 已粘入") : "⚠️ 空剪贴板";
+      } catch {
+        pasteToX99Btn.textContent = "❌ 失败";
+      } finally {
+        if (!cnGuardModalMask.classList.contains("open")) {
+          setTimeout(() => {
+            pasteToX99Btn.disabled = false;
+            pasteToX99Btn.textContent = "📋 粘入";
+          }, 900);
+        }
+      }
+    }
+    pasteToX99Btn.onclick = () => doPasteToX99({});
+    cnGuardCancelBtn.onclick = () => cnGuardModalMask.classList.remove("open");
+    cnGuardModalMask.onclick = (e) => { if (e.target === cnGuardModalMask) cnGuardModalMask.classList.remove("open"); };
+    cnGuardSanitizeBtn.onclick = () => { cnGuardModalMask.classList.remove("open"); doPasteToX99({ sanitizeChinese: true }); };
+    cnGuardRawBtn.onclick = () => { cnGuardModalMask.classList.remove("open"); doPasteToX99({ allowChinese: true }); };
     document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
     document.getElementById("x99ZoomOutBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "out" }) });
     document.getElementById("x99ZoomResetBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "reset" }) });
@@ -1329,6 +1394,7 @@
     connectVncWhenReady();
 
     // Toggles & Settings Modal (All Persisted!)
+    const isNativeShell = !!(window.chrome && window.chrome.webview);
     let savedPrefs = {};
     try { savedPrefs = JSON.parse(localStorage.getItem("claude_zh_prefs") || "{}"); } catch {}
 
@@ -1336,11 +1402,14 @@
     function syncUiStateToServer(extra = {}) {
       clearTimeout(uiStateTimer);
       uiStateTimer = setTimeout(() => {
-        const payload = {
+        const geom = isNativeShell ? {} : {
           winX: Math.round(window.screenX),
           winY: Math.round(window.screenY),
           winW: Math.round(window.outerWidth),
           winH: Math.round(window.outerHeight),
+        };
+        const payload = {
+          ...geom,
           mode: modeSelect.value,
           speed: speedSelect.value,
           autoSend: autoSendChk.checked,
@@ -1410,16 +1479,18 @@
     autoSendChk.onchange = () => syncUiStateToServer();
     autoCopyChk.onchange = () => syncUiStateToServer();
 
-    // Track window move & resize (save geometry automatically so next launch restores exact position/size)
+    // Track window move & resize in browser mode only (native ClaudeZH.exe manages its own geometry atomically)
     let lastWinGeom = `${window.screenX},${window.screenY},${window.outerWidth},${window.outerHeight}`;
-    window.addEventListener("resize", () => syncUiStateToServer());
-    setInterval(() => {
-      const g = `${window.screenX},${window.screenY},${window.outerWidth},${window.outerHeight}`;
-      if (g !== lastWinGeom && window.outerWidth >= 420 && window.outerHeight >= 420) {
-        lastWinGeom = g;
-        syncUiStateToServer();
-      }
-    }, 1500);
+    if (!isNativeShell) {
+      window.addEventListener("resize", () => syncUiStateToServer());
+      setInterval(() => {
+        const g = `${window.screenX},${window.screenY},${window.outerWidth},${window.outerHeight}`;
+        if (g !== lastWinGeom && window.outerWidth >= 420 && window.outerHeight >= 420) {
+          lastWinGeom = g;
+          syncUiStateToServer();
+        }
+      }, 1500);
+    }
 
     bilingualBtn.onclick = () => {
       document.body.classList.toggle("bilingual");
@@ -1694,6 +1765,7 @@
       { id: "focusInput", label: "聚焦中文输入框", def: "Alt+Shift+I" },
       { id: "autoCopyNow", label: "立即自动滚到底复制最新回复", def: "Alt+Shift+C" },
       { id: "ocrRead", label: "👁️ 后台静默截屏离线 OCR 翻译", def: "Alt+Shift+O" },
+      { id: "pasteToX99", label: "📋 将宿主机剪贴板单向粘入 :99", def: "Alt+Shift+P" },
       { id: "forceTranslate", label: "窗内强制翻译当前剪贴板", def: "Alt+Shift+R" },
       { id: "toggleVnc", label: "显示 / 隐藏后台屏 :99", def: "Alt+Shift+V" },
       { id: "cycleViewport", label: "切换窗口形态（自动/宽/高/窄）", def: "Alt+Shift+M" },
@@ -1744,6 +1816,7 @@
     }
 
     function syncButtonHints() {
+      pasteToX99Btn.title = `将 Windows 当前剪贴板单向粘入 :99 (${formatComboLabel(hotkeys.pasteToX99)})`;
       vncToggleBtn.title = `显示/隐藏后台 :99 (${formatComboLabel(hotkeys.toggleVnc)})`;
       swapBtn.title = `宽屏左右互换 / 高屏上下互换 (${formatComboLabel(hotkeys.swapLayout)})`;
       bilingualBtn.title = `切换中英双语对照 (${formatComboLabel(hotkeys.toggleBilingual)})`;
@@ -1797,6 +1870,7 @@
       if (id === "focusInput") { inputBox.focus(); }
       else if (id === "autoCopyNow") { fetch("/api/auto-copy-now", { method: "POST" }); }
       else if (id === "ocrRead") { ocrReadBtn.click(); }
+      else if (id === "pasteToX99") { pasteToX99Btn.click(); }
       else if (id === "forceTranslate") { forceClipBtn.click(); }
       else if (id === "toggleVnc") { vncToggleBtn.click(); }
       else if (id === "cycleViewport") {
@@ -1908,9 +1982,9 @@
     chooseUiOnlyBtn.onclick = () => pickClose("ui-only");
     chooseQuitBtn.onclick = () => pickClose("quit-all");
 
-    // Clicking native window X saves exact window geometry & honors today's remembered shutdown policy
+    // Clicking native window X saves geometry in browser mode & honors today's remembered shutdown policy
     window.addEventListener("pagehide", () => {
-      if (window.outerWidth >= 420 && window.outerHeight >= 420) {
+      if (!isNativeShell && window.outerWidth >= 420 && window.outerHeight >= 420) {
         try {
           const geom = new Blob([JSON.stringify({
             winX: Math.round(window.screenX),

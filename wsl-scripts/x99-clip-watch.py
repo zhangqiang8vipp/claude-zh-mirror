@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = 18766
 clients = set()
 clients_lock = threading.Lock()
+ignore_lock = threading.Lock()
+ignore_state = {"text": "", "until": 0.0}
 
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 xfixes = ctypes.cdll.LoadLibrary("libXfixes.so.3")
@@ -72,6 +74,10 @@ def xfixes_loop():
             time.sleep(0.05)
             text = read_x99_clip()
             if text:
+                with ignore_lock:
+                    if time.time() < ignore_state["until"] and text == ignore_state["text"]:
+                        ignore_state["text"] = ""
+                        continue
                 broadcast(text)
 
 class Handler(BaseHTTPRequestHandler):
@@ -117,6 +123,70 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
+
+    def do_POST(self):
+        if self.path != "/set-clipboard":
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(raw.decode("utf-8"))
+            text = data.get("text") or ""
+            auto_paste = bool(data.get("autoPaste", False))
+            if not text:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"ok":false,"error":"empty text"}')
+                return
+
+            norm = text.replace("\r\n", "\n").strip()
+            with ignore_lock:
+                ignore_state["text"] = norm
+                ignore_state["until"] = time.time() + 10.0
+
+            env = {"DISPLAY": ":99", "PATH": "/usr/bin:/bin"}
+            subprocess.run(
+                ["xclip", "-selection", "clipboard", "-i"],
+                input=text.encode("utf-8"),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=True,
+            )
+
+            if auto_paste:
+                foc = subprocess.run(["xdotool", "getwindowfocus"], env=env, capture_output=True, text=True)
+                if foc.returncode != 0 or not foc.stdout.strip():
+                    sr = subprocess.run(["xdotool", "search", "--name", "Claude"], env=env, capture_output=True, text=True)
+                    wids = [w.strip() for w in sr.stdout.splitlines() if w.strip()]
+                    if wids:
+                        subprocess.run(["xdotool", "windowactivate", wids[0]], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        time.sleep(0.06)
+                subprocess.run(
+                    ["xdotool", "key", "--clearmodifiers", "ctrl+v"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    check=True,
+                )
+
+            body = json.dumps({"ok": True, "chars": len(text)}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as e:
+            body = json.dumps({"ok": False, "error": str(e)}).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
 if __name__ == "__main__":
     t = threading.Thread(target=xfixes_loop, daemon=True)

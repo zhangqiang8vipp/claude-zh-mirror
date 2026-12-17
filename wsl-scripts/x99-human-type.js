@@ -19,6 +19,35 @@ function xdo(args) {
   execFileSync("xdotool", args, { env: { ...process.env, DISPLAY: ":99" }, stdio: "ignore" });
 }
 
+function setX99Clipboard(str) {
+  try {
+    execFileSync("curl", ["-sf", "--max-time", "3", "-X", "POST", "http://127.0.0.1:18766/set-clipboard", "-H", "Content-Type: application/json", "--data-binary", "@-"], {
+      input: JSON.stringify({ text: str, autoPaste: false }),
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 3500,
+    });
+    return;
+  } catch {}
+  execFileSync("xclip", ["-selection", "clipboard", "-i"], {
+    env: { ...process.env, DISPLAY: ":99" },
+    input: Buffer.from(str, "utf8"),
+    stdio: ["pipe", "ignore", "ignore"],
+    timeout: 3000,
+  });
+}
+
+function splitSegments(text) {
+  const parts = text.replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
+  const segs = [];
+  for (const part of parts) {
+    if (!part) continue;
+    const isCode = part.startsWith("```") && part.endsWith("```");
+    const isLong = part.length > 320 || part.split("\n").length >= 7;
+    segs.push({ kind: isCode || isLong ? "paste" : "type", text: part });
+  }
+  return segs;
+}
+
 function getMousePos() {
   try {
     const out = execFileSync("xdotool", ["getmouselocation", "--shell"], { env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8" });
@@ -125,37 +154,64 @@ function calcDelay(prev, curr, base, burst) {
   // Natural Bezier mouse sweep + click input box inside :99 (zero impact on Windows cursor)
   await humanMouseMoveAndClick();
 
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const segments = splitSegments(text);
   let didSelfCorrect = false;
   const allowSelfCorrect = text.length >= 28 && !text.includes("```") && Math.random() < 0.22;
   let burst = 1.0;
   let burstLeft = rand(5, 13);
 
-  for (let i = 0; i < lines.length; i++) {
-    if (i > 0) {
-      xdo(["key", "--clearmodifiers", "Shift+Return"]);
-      await sleep(rand(110, 210));
+  for (const seg of segments) {
+    if (seg.kind === "paste") {
+      const mLead = seg.text.match(/^\n+/);
+      const mTrail = seg.text.match(/\n+$/);
+      const leadCount = mLead ? mLead[0].length : 0;
+      const trailCount = mTrail && mTrail[0].length !== seg.text.length ? mTrail[0].length : 0;
+      const core = seg.text.trim();
+
+      for (let k = 0; k < leadCount; k++) {
+        xdo(["key", "--clearmodifiers", "Shift+Return"]);
+        await sleep(rand(70, 140));
+      }
+      if (core) {
+        setX99Clipboard(core);
+        await sleep(rand(110, 240));
+        xdo(["key", "--clearmodifiers", "ctrl+v"]);
+        await sleep(rand(180, 340));
+      }
+      for (let k = 0; k < trailCount; k++) {
+        xdo(["key", "--clearmodifiers", "Shift+Return"]);
+        await sleep(rand(70, 140));
+      }
+      continue;
     }
-    let prev = "";
-    const line = lines[i];
-    for (let j = 0; j < line.length; j++) {
-      const c = line[j];
-      if (--burstLeft <= 0) {
-        burst = 0.72 + Math.random() * 0.62;
-        burstLeft = rand(5, 14);
+
+    const lines = seg.text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        xdo(["key", "--clearmodifiers", "Shift+Return"]);
+        await sleep(rand(110, 210));
       }
-      if (allowSelfCorrect && !didSelfCorrect && j > 5 && j < line.length - 4 && /^[a-z]$/.test(c) && NEIGHBORS[c] && Math.random() < 0.04) {
-        const neigh = NEIGHBORS[c];
-        const wrong = neigh[rand(0, neigh.length - 1)];
-        xdo(["type", "--delay", "0", "--clearmodifiers", "--", wrong]);
-        await sleep(rand(95, 180));
-        xdo(["key", "--clearmodifiers", "BackSpace"]);
-        await sleep(rand(55, 115));
-        didSelfCorrect = true;
+      let prev = "";
+      const line = lines[i];
+      for (let j = 0; j < line.length; j++) {
+        const c = line[j];
+        if (--burstLeft <= 0) {
+          burst = 0.72 + Math.random() * 0.62;
+          burstLeft = rand(5, 14);
+        }
+        if (allowSelfCorrect && !didSelfCorrect && j > 5 && j < line.length - 4 && /^[a-z]$/.test(c) && NEIGHBORS[c] && Math.random() < 0.04) {
+          const neigh = NEIGHBORS[c];
+          const wrong = neigh[rand(0, neigh.length - 1)];
+          xdo(["type", "--delay", "0", "--clearmodifiers", "--", wrong]);
+          await sleep(rand(95, 180));
+          xdo(["key", "--clearmodifiers", "BackSpace"]);
+          await sleep(rand(55, 115));
+          didSelfCorrect = true;
+        }
+        xdo(["type", "--delay", "0", "--clearmodifiers", "--", c]);
+        await sleep(calcDelay(prev, c, baseDelay, burst));
+        prev = c;
       }
-      xdo(["type", "--delay", "0", "--clearmodifiers", "--", c]);
-      await sleep(calcDelay(prev, c, baseDelay, burst));
-      prev = c;
     }
   }
 

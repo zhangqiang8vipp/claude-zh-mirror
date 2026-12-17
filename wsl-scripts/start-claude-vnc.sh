@@ -31,6 +31,7 @@ OBEOF
 
 # 1. Start isolated virtual X11 display :99 (1280x960, AlwaysShared + never idle-disconnect!)
 Xvnc :99 -geometry 1280x960 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 -AlwaysShared -IdleTimeout=0 -MaxConnectionTime=0 -MaxDisconnectionTime=0 >/tmp/xvnc99.log 2>&1 &
+XVNC_PID=$!
 sleep 1.5
 
 # 2. Start Openbox window manager on :99
@@ -49,4 +50,15 @@ if ! pgrep -u "$(id -u)" -x gnome-keyring-daemon >/dev/null 2>&1; then
   eval "$(printf "\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null)" || true
 fi
 
-exec /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret
+trap 'pkill -P $$ 2>/dev/null || true; exit 0' TERM INT
+
+while true; do
+  if ! kill -0 "$XVNC_PID" 2>/dev/null; then
+    exit 1
+  fi
+  if ! pgrep -f "websockify.*6080" >/dev/null 2>&1; then
+    websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
+  fi
+  /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret >/tmp/claude-desktop99.log 2>&1 || true
+  sleep 1.2
+done

@@ -10,6 +10,23 @@ const CONFIG_PATH = path.join(__dirname, "config.json");
 const HISTORY_PATH = path.join(__dirname, "history.json");
 const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
 
+function writeJsonAtomic(filePath, data) {
+  const payload = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch {
+      fs.writeFileSync(filePath, payload, "utf8");
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+  } catch {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    fs.writeFileSync(filePath, payload, "utf8");
+  }
+}
+
 function loadHistory() {
   try {
     const arr = JSON.parse(fs.readFileSync(HISTORY_PATH, "utf8").replace(/^\uFEFF/, ""));
@@ -18,7 +35,7 @@ function loadHistory() {
 }
 
 function saveHistory(list) {
-  try { fs.writeFileSync(HISTORY_PATH, JSON.stringify(list.slice(-50), null, 2), "utf8"); } catch {}
+  try { writeJsonAtomic(HISTORY_PATH, list.slice(-50)); } catch {}
 }
 
 function loadConfig() {
@@ -200,7 +217,7 @@ function buildLLMPrompt(targetLang, textLength = 0) {
     "3. Drop stiff/over-polite Chinglish openers ('Please help me to...', 'I want to ask you...', 'Can you kindly...', 'Please give me some suggestions about...'). Use natural US openers ('Can you spin up...', 'What's the cleanest way to...', 'Walk me through...', 'How do I...', 'Let's fix...').",
     "4. Use natural American contractions (I'm, don't, can't, won't, it's, let's, what's) and US spelling (optimize, behavior, color, analyze, canceled).",
     "5. Avoid both Chinglish and robotic AI-slop ('delve into', 'utilize', 'in terms of', 'it is worth noting', 'carry out', 'bring about'). Prefer plain, direct American verbs (use, fix, tweak, figure out, break down, tighten up, handle).",
-    "6. Keep all code snippets, error messages, CLI flags, file paths, product names, and URLs 100% verbatim.",
+    "6. Keep all code snippets, error messages, CLI flags, file paths, product names, URLs, and any [[CODE_BLOCK_N]] placeholder token verbatim.",
     "7. Natural human typing balance:",
     humanSpice,
     "8. Output ONLY the final English message. No quotes, no explanations, no extra commentary."
@@ -264,6 +281,57 @@ async function translateWithLLMPool(text, targetLang, cfg) {
     } catch (e) {
       lastErr = e;
       console.warn(`[llm-skip-provider] ${prov.name} failed (${e.message}) -> switching to next provider`);
+    }
+  }
+  throw lastErr || new Error("All LLM providers failed");
+}
+
+async function callLLMRaw(systemPrompt, userText, cfg, temp = 0.08) {
+  const providers = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length);
+  if (!providers.length && cfg.llm?.apiKey) {
+    providers.push({
+      name: "default-llm",
+      baseUrl: cfg.llm.baseUrl,
+      apiKey: cfg.llm.apiKey,
+      models: [{ id: cfg.llm.model || "qwen/qwen3.8-27b", reasoningEffort: cfg.llm.reasoningEffort }],
+    });
+  }
+  if (!providers.length) throw new Error("No LLM providers configured");
+
+  const start = llmProviderCursor % providers.length;
+  llmProviderCursor = (start + 1) % providers.length;
+
+  let lastErr = null;
+  for (let i = 0; i < providers.length; i++) {
+    const prov = providers[(start + i) % providers.length];
+    const mIdx = llmModelCursors.get(prov.name) || 0;
+    llmModelCursors.set(prov.name, (mIdx + 1) % prov.models.length);
+    const m = typeof prov.models[mIdx] === "string" ? { id: prov.models[mIdx] } : prov.models[mIdx];
+    try {
+      const payload = {
+        model: m.id,
+        temperature: temp,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userText },
+        ],
+      };
+      if (m.reasoningEffort) payload.reasoning_effort = m.reasoningEffort;
+
+      const res = await fetch(`${prov.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${prov.apiKey}` },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) throw new Error(`${prov.name}/${m.id} HTTP ${res.status}`);
+      const data = await res.json();
+      const out = (data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+      if (!out) throw new Error(`${prov.name}/${m.id} empty content`);
+      return out;
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[llm-raw-skip] ${prov.name} (${e.message})`);
     }
   }
   throw lastErr || new Error("All LLM providers failed");
@@ -621,9 +689,104 @@ function triggerBgX99AutoCopy(mode = "wait") {
   });
 }
 
+async function sanitizeChineseInCodeBlock(block, cfg) {
+  if (!/[\u4e00-\u9fff]/.test(block)) return block;
+  let candidate = block;
+  try {
+    const sys = "You sanitize a single fenced Markdown code block so it reads 100% like code written by an American engineer. Replace ONLY Chinese comments, Chinese log/error strings, or Chinese directory names with concise, natural American English. STRICTLY preserve the opening/closing ``` fences, language tag, indentation, blank lines, variable/function names, operators, and logic verbatim. Output ONLY the sanitized code block itself, with no explanations.";
+    const res = await callLLMRaw(sys, block, cfg, 0.05);
+    if (res.startsWith("```") && res.endsWith("```")) {
+      candidate = res;
+    }
+  } catch (e) {
+    console.warn("[sanitize-code-llm-fallback]", e.message);
+  }
+
+  // Fallback sweep: ensure ZERO CJK characters survive inside code comments or strings
+  if (/[\u4e00-\u9fff]/.test(candidate)) {
+    const spans = [...new Set(candidate.match(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g) || [])];
+    for (const sp of spans) {
+      try {
+        let rep = await runMachineTranslationChain(sp, "en", cfg);
+        rep = (rep || "").replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "").trim() || "note";
+        candidate = candidate.split(sp).join(rep);
+      } catch {
+        candidate = candidate.split(sp).join("note");
+      }
+    }
+  }
+  return candidate;
+}
+
+async function rewriteOutgoingSmart(rawText) {
+  const clean = (rawText || "").replace(/\r\n/g, "\n").trim();
+  if (!clean) return "";
+  // Pure English, URLs, shell commands, or stack traces -> pass through verbatim (zero latency, zero mutation)
+  if (!/[\u4e00-\u9fff]/.test(clean)) return clean;
+
+  const cfg = loadConfig();
+  const codeBlocks = [];
+  const masked = clean.replace(/```[\s\S]*?```/g, (block) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(block);
+    return `[[CODE_BLOCK_${idx}]]`;
+  });
+
+  if (!codeBlocks.length) {
+    return await translateText(clean, "en");
+  }
+
+  // Sanitize any Chinese comments/strings/paths inside code blocks while keeping code intact
+  const hasZhInCode = codeBlocks.some((b) => /[\u4e00-\u9fff]/.test(b));
+  if (hasZhInCode) {
+    setStatus("translating", "🛡️ 检测到代码块含中文注释/文本，已自动英文化脱敏（代码结构不变）...");
+  }
+  const sanitizedBlocks = await Promise.all(codeBlocks.map((b) => sanitizeChineseInCodeBlock(b, cfg)));
+
+  // If surrounding prose has no Chinese characters, assemble masked prose with sanitized code blocks verbatim
+  const proseOnly = masked.replace(/\[\[CODE_BLOCK_\d+\]\]/g, "");
+  let rewritten = !/[\u4e00-\u9fff]/.test(proseOnly) ? masked : await translateText(masked, "en");
+
+  const missing = [];
+  sanitizedBlocks.forEach((block, idx) => {
+    const token = `[[CODE_BLOCK_${idx}]]`;
+    if (rewritten.includes(token)) {
+      rewritten = rewritten.split(token).join(block);
+    } else {
+      missing.push(block);
+    }
+  });
+  if (missing.length) {
+    rewritten = rewritten.trimEnd() + "\n\n" + missing.join("\n\n");
+  }
+  return rewritten;
+}
+
+const recentSelfX99Clips = new Map(); // normText -> expireTs
+function markSelfX99Clip(text, ttlMs = 18000) {
+  const norm = (text || "").replace(/\r\n/g, "\n").trim();
+  if (!norm) return;
+  const now = Date.now();
+  for (const [k, exp] of recentSelfX99Clips) {
+    if (exp <= now) recentSelfX99Clips.delete(k);
+  }
+  recentSelfX99Clips.set(norm, now + ttlMs);
+}
+
 // ---------- Background Xvnc :99 Human-Like Typing (100% Isolated, NEVER Steals Windows Focus!) ----------
 function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
   return new Promise((resolve, reject) => {
+    // Whitelist code blocks & long pasted chunks before launching x99-human-type.js so XFixes does not echo-translate them
+    markSelfX99Clip(enText, 25000);
+    const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
+    for (const part of parts) {
+      const t = part.trim();
+      if (!t) continue;
+      if (t.startsWith("```") || t.length > 320 || t.split("\n").length >= 7) {
+        markSelfX99Clip(t, 25000);
+      }
+    }
+
     const delayMap = { slow: "65", natural: "38", fast: "20" };
     const baseDelay = delayMap[speedMode] || "38";
     const b64 = Buffer.from(enText, "utf8").toString("base64");
@@ -687,6 +850,16 @@ function flushPendingClipboard() {
 
 async function handleClipboardChange(clip, sourceProc = "unknown", force = false) {
   if (!clip) return;
+  // Ignore loopback XFixes clipboard events triggered by our own :99 code-block/host paste actions
+  const normClip = clip.replace(/\r\n/g, "\n").trim();
+  if (!force && normClip) {
+    const exp = recentSelfX99Clips.get(normClip);
+    if (exp && exp > Date.now()) {
+      recentSelfX99Clips.delete(normClip);
+      lastClipboard = clip;
+      return;
+    }
+  }
   if (isBusy) {
     // Never drop an incoming x99/clipboard event while busy sending or translating!
     pendingClipboard = { clip, sourceProc, force };
@@ -886,9 +1059,11 @@ const server = http.createServer(async (req, res) => {
       'echo "LINGER=$(loginctl show-user claude -p Linger --value 2>/dev/null || echo no)"',
       'echo "DBUS=$([ -S /run/user/1000/bus ] && echo yes || echo no)"',
       'echo "MIHOMO=$(systemctl is-active mihomo 2>/dev/null || echo inactive)"',
+      'echo "KILLSWITCH=$(ip rule show 2>/dev/null | grep -q \'32000:.*unreachable\' && echo ok || echo missing)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
-      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
+      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
+      'echo "NOVNC_PATCH=$(grep -q hwcursor2 /usr/share/novnc/core/rfb.js 2>/dev/null && [ -f /usr/share/novnc/vnc_clean.html ] && echo ok || echo missing)"',
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
     ].join("; ");
 
@@ -917,20 +1092,26 @@ const server = http.createServer(async (req, res) => {
       detail: wslRes.ok ? `中文字体=${zhFonts} · IPv6禁用=${kv.IPV6} · 时区=${kv.TZ || "未知"}` : "待 WSL 启动后检测",
     });
 
+    const ksOk = kv.KILLSWITCH === "ok";
     items.push({
       id: "mihomo",
       name: "美区静态 ISP 透明代理 (mihomo)",
-      ok: kv.MIHOMO === "active",
-      detail: kv.MIHOMO === "active" ? "TUN 全局美区代理运行中" : `状态：${kv.MIHOMO || "未运行"}`,
+      ok: kv.MIHOMO === "active" && ksOk,
+      detail: kv.MIHOMO === "active"
+        ? (ksOk ? "TUN 全局美区代理运行中 · 出站防泄漏熔断已开启" : "TUN 运行中但未开启出站熔断，点下方一键初始化即可开启")
+        : `状态：${kv.MIHOMO || "未运行"}`,
     });
 
     let vncHttpOk = false;
-    try { vncHttpOk = (await fetch("http://127.0.0.1:6080/vnc.html", { signal: AbortSignal.timeout(1200) })).ok; } catch {}
+    try { vncHttpOk = (await fetch("http://127.0.0.1:6080/vnc_clean.html?v=hwcursor2", { signal: AbortSignal.timeout(1200) })).ok; } catch {}
+    const novncPatched = kv.NOVNC_PATCH === "ok";
     items.push({
       id: "vnc",
       name: "后台独立虚拟屏 (Xvnc :99 + noVNC)",
-      ok: kv.VNC_SVC === "active" && vncHttpOk,
-      detail: kv.VNC_SVC === "active" && vncHttpOk ? "systemd 活跃 · noVNC 6080 就绪" : `服务=${kv.VNC_SVC || "未知"} · 端口6080=${vncHttpOk ? "通" : "不通"}`,
+      ok: kv.VNC_SVC === "active" && vncHttpOk && novncPatched,
+      detail: kv.VNC_SVC === "active" && vncHttpOk
+        ? (novncPatched ? "systemd 活跃 · noVNC 6080 就绪 · 硬件光标补丁已生效" : "noVNC 硬件光标补丁被覆盖，点下方一键初始化即可恢复")
+        : `服务=${kv.VNC_SVC || "未知"} · 端口6080=${vncHttpOk ? "通" : "不通"}`,
     });
 
     let sseMode = "";
@@ -964,11 +1145,12 @@ const server = http.createServer(async (req, res) => {
     const llmCount = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length).length;
     const mtCount = [cfg.mt?.niutrans?.apiKey, cfg.mt?.baidu?.appId && cfg.mt?.baidu?.secretKey, cfg.mt?.microsoft?.key].filter(Boolean).length;
     const winBinsOk = fs.existsSync(CLIP_EXE) && fs.existsSync(path.join(__dirname, "app", "ClaudeZH.exe"));
+    const ocrOk = fs.existsSync(OCR_EXE);
     items.push({
       id: "windows",
       name: "Windows 原生客户端与翻译渠道",
       ok: winBinsOk && llmCount > 0,
-      detail: `原生壳=${winBinsOk ? "就绪" : "缺失"} · 大模型池=${llmCount}家 · 免费机翻=${mtCount}家`,
+      detail: `原生壳=${winBinsOk ? "就绪" : "缺失"} · 离线OCR=${ocrOk ? "就绪" : "缺失"} · 大模型池=${llmCount}家 · 免费机翻=${mtCount}家`,
     });
 
     const passed = items.filter((x) => x.ok).length;
@@ -1203,8 +1385,9 @@ const server = http.createServer(async (req, res) => {
           "done; " +
         "fi; " +
       "fi",
+      "sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true",
       "sudo systemctl daemon-reload",
-      "sudo systemctl enable --now us-timezone mihomo claude-vnc claude-clip-sse 2>/dev/null || sudo systemctl restart mihomo claude-vnc claude-clip-sse",
+      "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse",
       "echo INIT_DONE",
     ].join(" && ");
 
@@ -1249,7 +1432,7 @@ const server = http.createServer(async (req, res) => {
     req.on("end", () => {
       try {
         const next = JSON.parse(body || "{}");
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
+        writeJsonAtomic(CONFIG_PATH, next);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       } catch (e) {
@@ -1327,6 +1510,70 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/paste-to-x99") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let clip = "";
+        let autoPaste = true;
+        let allowChinese = false;
+        let sanitizeChinese = false;
+        try {
+          const parsed = JSON.parse(body || "{}");
+          if (typeof parsed.text === "string") clip = parsed.text;
+          if (typeof parsed.autoPaste === "boolean") autoPaste = parsed.autoPaste;
+          if (typeof parsed.allowChinese === "boolean") allowChinese = parsed.allowChinese;
+          if (typeof parsed.sanitizeChinese === "boolean") sanitizeChinese = parsed.sanitizeChinese;
+        } catch {}
+        if (!clip) clip = await readClipboardFast();
+        if (!clip || !clip.trim()) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, error: "宿主机剪贴板为空" }));
+        }
+
+        if (/[\u4e00-\u9fff]/.test(clip) && !allowChinese && !sanitizeChinese) {
+          const previewLine = (clip.match(/[^\r\n]*[\u4e00-\u9fff][^\r\n]*/)?.[0] || "").trim().slice(0, 64);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, hasChinese: true, chars: clip.length, preview: previewLine }));
+        }
+
+        if (sanitizeChinese && /[\u4e00-\u9fff]/.test(clip)) {
+          setStatus("translating", "🛡️ 正在将待粘入内容中的中文转为美式英文...");
+          const trimmed = clip.trim();
+          const looksCode = trimmed.startsWith("```") || (clip.includes("\n") && /[;{}()=<>]|\b(?:function|const|let|var|def|class|import|return)\b/.test(clip));
+          if (trimmed.startsWith("```")) {
+            clip = await sanitizeChineseInCodeBlock(trimmed, loadConfig());
+          } else if (looksCode) {
+            const wrapped = "```\n" + clip.replace(/\r\n/g, "\n").trim() + "\n```";
+            const sanitized = await sanitizeChineseInCodeBlock(wrapped, loadConfig());
+            clip = sanitized.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, "");
+          } else {
+            clip = await rewriteOutgoingSmart(clip);
+          }
+        }
+
+        markSelfX99Clip(clip, 18000);
+        const r = await fetch("http://127.0.0.1:18766/set-clipboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: clip, autoPaste }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!r.ok) throw new Error(`x99 clipboard bridge HTTP ${r.status}`);
+
+        setStatus("connected", sanitizeChinese ? `🛡️ 已脱敏为纯英文并单向粘入 :99（${clip.length} 字符）` : `已将宿主机剪贴板单向粘入 :99（${clip.length} 字符）`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, chars: clip.length, autoPaste, sanitized: sanitizeChinese }));
+      } catch (e) {
+        setStatus("error", `粘入 :99 失败: ${e.message}`);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/ui-state") {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -1335,7 +1582,7 @@ const server = http.createServer(async (req, res) => {
         const patch = JSON.parse(body || "{}");
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), ...patch };
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+        writeJsonAtomic(CONFIG_PATH, cfg);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       } catch (e) {
@@ -1357,7 +1604,7 @@ const server = http.createServer(async (req, res) => {
           summon: typeof next.summon === "string" ? next.summon : getGlobalHotkeys().summon,
           forceClip: typeof next.forceClip === "string" ? next.forceClip : getGlobalHotkeys().forceClip,
         };
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+        writeJsonAtomic(CONFIG_PATH, cfg);
         startClipboardWatcher(); // Hot-reload clip-watch.exe immediately!
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, globalHotkeys: cfg.globalHotkeys }));
@@ -1396,8 +1643,8 @@ const server = http.createServer(async (req, res) => {
         }
 
         isBusy = true;
-        setStatus("translating", "正在用美式母语改写...");
-        const enText = await translateText(text.trim(), "en");
+        setStatus("translating", "正在智能识别代码块并做美式母语改写...");
+        const enText = await rewriteOutgoingSmart(text);
 
         const userMsg = {
           id: "u_" + Date.now(),

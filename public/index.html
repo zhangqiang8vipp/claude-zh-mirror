@@ -6,6 +6,7 @@
   <title>Claude ZH</title>
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="manifest" href="/manifest.json" />
   <style>
     :root {
       --bg: #FAF9F5;
@@ -656,6 +657,57 @@
       padding: 6px 0;
       font-size: 13px;
     }
+    .hk-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .hk-head h3 { margin-bottom: 0; }
+    .hk-reset {
+      font-size: 11.5px;
+      color: var(--accent);
+      background: none;
+      border: none;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .hk-reset:hover { background: var(--accent-soft); }
+    .hk-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 0;
+      font-size: 12.5px;
+      border-bottom: 1px dashed var(--border-subtle);
+    }
+    .hk-row:last-child { border-bottom: none; }
+    .hk-btn {
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      min-width: 118px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .hk-btn:hover { border-color: var(--accent); }
+    .hk-btn.recording {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+      font-weight: 600;
+    }
+    .hk-tip {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 6px;
+    }
     .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
     .field:last-child { margin-bottom: 0; }
     .field label { font-size: 11.5px; color: var(--text-muted); }
@@ -677,6 +729,90 @@
       border-color: var(--accent);
     }
     .btn-primary:hover { background: var(--accent-hover); color: #FFF; }
+    .btn-danger {
+      background: #FFF5F5;
+      color: #C53030;
+      border-color: #F5C2C2;
+    }
+    .btn-danger:hover { background: #FEE2E2; border-color: #EB9A9A; }
+    .close-choices {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 14px 0 12px;
+    }
+    .close-choice {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      padding: 13px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      transition: all 0.15s;
+    }
+    .close-choice:hover { border-color: var(--accent); background: #FFFDFB; transform: translateY(-1px); }
+    .close-choice.danger:hover { border-color: #E06666; background: #FFF8F8; }
+    .close-choice .cc-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+    .close-choice.danger .cc-title { color: #C53030; }
+    .close-choice .cc-desc { font-size: 11.5px; line-height: 1.5; color: var(--text-muted); }
+    .remember-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      padding-top: 4px;
+    }
+    .remember-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .remember-row input { accent-color: var(--accent); cursor: pointer; }
+    .env-badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #2F9E66;
+      display: inline-block;
+    }
+    .env-badge-dot.warn { background: var(--accent); animation: pulse 1.2s infinite; }
+    .env-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 12px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .env-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .env-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      transition: border-color 0.15s;
+    }
+    .env-item:hover { border-color: #D6D2C6; }
+    .env-item .ei-icon { font-size: 14px; line-height: 1.35; flex-shrink: 0; }
+    .env-item .ei-body { min-width: 0; flex: 1; }
+    .env-item .ei-name { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+    .env-item .ei-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; word-break: break-word; }
+    @media (max-width: 640px) {
+      .env-list { grid-template-columns: 1fr; }
+    }
 
     /* ============ Responsive Viewport Modes (Wide / Tall / Narrow) ============ */
     /* 高屏 / 竖屏模式：上下分栏，收紧上下留白，空状态居中紧凑 */
@@ -750,7 +886,9 @@
         <button id="bilingualBtn" class="seg-btn" title="切换中英双语对照">中英</button>
       </div>
       <button id="forceClipBtn" class="icon-btn" title="强制翻译当前剪贴板（全局快捷键 Alt+R）">📋<span class="hide-narrow"> 强翻</span></button>
+      <button id="envCheckBtn" class="icon-btn" title="环境自检与一键自动初始化"><span id="envDot" class="env-badge-dot"></span><span class="hide-narrow"> 环境</span></button>
       <button id="settingsBtn" class="icon-btn" title="监听开关与翻译引擎密钥">⚙️<span class="hide-narrow"> 设置</span></button>
+      <button id="powerBtn" class="icon-btn" title="关闭选项：后台运行或彻底关闭 (Alt+Shift+W)">⏻</button>
     </div>
   </header>
 
@@ -843,9 +981,22 @@
           <button id="wslOnlyBtn" class="icon-btn">仅 WSL：开</button>
         </div>
         <div class="switch-row">
-          <span>自动监听复制回译（关闭后仍可用 Alt+R 强翻）</span>
+          <span>自动监听复制回译（关闭后仍可用快捷键强翻）</span>
           <button id="watchBtn" class="icon-btn">自动监听：开</button>
         </div>
+        <div class="switch-row">
+          <span id="closePrefLabel">今日关闭行为：每次询问（次日 00:00 自动重置）</span>
+          <button id="resetClosePrefBtn" class="icon-btn" type="button">重置询问</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="hk-head">
+          <h3>⌨️ 快捷键自定义（默认 Alt+Shift 防冲突）</h3>
+          <button id="resetHotkeysBtn" class="hk-reset" type="button">恢复默认</button>
+        </div>
+        <div id="hotkeyList"></div>
+        <div id="hotkeyTip" class="hk-tip">点击右侧按键框后直接按下新组合键即可修改（按 Esc 取消，Backspace 清空）。</div>
       </div>
 
       <div class="group">
@@ -876,6 +1027,57 @@
       <div class="modal-actions">
         <button id="cancelModal" class="icon-btn">取消</button>
         <button id="saveModal" class="icon-btn btn-primary">保存并立即生效</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Env Check & Auto-Init Modal -->
+  <div id="envModalMask" class="modal-mask">
+    <div class="modal" style="width: 680px; overflow: visible;">
+      <h2>🩺 环境体检与一键自动初始化</h2>
+      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。</p>
+      <div id="envSummary" class="env-summary">
+        <span>正在体检环境...</span>
+        <span id="envScore">-- / --</span>
+      </div>
+      <div id="envList" class="env-list"></div>
+      <div class="modal-actions" style="flex-wrap: wrap; justify-content: space-between; gap: 8px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button id="openChromeNormalBtn" class="icon-btn" type="button" title="正常启动 WSL 纯美区 Chrome（无 9222 调试标志，可正常登录 claude.ai）">🌐 美区浏览器</button>
+          <button id="openChrome9222Btn" class="icon-btn" type="button" title="带调试端口 9222 启动 WSL 美区 Chrome">🔧 开 9222</button>
+          <button id="openCheckSitesBtn" class="icon-btn" type="button" title="在 WSL 纯美区 Chrome 中打开 fuck-claude / whoer / ping0 / checkcc">🔍 测纯净度</button>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="closeEnvModal" class="icon-btn" type="button">关闭</button>
+          <button id="recheckEnvBtn" class="icon-btn" type="button">🔄 重检</button>
+          <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button">⚡ 一键初始化</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Close Action Modal (Background / Keep VNC+WSL / Full Quit, Daily Auto-Reset) -->
+  <div id="closeModalMask" class="modal-mask">
+    <div class="modal" style="width: 450px;">
+      <h2>关闭 Claude ZH</h2>
+      <p class="desc">选择关闭方式。若勾选「今天内记住」，次日 00:00 将自动重置恢复询问。</p>
+      <div class="close-choices">
+        <button id="chooseBgBtn" class="close-choice" type="button">
+          <span class="cc-title">🌙 后台运行（不关 VNC 与 WSL）</span>
+          <span class="cc-desc">仅关掉窗口，保留服务、登录态与 VNC :99，随时按 Alt+Shift+Q 秒呼出</span>
+        </button>
+        <button id="chooseUiOnlyBtn" class="close-choice" type="button">
+          <span class="cc-title">🔌 仅关镜像服务（保留 VNC 与 WSL）</span>
+          <span class="cc-desc">关闭 Windows 侧镜像服务，但不关闭 WSL 镜像与后台 VNC :99</span>
+        </button>
+        <button id="chooseQuitBtn" class="close-choice danger" type="button">
+          <span class="cc-title">⏻ 全部彻底关闭（含停止 WSL 镜像）</span>
+          <span class="cc-desc">停止 Windows 服务并终止 WSL claude 镜像，彻底释放 ~1.2 GB 内存</span>
+        </button>
+      </div>
+      <div class="remember-row">
+        <label><input id="rememberCloseChk" type="checkbox" />今天内记住我的选择（每天重置一次）</label>
+        <button id="cancelCloseModal" class="icon-btn" type="button">取消</button>
       </div>
     </div>
   </div>
@@ -921,8 +1123,8 @@
       localStorage.setItem("claude_zh_font", String(zhFont));
     };
     applyFont();
-    fontDownBtn.onclick = () => { zhFont = Math.max(13, zhFont - 1.5); applyFont(); };
-    fontUpBtn.onclick = () => { zhFont = Math.min(23, zhFont + 1.5); applyFont(); };
+    fontDownBtn.onclick = () => { zhFont = Math.max(13, zhFont - 1.5); applyFont(); syncUiStateToServer(); };
+    fontUpBtn.onclick = () => { zhFont = Math.min(23, zhFont + 1.5); applyFont(); syncUiStateToServer(); };
 
     // Viewport Modes (Auto / Wide / Tall / Narrow) + Swap + Independent H/V Split Memory
     let vpPref = localStorage.getItem("claude_zh_vp_pref") || "auto";
@@ -987,11 +1189,13 @@
       vpPref = vpModeSelect.value;
       localStorage.setItem("claude_zh_vp_pref", vpPref);
       applyViewport(true);
+      syncUiStateToServer();
     };
     swapBtn.onclick = () => {
       isSwapped = !isSwapped;
       localStorage.setItem("claude_zh_swap", isSwapped ? "1" : "0");
       applyViewport(false);
+      syncUiStateToServer();
     };
     let resizeRaf = null;
     window.addEventListener("resize", () => {
@@ -1025,6 +1229,7 @@
       if (!dragging) return;
       dragging = false;
       splitter.classList.remove("dragging"); document.body.classList.remove("resizing");
+      syncUiStateToServer();
     });
 
     // VNC Controls & Smart Loader
@@ -1037,6 +1242,7 @@
       splitter.classList.toggle("hidden", hidden);
       vncToggleBtn.classList.toggle("active", !hidden);
       vncExpandBtn.textContent = "⛶";
+      syncUiStateToServer({ userForcedVnc });
     };
     vncExpandBtn.onclick = () => {
       vncExpanded = !vncExpanded;
@@ -1049,6 +1255,7 @@
       vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
       vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
       vncFrame.src = `http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=${vncScaleMode}&reconnect=true&t=${Date.now()}`;
+      syncUiStateToServer();
     };
     document.getElementById("x99ZoomInBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "in" }) });
     document.getElementById("x99ZoomOutBtn").onclick = () => fetch("/api/x99-zoom", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir: "out" }) });
@@ -1096,10 +1303,103 @@
     };
     connectVncWhenReady();
 
-    // Toggles & Settings Modal
+    // Toggles & Settings Modal (All Persisted!)
+    let savedPrefs = {};
+    try { savedPrefs = JSON.parse(localStorage.getItem("claude_zh_prefs") || "{}"); } catch {}
+
+    let uiStateTimer = null;
+    function syncUiStateToServer(extra = {}) {
+      clearTimeout(uiStateTimer);
+      uiStateTimer = setTimeout(() => {
+        const payload = {
+          winX: Math.round(window.screenX),
+          winY: Math.round(window.screenY),
+          winW: Math.round(window.outerWidth),
+          winH: Math.round(window.outerHeight),
+          mode: modeSelect.value,
+          speed: speedSelect.value,
+          autoSend: autoSendChk.checked,
+          autoCopy: autoCopyChk.checked,
+          bilingual: document.body.classList.contains("bilingual"),
+          vncScaleMode,
+          vpPref,
+          isSwapped,
+          splitH: Number(splitH.toFixed(1)),
+          splitV: Number(splitV.toFixed(1)),
+          zhFont,
+          ...extra,
+        };
+        localStorage.setItem("claude_zh_prefs", JSON.stringify(payload));
+        fetch("/api/ui-state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }).catch(() => {});
+      }, 350);
+    }
+
+    function applySavedPrefs(p) {
+      if (!p || typeof p !== "object") return;
+      if (p.mode) modeSelect.value = p.mode;
+      if (p.speed) speedSelect.value = p.speed;
+      if (typeof p.autoSend === "boolean") autoSendChk.checked = p.autoSend;
+      if (typeof p.autoCopy === "boolean") autoCopyChk.checked = p.autoCopy;
+      if (typeof p.bilingual === "boolean") {
+        document.body.classList.toggle("bilingual", p.bilingual);
+        bilingualBtn.classList.toggle("active", p.bilingual);
+      }
+      if (p.vncScaleMode === "off" || p.vncScaleMode === "scale") {
+        vncScaleMode = p.vncScaleMode;
+        vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
+      }
+      if (p.vpPref) {
+        vpPref = p.vpPref;
+        vpModeSelect.value = vpPref;
+        localStorage.setItem("claude_zh_vp_pref", vpPref);
+      }
+      if (typeof p.isSwapped === "boolean") {
+        isSwapped = p.isSwapped;
+        localStorage.setItem("claude_zh_swap", isSwapped ? "1" : "0");
+      }
+      if (typeof p.splitH === "number" && p.splitH >= 24 && p.splitH <= 76) {
+        splitH = p.splitH;
+        localStorage.setItem("claude_zh_split_h", splitH.toFixed(1));
+      }
+      if (typeof p.splitV === "number" && p.splitV >= 22 && p.splitV <= 76) {
+        splitV = p.splitV;
+        localStorage.setItem("claude_zh_split_v", splitV.toFixed(1));
+      }
+      if (typeof p.zhFont === "number" && p.zhFont >= 13 && p.zhFont <= 23) {
+        zhFont = p.zhFont;
+        applyFont();
+      }
+      if (typeof p.userForcedVnc === "boolean") {
+        userForcedVnc = p.userForcedVnc;
+      }
+      applyViewport(false);
+    }
+    applySavedPrefs(savedPrefs);
+
+    modeSelect.onchange = () => syncUiStateToServer();
+    speedSelect.onchange = () => syncUiStateToServer();
+    autoSendChk.onchange = () => syncUiStateToServer();
+    autoCopyChk.onchange = () => syncUiStateToServer();
+
+    // Track window move & resize (save geometry automatically so next launch restores exact position/size)
+    let lastWinGeom = `${window.screenX},${window.screenY},${window.outerWidth},${window.outerHeight}`;
+    window.addEventListener("resize", () => syncUiStateToServer());
+    setInterval(() => {
+      const g = `${window.screenX},${window.screenY},${window.outerWidth},${window.outerHeight}`;
+      if (g !== lastWinGeom && window.outerWidth >= 420 && window.outerHeight >= 420) {
+        lastWinGeom = g;
+        syncUiStateToServer();
+      }
+    }, 1500);
+
     bilingualBtn.onclick = () => {
       document.body.classList.toggle("bilingual");
       bilingualBtn.classList.toggle("active");
+      syncUiStateToServer();
     };
     watchBtn.onclick = async () => {
       const r = await (await fetch("/api/toggle-watch", { method: "POST" })).json();
@@ -1240,6 +1540,14 @@
       updateStatus(data.status);
       if (typeof data.autoWatch === "boolean") watchBtn.textContent = data.autoWatch ? "自动监听：开" : "自动监听：关";
       if (typeof data.wslOnly === "boolean") wslOnlyBtn.textContent = data.wslOnly ? "仅 WSL：开" : "仅 WSL：关";
+      if (data.globalHotkeys) {
+        hotkeys.globalSummon = data.globalHotkeys.summon || "";
+        hotkeys.globalForceClip = data.globalHotkeys.forceClip || "";
+        renderHotkeyEditor();
+      }
+      if (data.uiState && Object.keys(data.uiState).length > 0 && Object.keys(savedPrefs).length === 0) {
+        applySavedPrefs(data.uiState);
+      }
       chatList.innerHTML = "";
       if (!data.conversation || data.conversation.length === 0) {
         chatList.appendChild(emptyState);
@@ -1287,12 +1595,406 @@
       inputBox.style.height = Math.min(180, inputBox.scrollHeight) + "px";
     });
     window.addEventListener("focus", () => inputBox.focus());
-    window.addEventListener("keydown", (e) => {
-      if (e.altKey && (e.key === "t" || e.key === "T")) {
-        e.preventDefault();
-        inputBox.focus();
+
+    // ============ Customizable Non-Conflicting Hotkeys (Global + In-App) ============
+    const HOTKEY_DEFS = [
+      { id: "globalSummon", label: "🌐 全局一键呼出 / 收起 Claude ZH 窗口", def: "Alt+Shift+Q", isGlobal: true },
+      { id: "globalForceClip", label: "🌐 全局强制翻译当前剪贴板", def: "Alt+R", isGlobal: true },
+      { id: "focusInput", label: "聚焦中文输入框", def: "Alt+Shift+I" },
+      { id: "autoCopyNow", label: "立即自动滚到底复制最新回复", def: "Alt+Shift+C" },
+      { id: "forceTranslate", label: "窗内强制翻译当前剪贴板", def: "Alt+Shift+R" },
+      { id: "toggleVnc", label: "显示 / 隐藏后台屏 :99", def: "Alt+Shift+V" },
+      { id: "cycleViewport", label: "切换窗口形态（自动/宽/高/窄）", def: "Alt+Shift+M" },
+      { id: "swapLayout", label: "互换分栏（左右 / 上下）", def: "Alt+Shift+S" },
+      { id: "toggleBilingual", label: "开关中英双语对照", def: "Alt+Shift+B" },
+      { id: "fontUp", label: "放大阅读字号", def: "Alt+Shift+Equal" },
+      { id: "fontDown", label: "缩小阅读字号", def: "Alt+Shift+Minus" },
+      { id: "openSettings", label: "打开 / 关闭设置弹窗", def: "Alt+Shift+Comma" },
+      { id: "closeApp", label: "关闭选项（后台运行 / 彻底退出）", def: "Alt+Shift+W" },
+    ];
+    const DEFAULT_HOTKEYS = Object.fromEntries(HOTKEY_DEFS.map((d) => [d.id, d.def]));
+    let hotkeys = { ...DEFAULT_HOTKEYS };
+    try {
+      const saved = JSON.parse(localStorage.getItem("claude_zh_hotkeys") || "{}");
+      if (saved && typeof saved === "object") hotkeys = { ...DEFAULT_HOTKEYS, ...saved };
+    } catch {}
+
+    const hotkeyListEl = document.getElementById("hotkeyList");
+    const hotkeyTipEl = document.getElementById("hotkeyTip");
+    const resetHotkeysBtn = document.getElementById("resetHotkeysBtn");
+    let recordingActionId = null;
+
+    function formatComboLabel(combo) {
+      if (!combo) return "未设置";
+      return combo
+        .replace(/Equal$/, "+")
+        .replace(/Minus$/, "-")
+        .replace(/Comma$/, ",")
+        .replace(/Period$/, ".")
+        .replace(/BracketLeft$/, "[")
+        .replace(/BracketRight$/, "]");
+    }
+
+    function eventToCombo(e) {
+      const ignore = new Set(["Control", "Alt", "Shift", "Meta"]);
+      if (ignore.has(e.key)) return null;
+      const parts = [];
+      if (e.ctrlKey) parts.push("Ctrl");
+      if (e.altKey) parts.push("Alt");
+      if (e.shiftKey) parts.push("Shift");
+      if (parts.length === 0) return null; // Require at least one modifier to avoid breaking typing
+      let code = e.code || "";
+      if (code.startsWith("Key")) code = code.slice(3);
+      else if (code.startsWith("Digit")) code = code.slice(5);
+      else if (!code) code = (e.key || "").toUpperCase();
+      parts.push(code);
+      return parts.join("+");
+    }
+
+    function syncButtonHints() {
+      vncToggleBtn.title = `显示/隐藏后台 :99 (${formatComboLabel(hotkeys.toggleVnc)})`;
+      swapBtn.title = `宽屏左右互换 / 高屏上下互换 (${formatComboLabel(hotkeys.swapLayout)})`;
+      bilingualBtn.title = `切换中英双语对照 (${formatComboLabel(hotkeys.toggleBilingual)})`;
+      forceClipBtn.title = `强制翻译当前剪贴板 (${formatComboLabel(hotkeys.forceTranslate)} / 全局 Alt+R)`;
+      settingsBtn.title = `设置与自定义快捷键 (${formatComboLabel(hotkeys.openSettings)})`;
+      fontUpBtn.title = `放大阅读字号 (${formatComboLabel(hotkeys.fontUp)})`;
+      fontDownBtn.title = `缩小阅读字号 (${formatComboLabel(hotkeys.fontDown)})`;
+    }
+
+    function renderHotkeyEditor() {
+      hotkeyListEl.innerHTML = "";
+      for (const def of HOTKEY_DEFS) {
+        const row = document.createElement("div");
+        row.className = "hk-row";
+        const isRec = recordingActionId === def.id;
+        row.innerHTML = `<span>${def.label}</span><button type="button" class="hk-btn ${isRec ? "recording" : ""}">${isRec ? "请按下组合键..." : formatComboLabel(hotkeys[def.id])}</button>`;
+        row.querySelector("button").onclick = () => {
+          recordingActionId = isRec ? null : def.id;
+          hotkeyTipEl.textContent = recordingActionId
+            ? `正在录制「${def.label}」：请按下带 Ctrl / Alt / Shift 的组合键（Esc 取消，Backspace 清空）`
+            : "点击右侧按键框后直接按下新组合键即可修改（按 Esc 取消，Backspace 清空）。";
+          renderHotkeyEditor();
+        };
+        hotkeyListEl.appendChild(row);
+      }
+      syncButtonHints();
+    }
+
+    function saveGlobalHotkeysToServer() {
+      fetch("/api/global-hotkeys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          summon: hotkeys.globalSummon || "",
+          forceClip: hotkeys.globalForceClip || "",
+        }),
+      }).catch(() => {});
+    }
+
+    resetHotkeysBtn.onclick = () => {
+      hotkeys = { ...DEFAULT_HOTKEYS };
+      localStorage.setItem("claude_zh_hotkeys", JSON.stringify(hotkeys));
+      saveGlobalHotkeysToServer();
+      recordingActionId = null;
+      hotkeyTipEl.textContent = "已恢复全部防冲突默认快捷键（全局热键已同步热重载）！";
+      renderHotkeyEditor();
+    };
+    renderHotkeyEditor();
+
+    function runHotkeyAction(id) {
+      if (id === "focusInput") { inputBox.focus(); }
+      else if (id === "autoCopyNow") { fetch("/api/auto-copy-now", { method: "POST" }); }
+      else if (id === "forceTranslate") { forceClipBtn.click(); }
+      else if (id === "toggleVnc") { vncToggleBtn.click(); }
+      else if (id === "cycleViewport") {
+        const order = ["auto", "wide", "tall", "narrow"];
+        const next = order[(order.indexOf(vpPref) + 1) % order.length];
+        vpModeSelect.value = next;
+        vpModeSelect.onchange();
+      }
+      else if (id === "swapLayout") { swapBtn.click(); }
+      else if (id === "toggleBilingual") { bilingualBtn.click(); }
+      else if (id === "fontUp") { fontUpBtn.click(); }
+      else if (id === "fontDown") { fontDownBtn.click(); }
+      else if (id === "openSettings") {
+        if (modalMask.classList.contains("open")) modalMask.classList.remove("open");
+        else settingsBtn.click();
+      }
+      else if (id === "closeApp") { handleCloseRequest(); }
+    }
+
+    // ============ Close Behavior (Background vs Full Quit, Daily Auto-Reset) ============
+    const powerBtn = document.getElementById("powerBtn");
+    const closeModalMask = document.getElementById("closeModalMask");
+    const chooseBgBtn = document.getElementById("chooseBgBtn");
+    const chooseUiOnlyBtn = document.getElementById("chooseUiOnlyBtn");
+    const chooseQuitBtn = document.getElementById("chooseQuitBtn");
+    const rememberCloseChk = document.getElementById("rememberCloseChk");
+    const cancelCloseModal = document.getElementById("cancelCloseModal");
+    const closePrefLabel = document.getElementById("closePrefLabel");
+    const resetClosePrefBtn = document.getElementById("resetClosePrefBtn");
+
+    function getTodayKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function getTodayClosePref() {
+      try {
+        const raw = JSON.parse(localStorage.getItem("claude_zh_close_pref") || "null");
+        if (!raw || raw.date !== getTodayKey()) {
+          localStorage.removeItem("claude_zh_close_pref");
+          return null;
+        }
+        return raw.action; // "bg" | "ui-only" | "quit-all"
+      } catch {
+        return null;
+      }
+    }
+
+    function updateClosePrefUI() {
+      const pref = getTodayClosePref();
+      const map = { bg: "后台运行（保留 VNC/WSL）", "ui-only": "仅关镜像服务（保留 VNC/WSL）", "quit-all": "全部彻底关闭（含 WSL）" };
+      closePrefLabel.textContent = pref
+        ? `今日关闭行为：${map[pref] || pref}（明日 00:00 重置）`
+        : "今日关闭行为：每次询问（每日 00:00 自动重置）";
+    }
+    updateClosePrefUI();
+
+    resetClosePrefBtn.onclick = () => {
+      localStorage.removeItem("claude_zh_close_pref");
+      updateClosePrefUI();
+    };
+
+    async function executeCloseAction(action) {
+      // If running inside native ClaudeZH.exe WebView2 shell, delegate directly to Win32 host!
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage({ type: "close-action", action });
+        return;
+      }
+      if (action === "ui-only" || action === "quit-all") {
+        const stopWsl = action === "quit-all";
+        try {
+          await fetch("/api/shutdown", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ stopWsl }),
+          });
+        } catch {}
+        window.close();
+        document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;color:#75726B;font-size:15px;">${stopWsl ? "Claude ZH 与 WSL 镜像已全部关闭" : "Windows 镜像服务已关闭（WSL 与 VNC 保持运行）"}，可安全关闭此窗口。</div>`;
+      } else {
+        window.close();
+      }
+    }
+
+    function pickClose(action) {
+      if (rememberCloseChk.checked) {
+        localStorage.setItem("claude_zh_close_pref", JSON.stringify({ action, date: getTodayKey() }));
+        updateClosePrefUI();
+      }
+      closeModalMask.classList.remove("open");
+      executeCloseAction(action);
+    }
+
+    function handleCloseRequest() {
+      const pref = getTodayClosePref();
+      if (pref) {
+        executeCloseAction(pref);
+        return;
+      }
+      rememberCloseChk.checked = false;
+      closeModalMask.classList.add("open");
+    }
+    window.__onNativeCloseRequest = handleCloseRequest;
+
+    powerBtn.onclick = handleCloseRequest;
+    cancelCloseModal.onclick = () => closeModalMask.classList.remove("open");
+    closeModalMask.onclick = (e) => { if (e.target === closeModalMask) closeModalMask.classList.remove("open"); };
+    chooseBgBtn.onclick = () => pickClose("bg");
+    chooseUiOnlyBtn.onclick = () => pickClose("ui-only");
+    chooseQuitBtn.onclick = () => pickClose("quit-all");
+
+    // Clicking native window X saves exact window geometry & honors today's remembered shutdown policy
+    window.addEventListener("pagehide", () => {
+      if (window.outerWidth >= 420 && window.outerHeight >= 420) {
+        try {
+          const geom = new Blob([JSON.stringify({
+            winX: Math.round(window.screenX),
+            winY: Math.round(window.screenY),
+            winW: Math.round(window.outerWidth),
+            winH: Math.round(window.outerHeight),
+          })], { type: "application/json" });
+          navigator.sendBeacon("/api/ui-state", geom);
+        } catch {}
+      }
+      const pref = getTodayClosePref();
+      if (pref === "ui-only" || pref === "quit-all") {
+        try {
+          const blob = new Blob([JSON.stringify({ stopWsl: pref === "quit-all" })], { type: "application/json" });
+          navigator.sendBeacon("/api/shutdown", blob);
+        } catch {}
       }
     });
+
+    window.addEventListener("keydown", (e) => {
+      // Recording mode inside Settings Modal
+      if (recordingActionId) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          recordingActionId = null;
+          hotkeyTipEl.textContent = "已取消录制。";
+          renderHotkeyEditor();
+          return;
+        }
+        if (e.key === "Backspace" || e.key === "Delete") {
+          const wasGlobal = HOTKEY_DEFS.find((d) => d.id === recordingActionId)?.isGlobal;
+          hotkeys[recordingActionId] = "";
+          localStorage.setItem("claude_zh_hotkeys", JSON.stringify(hotkeys));
+          if (wasGlobal) saveGlobalHotkeysToServer();
+          recordingActionId = null;
+          hotkeyTipEl.textContent = "已清空该快捷键。";
+          renderHotkeyEditor();
+          return;
+        }
+        const combo = eventToCombo(e);
+        if (!combo) return;
+        const dup = HOTKEY_DEFS.find((d) => d.id !== recordingActionId && hotkeys[d.id] === combo);
+        if (dup) {
+          hotkeyTipEl.textContent = `⚠️ ${formatComboLabel(combo)} 已被「${dup.label}」占用，请换一个组合键`;
+          return;
+        }
+        const isGlobal = HOTKEY_DEFS.find((d) => d.id === recordingActionId)?.isGlobal;
+        hotkeys[recordingActionId] = combo;
+        localStorage.setItem("claude_zh_hotkeys", JSON.stringify(hotkeys));
+        if (isGlobal) saveGlobalHotkeysToServer();
+        hotkeyTipEl.textContent = `✅ 已保存新快捷键：${formatComboLabel(combo)}（${isGlobal ? "全局热键已实时生效" : "立即生效"}）`;
+        recordingActionId = null;
+        renderHotkeyEditor();
+        return;
+      }
+
+      // Normal hotkey dispatch (in-app only; global hotkeys handled by Win32 clip-watch.exe)
+      const combo = eventToCombo(e);
+      if (!combo) return;
+      for (const def of HOTKEY_DEFS) {
+        if (!def.isGlobal && hotkeys[def.id] && hotkeys[def.id] === combo) {
+          e.preventDefault();
+          runHotkeyAction(def.id);
+          return;
+        }
+      }
+    }, true);
+
+    // ============ Environment Health Check & One-Click Auto-Init ============
+    const envCheckBtn = document.getElementById("envCheckBtn");
+    const envDot = document.getElementById("envDot");
+    const envModalMask = document.getElementById("envModalMask");
+    const envSummary = document.getElementById("envSummary");
+    const envList = document.getElementById("envList");
+    const recheckEnvBtn = document.getElementById("recheckEnvBtn");
+    const autoInitEnvBtn = document.getElementById("autoInitEnvBtn");
+    const closeEnvModal = document.getElementById("closeEnvModal");
+    const openChromeNormalBtn = document.getElementById("openChromeNormalBtn");
+    const openChrome9222Btn = document.getElementById("openChrome9222Btn");
+    const openCheckSitesBtn = document.getElementById("openCheckSitesBtn");
+
+    openChromeNormalBtn.onclick = async () => {
+      openChromeNormalBtn.textContent = "⏳ 启动中...";
+      try {
+        await fetch("/api/open-wsl-chrome", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "normal", openChecks: false }),
+        });
+      } finally {
+        setTimeout(() => (openChromeNormalBtn.textContent = "🌐 美区浏览器"), 1200);
+      }
+    };
+
+    openChrome9222Btn.onclick = async () => {
+      openChrome9222Btn.textContent = "⏳ 启动中...";
+      try {
+        await fetch("/api/open-wsl-chrome", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "cdp", openChecks: false }),
+        });
+      } finally {
+        setTimeout(() => (openChrome9222Btn.textContent = "🔧 开 9222"), 1200);
+      }
+    };
+
+    openCheckSitesBtn.onclick = async () => {
+      openCheckSitesBtn.textContent = "⏳ 打开中...";
+      try {
+        await fetch("/api/open-wsl-chrome", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ openChecks: true }),
+        });
+      } finally {
+        setTimeout(() => (openCheckSitesBtn.textContent = "🔍 测纯净度"), 1200);
+      }
+    };
+
+    async function runEnvCheck(showLoading = true) {
+      if (showLoading) {
+        envSummary.innerHTML = '<span>⏳ 正在全链路体检 8 项核心环境...</span><span>检测中</span>';
+        envList.innerHTML = "";
+      }
+      try {
+        const res = await (await fetch("/api/env-check")).json();
+        const allOk = !!res.ok;
+        envDot.classList.toggle("warn", !allOk);
+        envCheckBtn.title = allOk
+          ? `环境体检全部通过 (${res.passed}/${res.total})`
+          : `发现 ${res.total - res.passed} 项环境待初始化/修复，点击查看`;
+        envSummary.innerHTML = allOk
+          ? `<span style="color:#2F9E66;">✅ 全部环境已就绪，开箱可用！</span><span style="color:#2F9E66;">${res.passed} / ${res.total}</span>`
+          : `<span style="color:#C66444;">⚠️ 发现 ${res.total - res.passed} 项待修复，可点击下方一键自动初始化</span><span style="color:#C66444;">${res.passed} / ${res.total}</span>`;
+        envList.innerHTML = (res.items || []).map((it) => `
+          <div class="env-item">
+            <span class="ei-icon">${it.ok ? "✅" : "❌"}</span>
+            <div class="ei-body">
+              <div class="ei-name">${esc(it.name)}</div>
+              <div class="ei-detail">${esc(it.detail)}</div>
+            </div>
+          </div>
+        `).join("");
+      } catch (e) {
+        envDot.classList.add("warn");
+        envSummary.innerHTML = `<span style="color:#C53030;">❌ 体检请求失败：${esc(e.message)}</span><span>异常</span>`;
+      }
+    }
+
+    envCheckBtn.onclick = () => {
+      envModalMask.classList.add("open");
+      runEnvCheck(true);
+    };
+    closeEnvModal.onclick = () => envModalMask.classList.remove("open");
+    envModalMask.onclick = (e) => { if (e.target === envModalMask) envModalMask.classList.remove("open"); };
+    recheckEnvBtn.onclick = () => runEnvCheck(true);
+    autoInitEnvBtn.onclick = async () => {
+      autoInitEnvBtn.disabled = true;
+      recheckEnvBtn.disabled = true;
+      autoInitEnvBtn.textContent = "⏳ 正在自动初始化与修复...";
+      envSummary.innerHTML = '<span>⚡ 正在同步 WSL 脚本、开启 Linger、拉起 mihomo / VNC :99 / XFixes 服务...</span><span>执行中</span>';
+      try {
+        await fetch("/api/env-init", { method: "POST" });
+        await new Promise((r) => setTimeout(r, 1500));
+        await runEnvCheck(false);
+        connectVncWhenReady("环境初始化完成，正在连接后台屏 :99...");
+      } finally {
+        autoInitEnvBtn.disabled = false;
+        recheckEnvBtn.disabled = false;
+        autoInitEnvBtn.textContent = "⚡ 一键自动初始化 / 修复";
+      }
+    };
+
+    // Silent background check 2s after startup so top badge dot stays accurate
+    setTimeout(() => runEnvCheck(false), 2000);
   </script>
 </body>
 </html>

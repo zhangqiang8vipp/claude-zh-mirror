@@ -9,7 +9,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "config.json");
 
 function loadConfig() {
-  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")); } catch { return { engine: "google-batch", llm: {} }; }
+  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, "")); } catch { return { engine: "google-batch", llm: {} }; }
 }
 
 // ---------- Zero-CPU Event-Driven Clipboard Helpers (Win32 WM_CLIPBOARDUPDATE via 5KB clip-watch.exe) ----------
@@ -719,9 +719,23 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
 }
 
 let clipWatcherProc = null;
+function getGlobalHotkeys() {
+  const cfg = loadConfig();
+  return {
+    summon: cfg.globalHotkeys?.summon !== undefined ? cfg.globalHotkeys.summon : "Alt+Shift+Q",
+    forceClip: cfg.globalHotkeys?.forceClip !== undefined ? cfg.globalHotkeys.forceClip : "Alt+R",
+  };
+}
+
 function startClipboardWatcher() {
   if (process.platform !== "win32") return;
-  clipWatcherProc = spawn(CLIP_EXE, [], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  if (clipWatcherProc) {
+    try { clipWatcherProc.kill(); } catch {}
+    clipWatcherProc = null;
+  }
+  const ghk = getGlobalHotkeys();
+  const args = ["--summon", ghk.summon || "", "--force", ghk.forceClip || ""];
+  clipWatcherProc = spawn(CLIP_EXE, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
   let buf = "";
   clipWatcherProc.stdout.on("data", (chunk) => {
     buf += chunk.toString("utf8");
@@ -745,8 +759,8 @@ function startClipboardWatcher() {
       }
     }
   });
-  process.on("exit", () => { try { clipWatcherProc.kill(); } catch {} });
 }
+process.on("exit", () => { try { clipWatcherProc?.kill(); } catch {} });
 
 // ---------- Pure In-Memory TCP SSE Bridge to WSL :99 Clipboard (127.0.0.1:18766, ZERO Disk I/O!) ----------
 function startX99ClipboardWatcher() {
@@ -818,6 +832,220 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "icon.png")));
   }
 
+  if (req.method === "GET" && url.pathname === "/manifest.json") {
+    res.writeHead(200, { "Content-Type": "application/manifest+json; charset=utf-8" });
+    return res.end(JSON.stringify({
+      name: "Claude ZH",
+      short_name: "Claude ZH",
+      start_url: "/",
+      display: "standalone",
+      background_color: "#FAF9F5",
+      theme_color: "#D97757",
+      icons: [
+        { src: "/icon.png", sizes: "512x512", type: "image/png" },
+        { src: "/icon.svg", sizes: "any", type: "image/svg+xml" },
+      ],
+    }));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/env-check") {
+    const items = [];
+    const runWsl = (cmd, timeout = 25000) => new Promise((resolve) => {
+      execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout }, (err, stdout, stderr) => {
+        resolve({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() });
+      });
+    });
+
+    // 1. WSL distro & fingerprint + services + scripts in ONE fast batched WSL call
+    const probeScript = [
+      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"',
+      'echo "TZ=$(date +%Z)/$(cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null)"',
+      'echo "ZH_FONTS=$(timeout 4 fc-list :lang=zh 2>/dev/null | wc -l)"',
+      'echo "IPV6=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 0)"',
+      'echo "LINGER=$(loginctl show-user claude -p Linger --value 2>/dev/null || echo no)"',
+      'echo "DBUS=$([ -S /run/user/1000/bus ] && echo yes || echo no)"',
+      'echo "MIHOMO=$(systemctl is-active mihomo 2>/dev/null || echo inactive)"',
+      'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
+      'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
+      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
+      'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
+    ].join("; ");
+
+    const wslRes = await runWsl(probeScript, 25000);
+    const kv = {};
+    if (wslRes.ok) {
+      for (const line of wslRes.out.split(/\r?\n/)) {
+        const i = line.indexOf("=");
+        if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1).trim();
+      }
+    }
+
+    items.push({
+      id: "wsl",
+      name: "WSL2 纯美区镜像 (claude)",
+      ok: wslRes.ok,
+      detail: wslRes.ok ? "Ubuntu 24.04 镜像在线响应正常" : `无法连接 WSL claude：${wslRes.err || "未安装或未启动"}`,
+    });
+
+    const zhFonts = Number(kv.ZH_FONTS ?? -1);
+    const fpOk = wslRes.ok && zhFonts === 0 && kv.IPV6 === "1" && (kv.TZ || "").includes("New_York");
+    items.push({
+      id: "fingerprint",
+      name: "纯美区指纹（0 中文字体 / 时区 / 禁 IPv6）",
+      ok: fpOk,
+      detail: wslRes.ok ? `中文字体=${zhFonts} · IPv6禁用=${kv.IPV6} · 时区=${kv.TZ || "未知"}` : "待 WSL 启动后检测",
+    });
+
+    items.push({
+      id: "mihomo",
+      name: "美区静态 ISP 透明代理 (mihomo)",
+      ok: kv.MIHOMO === "active",
+      detail: kv.MIHOMO === "active" ? "TUN 全局美区代理运行中" : `状态：${kv.MIHOMO || "未运行"}`,
+    });
+
+    let vncHttpOk = false;
+    try { vncHttpOk = (await fetch("http://127.0.0.1:6080/vnc.html", { signal: AbortSignal.timeout(1200) })).ok; } catch {}
+    items.push({
+      id: "vnc",
+      name: "后台独立虚拟屏 (Xvnc :99 + noVNC)",
+      ok: kv.VNC_SVC === "active" && vncHttpOk,
+      detail: kv.VNC_SVC === "active" && vncHttpOk ? "systemd 活跃 · noVNC 6080 就绪" : `服务=${kv.VNC_SVC || "未知"} · 端口6080=${vncHttpOk ? "通" : "不通"}`,
+    });
+
+    let sseMode = "";
+    try {
+      const r = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
+      if (r.ok) { const j = await r.json(); sseMode = j.mode || "ok"; }
+    } catch {}
+    items.push({
+      id: "sse",
+      name: "零轮询 XFixes 内存剪贴板桥接",
+      ok: kv.SSE_SVC === "active" && !!sseMode,
+      detail: sseMode ? `systemd 活跃 · 模式=${sseMode} (18766)` : `服务=${kv.SSE_SVC || "未知"} · 端口18766不通`,
+    });
+
+    const keyringOk = kv.LINGER === "yes" && kv.DBUS === "yes";
+    items.push({
+      id: "keyring",
+      name: "登录态持久化 (Linger + GNOME Keyring)",
+      ok: keyringOk,
+      detail: wslRes.ok ? `Linger=${kv.LINGER || "no"} · User D-Bus=${kv.DBUS || "no"}` : "待 WSL 启动后检测",
+    });
+
+    items.push({
+      id: "scripts",
+      name: "Claude 套件与拟人自动化脚本",
+      ok: kv.SCRIPTS === "ok" && kv.CLAUDE_BIN === "ok",
+      detail: kv.SCRIPTS === "ok" && kv.CLAUDE_BIN === "ok" ? "claude-desktop / CLI / 拟人打字与 FFT 复制脚本齐全" : `脚本=${kv.SCRIPTS || "缺失"} · Claude=${kv.CLAUDE_BIN || "缺失"}`,
+    });
+
+    const cfg = loadConfig();
+    const llmCount = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length).length;
+    const mtCount = [cfg.mt?.niutrans?.apiKey, cfg.mt?.baidu?.appId && cfg.mt?.baidu?.secretKey, cfg.mt?.microsoft?.key].filter(Boolean).length;
+    const winBinsOk = fs.existsSync(CLIP_EXE) && fs.existsSync(path.join(__dirname, "app", "ClaudeZH.exe"));
+    items.push({
+      id: "windows",
+      name: "Windows 原生客户端与翻译渠道",
+      ok: winBinsOk && llmCount > 0,
+      detail: `原生壳=${winBinsOk ? "就绪" : "缺失"} · 大模型池=${llmCount}家 · 免费机翻=${mtCount}家`,
+    });
+
+    const passed = items.filter((x) => x.ok).length;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/open-wsl-chrome") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      let openChecks = false;
+      let mode = "cdp"; // "normal" (clean, no 9222) | "cdp" (with 9222)
+      try {
+        const parsed = JSON.parse(body || "{}");
+        openChecks = !!parsed.openChecks;
+        if (parsed.mode === "normal") mode = "normal";
+      } catch {}
+      const checkUrls = [
+        "https://fuck-claude.com",
+        "https://whoer.net",
+        "https://ping0.cc",
+        "https://checkcc.org",
+      ];
+
+      if (mode === "normal") {
+        // Pure clean US Chrome (NO --remote-debugging-port, safe for claude.ai login & browsing)
+        const urlsArg = openChecks ? checkUrls.join(" ") : "";
+        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`.trim();
+        spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+          windowsHide: true,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        setStatus("connected", "已拉起纯净 WSL 美区浏览器（正常模式，无调试端口）");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, mode: "normal", openChecks }));
+      }
+
+      // Check inside WSL whether Chrome 9222 is already running
+      execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", "curl -sf --max-time 1 http://127.0.0.1:9222/json/version >/dev/null && echo UP || echo DOWN"], { windowsHide: true, timeout: 5000 }, (err, stdout) => {
+        const isUp = (stdout || "").trim() === "UP";
+        if (isUp) {
+          if (openChecks) {
+            const openCmd = checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:9222/json/new?${u}" >/dev/null`).join("; ");
+            execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { windowsHide: true, timeout: 8000 }, () => {});
+            setStatus("connected", "已在当前 WSL 美区 Chrome (9222) 中打开 4 大纯净度检测站");
+          } else {
+            setStatus("connected", "WSL 美区 Chrome (9222) 已在运行中");
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, alreadyRunning: true, openChecks }));
+        }
+
+        // Launch WSL Chrome on WSLg DISPLAY=:0 with piped stdin (keeps wsl.exe alive so Chrome window stays open!)
+        const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
+        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome --remote-debugging-port=9222 --user-data-dir=/home/claude/.config/chrome-cdp --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`;
+        spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+          windowsHide: true,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+
+        setStatus("connected", openChecks ? "已拉起 WSL 美区 Chrome (9222) 并打开 4 大纯净度检测站" : "已拉起 WSL 美区 Chrome (9222)");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, alreadyRunning: false, openChecks }));
+      });
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/env-init") {
+    setStatus("generating", "正在一键自动初始化与修复 WSL 后台环境...");
+    const initCmd = [
+      "sudo loginctl enable-linger claude 2>/dev/null || true",
+      "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts ]; then " +
+        "for f in start-claude-vnc.sh x99-clip-watch.py x99-human-type.js x99-auto-copy.py; do " +
+          "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f ] && tr -d '\\r' < /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f > /tmp/$f && sudo mv /tmp/$f /usr/local/bin/$f && sudo chmod +x /usr/local/bin/$f; " +
+        "done; " +
+        "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png ] && sudo cp /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png /usr/local/share/claude-copy-tpl.png; " +
+        "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd ]; then " +
+          "for u in /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd/*.service; do " +
+            "bn=$(basename \"$u\"); tr -d '\\r' < \"$u\" > /tmp/$bn && sudo mv /tmp/$bn /etc/systemd/system/$bn; " +
+          "done; " +
+        "fi; " +
+      "fi",
+      "sudo systemctl daemon-reload",
+      "sudo systemctl enable --now us-timezone mihomo claude-vnc claude-clip-sse 2>/dev/null || sudo systemctl restart mihomo claude-vnc claude-clip-sse",
+      "echo INIT_DONE",
+    ].join(" && ");
+
+    execFile("wsl.exe", ["-d", "claude", "--", "bash", "-lc", initCmd], { windowsHide: true, timeout: 45000 }, (err, stdout, stderr) => {
+      startClipboardWatcher();
+      setStatus(err ? "error" : "connected", err ? `自动初始化部分异常: ${(stderr || err.message).slice(0, 80)}` : "环境自动初始化完成！");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() }));
+    });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/vnc-ready") {
     let vncOk = false;
     let sseOk = false;
@@ -867,7 +1095,7 @@ const server = http.createServer(async (req, res) => {
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
-    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly })}\n\n`);
+    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {} })}\n\n`);
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
     return;
@@ -896,6 +1124,78 @@ const server = http.createServer(async (req, res) => {
     handleClipboardChange(clip, "manual", true);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/auto-copy-now") {
+    setStatus("generating", "快捷键触发：正在自动滚到底并拟人点复制最新回复...");
+    triggerBgX99AutoCopy("now");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/shutdown") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      let stopWsl = false;
+      try { stopWsl = !!JSON.parse(body || "{}").stopWsl; } catch {}
+      console.log(`[shutdown] User requested shutdown (stopWsl=${stopWsl})`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, stopWsl }));
+      setTimeout(() => {
+        try { activeAutoCopyProc?.kill(); } catch {}
+        try { clipWatcherProc?.kill(); } catch {}
+        if (stopWsl) {
+          try { wslKeepAliveProc?.kill(); } catch {}
+          try { spawn("wsl.exe", ["--terminate", "claude"], { windowsHide: true, detached: true, stdio: "ignore" }).unref(); } catch {}
+        }
+        try { server.close(); } catch {}
+        process.exit(0);
+      }, 120);
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/ui-state") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        const patch = JSON.parse(body || "{}");
+        const cfg = loadConfig();
+        cfg.uiState = { ...(cfg.uiState || {}), ...patch };
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/global-hotkeys") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        const next = JSON.parse(body || "{}");
+        const cfg = loadConfig();
+        cfg.globalHotkeys = {
+          summon: typeof next.summon === "string" ? next.summon : getGlobalHotkeys().summon,
+          forceClip: typeof next.forceClip === "string" ? next.forceClip : getGlobalHotkeys().forceClip,
+        };
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+        startClipboardWatcher(); // Hot-reload clip-watch.exe immediately!
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, globalHotkeys: cfg.globalHotkeys }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/x99-zoom") {

@@ -214,6 +214,8 @@ WSL 里的 Chrome 调试端口 `9222` 只监听 WSL 回环地址（`127.0.0.1:92
 - `server.js` 启动时也会预检一次；WSL 重启导致 IP 变化后，再点一次「🔧 开 9222」就会自动更新 portproxy 目标地址。
 - 环境体检新增第 9 项「Windows 本机 CDP 调试桥」，可直接看到 socat 与 portproxy 状态。
 
+**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（`getWslIp` 拿不到 IP、或 socat/portproxy 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9222」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL <IP>:9333 (Chrome 9222) ready`。
+
 验证方式：
 
 ```powershell

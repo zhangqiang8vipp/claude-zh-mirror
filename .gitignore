@@ -14,6 +14,7 @@ desktop-shell/bin/
 desktop-shell/obj/
 ocr-tool/bin/
 ocr-tool/obj/
+ocr-tool/.venv/
 
 # Logs & temp files
 *.log

@@ -715,13 +715,13 @@ function markSelfX99Clip(text, ttlMs = 18000) {
 function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
   return new Promise((resolve, reject) => {
     // Whitelist code blocks & long pasted chunks before launching x99-human-type.js so XFixes does not echo-translate them
-    markSelfX99Clip(enText, 25000);
+    markSelfX99Clip(enText, 90000);
     const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
     for (const part of parts) {
       const t = part.trim();
       if (!t) continue;
       if (t.startsWith("```") || t.length > 320 || t.split("\n").length >= 7) {
-        markSelfX99Clip(t, 25000);
+        markSelfX99Clip(t, 90000);
       }
     }
 
@@ -782,11 +782,11 @@ function flushPendingClipboard() {
   if (!isBusy && pendingClipboard) {
     const next = pendingClipboard;
     pendingClipboard = null;
-    setImmediate(() => handleClipboardChange(next.clip, next.sourceProc, next.force));
+    setImmediate(() => handleClipboardChange(next.clip, next.sourceProc, next.force, !!next.fromX99Sse));
   }
 }
 
-async function handleClipboardChange(clip, sourceProc = "unknown", force = false) {
+async function handleClipboardChange(clip, sourceProc = "unknown", force = false, fromX99Sse = false) {
   if (!clip) return;
   // Ignore loopback XFixes clipboard events triggered by our own :99 code-block/host paste actions
   const normClip = clip.replace(/\r\n/g, "\n").trim();
@@ -798,14 +798,15 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
       return;
     }
   }
-  // If a queued Windows Agent / CLI call is waiting for this :99 reply, hand it over directly
-  if (!force && agentBridge.consumeX99ReplyIfWaiting(clip)) {
+  // ONLY events coming directly from :99 XFixes SSE may satisfy a pending Windows Agent reply wait;
+  // Windows host clipboard updates (clip-watch.exe) must never hijack an active :99 capture.
+  if (!force && fromX99Sse && agentBridge.consumeX99ReplyIfWaiting(clip)) {
     lastClipboard = clip;
     return;
   }
   if (isBusy) {
     // Never drop an incoming x99/clipboard event while busy sending or translating!
-    pendingClipboard = { clip, sourceProc, force };
+    pendingClipboard = { clip, sourceProc, force, fromX99Sse };
     return;
   }
 
@@ -918,7 +919,7 @@ function startX99ClipboardWatcher() {
           if (frame.startsWith("data:")) {
             try {
               const { text } = JSON.parse(frame.slice(5).trim());
-              if (text) handleClipboardChange(text, "x99", false);
+              if (text) handleClipboardChange(text, "x99", false, true);
             } catch {}
           }
         }

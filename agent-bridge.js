@@ -63,6 +63,21 @@ function flattenTranslatedBlocks(blocks) {
     .trim();
 }
 
+function collectPastedNorms(enText) {
+  const norms = new Set();
+  const normFull = (enText || "").replace(/\r\n/g, "\n").trim();
+  if (normFull) norms.add(normFull);
+  const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const isCode = part.startsWith("```") && part.endsWith("```");
+    const isLong = part.length > 320 || part.split("\n").length >= 7;
+    if (isCode || isLong) norms.add(trimmed);
+  }
+  return norms;
+}
+
 function createAgentBridge(deps) {
   let queueTail = Promise.resolve();
   let activeWaiter = null;
@@ -75,13 +90,13 @@ function createAgentBridge(deps) {
   }
 
   /**
-   * Called by clipboard event listener when a new :99 clipboard update arrives.
+   * Called by :99 XFixes SSE listener when a new :99 clipboard update arrives.
    * Returns true if an Agent call consumed this reply so default auto-translate skips it.
    */
   function consumeX99ReplyIfWaiting(clipText) {
     if (!activeWaiter) return false;
     const norm = (clipText || "").replace(/\r\n/g, "\n").trim();
-    if (!norm || norm === activeWaiter.beforeNorm) return false;
+    if (!norm || activeWaiter.ignoredNorms.has(norm)) return false;
     const w = activeWaiter;
     activeWaiter = null;
     clearTimeout(w.timer);
@@ -125,7 +140,9 @@ function createAgentBridge(deps) {
         }
 
         const beforeClip = await readX99ClipboardDirect();
+        const ignoredNorms = collectPastedNorms(enText);
         const beforeNorm = beforeClip.replace(/\r\n/g, "\n").trim();
+        if (beforeNorm) ignoredNorms.add(beforeNorm);
 
         if (syncUi) {
           deps.pushUiMessage({
@@ -140,8 +157,13 @@ function createAgentBridge(deps) {
         deps.setStatus("typing", `🤖 Agent 排队发送中（节省 ${Math.round(stats.savedRatio * 100)}% API）...`);
         await deps.typeIntoBgX99(enText, speed, true);
 
+        const afterTypeClip = await readX99ClipboardDirect();
+        const afterTypeNorm = afterTypeClip.replace(/\r\n/g, "\n").trim();
+        if (afterTypeNorm) ignoredNorms.add(afterTypeNorm);
+
         deps.setStatus("generating", "🤖 已送入 :99，等待 Claude 回复完毕并回传给 Agent...");
 
+        const copyWaitSec = Math.max(95, Math.min(285, Math.floor((timeoutMs - 10000) / 1000)));
         const replyEn = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             if (activeWaiter && activeWaiter.resolve === onResolve) activeWaiter = null;
@@ -154,31 +176,39 @@ function createAgentBridge(deps) {
             resolve(resObj.replyEn);
           }
 
-          activeWaiter = { beforeNorm, timer, resolve: onResolve, reject };
+          activeWaiter = { ignoredNorms, timer, resolve: onResolve, reject };
 
-          copyProc = spawn("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-auto-copy.py", "wait"], {
+          let lastCopyStatus = "";
+          let lastCopyErr = "";
+          copyProc = spawn("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-auto-copy.py", "wait", String(copyWaitSec)], {
             windowsHide: true,
             stdio: ["ignore", "pipe", "pipe"],
           });
           copyProc.stdout.on("data", (d) => {
             const msg = d.toString().trim();
+            if (msg) lastCopyStatus = msg;
             if (msg.includes("STATUS:WAITING_FOR_COPY_ICON")) {
               deps.setStatus("generating", "🤖 Agent 等待 Claude 输出完毕...");
             }
+          });
+          copyProc.stderr.on("data", (d) => {
+            const msg = d.toString().trim();
+            if (msg) lastCopyErr = msg;
           });
           copyProc.on("exit", (code) => {
             setTimeout(async () => {
               if (!activeWaiter || activeWaiter.resolve !== onResolve) return;
               const cur = await readX99ClipboardDirect();
               const curNorm = cur.replace(/\r\n/g, "\n").trim();
-              if (curNorm && curNorm !== beforeNorm) {
+              if (curNorm && !ignoredNorms.has(curNorm)) {
                 activeWaiter = null;
                 clearTimeout(timer);
                 resolve(cur);
-              } else if (code !== 0) {
+              } else {
                 activeWaiter = null;
                 clearTimeout(timer);
-                reject(new Error(`x99-auto-copy exited (${code}) before capturing reply`));
+                const detail = lastCopyErr || lastCopyStatus || `exit=${code}`;
+                reject(new Error(`Failed to capture new reply on :99 (${detail})`));
               }
             }, 220);
           });

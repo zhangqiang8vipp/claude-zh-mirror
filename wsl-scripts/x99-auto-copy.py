@@ -413,8 +413,16 @@ def main():
     # - Yields automatically whenever the user moves the mouse inside VNC
     # - Handles 1st-message welcome->chat layout jump & extended thinking/web-search pauses
     # - Handles ultra-short fast replies & long scrolling replies
-    # - Exits cleanly if idle >= 38s with no visual change and no new clipboard content
-    deadline = time.time() + random.uniform(85.0, 105.0)
+    # - Exits cleanly if idle >= idle_limit_s with no visual change and no new clipboard content
+    max_wait_arg = 0.0
+    if len(sys.argv) > 2:
+        try:
+            max_wait_arg = float(sys.argv[2])
+        except Exception:
+            max_wait_arg = 0.0
+    wait_budget = max(85.0, min(300.0, max_wait_arg)) if max_wait_arg > 0 else random.uniform(85.0, 105.0)
+    idle_limit_s = max(38.0, min(95.0, wait_budget * 0.45)) if max_wait_arg > 110.0 else 38.0
+    deadline = time.time() + wait_budget
     last_active_ts = time.time()
     time.sleep(random.uniform(1.1, 2.3))
     prev_frame = grab_gray()
@@ -436,7 +444,7 @@ def main():
         if had_activity:
             last_active_ts = time.time()
         if gray is None:
-            if time.time() - last_active_ts >= 38.0:
+            if time.time() - last_active_ts >= idle_limit_s:
                 print("AUTO_COPY_IDLE_EXIT")
                 sys.exit(0)
             time.sleep(random.uniform(0.8, 1.5))
@@ -464,8 +472,8 @@ def main():
 
         pt = find_bottom_copy_button(gray)
         if not pt:
-            # Exit cleanly if idle for >= 38s with no Copy icon & no screen activity
-            if time.time() - last_active_ts >= 38.0:
+            # Exit cleanly if idle for >= idle_limit_s with no Copy icon & no screen activity
+            if time.time() - last_active_ts >= idle_limit_s:
                 print("AUTO_COPY_IDLE_EXIT")
                 sys.exit(0)
             print(f"STATUS:WAITING_FOR_COPY_ICON round={round_num}", flush=True)

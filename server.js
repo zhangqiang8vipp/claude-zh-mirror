@@ -11,6 +11,42 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "config.json");
 const HISTORY_PATH = path.join(__dirname, "history.json");
 const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
+// 离线高精度 OCR：RapidOCR (PP-OCRv6 ONNX) 跑在 ocr-tool/.venv 的 Python 里，段落/换行重建见 ocr_rapid.py
+const OCR_PY = path.join(__dirname, "ocr-tool", ".venv", "Scripts", "python.exe");
+const OCR_RAPID_SCRIPT = path.join(__dirname, "ocr-tool", "ocr_rapid.py");
+
+function offlineOcrReady() {
+  return fs.existsSync(OCR_PY) && fs.existsSync(OCR_RAPID_SCRIPT);
+}
+
+// 调用离线 OCR：优先 RapidOCR（准确率、换行都远好于 Windows.Media.Ocr），缺失时退回旧 win-ocr.exe
+function runOfflineOcr(pngPath) {
+  return new Promise((resolve, reject) => {
+    if (offlineOcrReady()) {
+      execFile(
+        OCR_PY,
+        [OCR_RAPID_SCRIPT, pngPath],
+        {
+          windowsHide: true,
+          timeout: 60000,
+          maxBuffer: 8 * 1024 * 1024,
+          env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", PYTHONWARNINGS: "ignore" },
+        },
+        (err, stdout, stderr) => {
+          if (err) return reject(new Error((stderr || err.message || "").trim().slice(0, 400) || "RapidOCR 运行失败"));
+          resolve((stdout || "").trim());
+        }
+      );
+    } else if (fs.existsSync(OCR_EXE)) {
+      execFile(OCR_EXE, [pngPath], { windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+        if (err) return reject(err);
+        resolve((stdout || "").trim());
+      });
+    } else {
+      reject(new Error("离线 OCR 引擎未就绪（缺 ocr-tool/.venv 与 win-ocr.exe）"));
+    }
+  });
+}
 
 /**
  * 把 Windows 绝对路径换算成 WSL 内可见的 /mnt/<盘符>/... 形式。
@@ -1307,7 +1343,7 @@ const server = http.createServer(async (req, res) => {
     const llmCount = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length).length;
     const mtCount = [cfg.mt?.niutrans?.apiKey, cfg.mt?.baidu?.appId && cfg.mt?.baidu?.secretKey, cfg.mt?.microsoft?.key].filter(Boolean).length;
     const winBinsOk = fs.existsSync(CLIP_EXE) && fs.existsSync(path.join(__dirname, "app", "ClaudeZH.exe"));
-    const ocrOk = fs.existsSync(OCR_EXE);
+    const ocrOk = offlineOcrReady() || fs.existsSync(OCR_EXE);
     items.push({
       id: "windows",
       name: "Windows 原生客户端与翻译渠道",
@@ -1345,19 +1381,17 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && url.pathname === "/api/ocr-read") {
     try {
-      if (!fs.existsSync(OCR_EXE)) {
+      if (!offlineOcrReady() && !fs.existsSync(OCR_EXE)) {
         res.writeHead(500, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ ok: false, error: "win-ocr.exe 未就绪" }));
+        return res.end(JSON.stringify({ ok: false, error: "离线 OCR 引擎未就绪" }));
       }
-      setStatus("translating", "👁️ 正在后台静默截屏并用 Windows 离线 OCR 识别...");
+      setStatus("translating", "👁️ 正在后台静默截屏并用离线 OCR（RapidOCR）识别...");
       const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
       const wslTmp = "/mnt/" + tmpPng[0].toLowerCase() + tmpPng.slice(2).replace(/\\/g, "/");
       await new Promise((resolve, reject) => {
         execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
       });
-      const ocrText = await new Promise((resolve, reject) => {
-        execFile(OCR_EXE, [tmpPng], { windowsHide: true, timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve((stdout || "").trim())));
-      });
+      const ocrText = await runOfflineOcr(tmpPng);
       try { fs.unlinkSync(tmpPng); } catch {}
       if (!ocrText || ocrText.length < 4) {
         setStatus("connected", "未在当前画面中识别到可翻译正文");

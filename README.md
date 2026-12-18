@@ -285,3 +285,21 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
 - 搬迁后验证：`/api/env-check` 应 9/9 通过（第 9 项 CDP 调试桥：mirrored 共享回环免 portproxy；若 9222 被 Windows 本机 Chrome 占用会提示「已自动避让到 19222」）。
+
+---
+
+## 九、静默读屏离线 OCR（RapidOCR）
+
+「👁️ 静默读屏」（`POST /api/ocr-read`）链路：WSL `x99-grab-chat.py` 截屏并裁剪聊天区 → Windows 侧 `ocr-tool/ocr_rapid.py` 用 **RapidOCR 3.x（PP-OCRv6 ONNX，CPU 离线）** 识别 → 按文本框坐标 + 行距重建段落/换行 → 交给翻译管线。
+
+- 旧版 Windows.Media.Ocr（`ocr-tool/Program.cs` → `ocr-bin/win-ocr.exe`）识别率低、英文单词被拆散（如 `ca ndidate`、`th iS`、`tO`）且不分段，现在只在 `ocr-tool/.venv` 缺失时兜底。
+- 依赖装在 `ocr-tool/.venv`（已加入 `.gitignore`，不入库）。新机器/重装时：
+
+```powershell
+D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
+.\ocr-tool\.venv\Scripts\python.exe -m pip install rapidocr
+```
+
+- 模型随 `rapidocr` 包内置在 `.venv\Lib\site-packages\rapidocr\models`（PP-OCRv6 det/rec + cls），运行时不联网。
+- `ocr_rapid.py` 段落重建规则：同一视觉行先合并；行距 > 0.45×行高 / 列表项开头 / 缩进回退 / 上一行明显提前结束且以句末标点收尾 → 新段落；段内折行用空格拼回（行尾连字符断词直接接上，如 `experi-\nmental` → `experimental`）；`2 minutes ago` 时间戳整行与图标误识别（石/小/凸）会被过滤；弯引号统一为直引号。
+- 单次耗时约 4.5 s（加载约 0.5 s + OCR 约 4 s），`server.js` 里超时放宽到 60 s；输出为纯文本段落（段间空行），与 `parseMarkdownToBlocks` 对齐。

@@ -48,6 +48,139 @@ function runOfflineOcr(pngPath) {
   });
 }
 
+// ---------- 视觉大模型 OCR（输出 Markdown，能还原标题/加粗/列表/代码块/引用块） ----------
+// 走本机 OpenAI 兼容网关（magpie 127.0.0.1:3425）；未配置时自动复用 llmProviders 里指向本机的 provider 的 baseUrl/apiKey。
+const OCR_VISION_PROMPT = `你是 OCR + Markdown 排版还原引擎。把图片里回复正文逐字转写为 Markdown，不要翻译、不要总结、不要补充图片里没有的内容。
+规则：
+- 保留标题（##/### 等按字号判断）、加粗、斜体、项目符号/编号列表、引用块（>）、行内代码（\`x\`）、围栏代码块（\`\`\`lang ... \`\`\`）、表格
+- 普通段落内的自动折行按语义合并为一行，段落之间空一行
+- 忽略消息时间戳（如 2 minutes ago）、复制/点赞图标、顶部折叠的思考过程条（如 "Deciding whether ... >"、"Thought for Ns"）等 UI 装饰，这些不是回复正文
+- 只输出 Markdown 正文，不要用代码围栏包住整个结果，不要任何解释`;
+
+function getVisionOcrConfig(cfg) {
+  const v = cfg?.ocr?.vision || {};
+  if (v.enabled === false) return null;
+  let baseUrl = v.baseUrl;
+  let apiKey = v.apiKey;
+  if (!baseUrl || !apiKey) {
+    const p = (cfg?.llmProviders || []).find((x) => /127\.0\.0\.1|localhost/.test(x.baseUrl || "") && x.apiKey);
+    if (p) { baseUrl = baseUrl || p.baseUrl; apiKey = apiKey || p.apiKey; }
+  }
+  if (!baseUrl || !apiKey) return null;
+  const models = (v.models && v.models.length ? v.models : ["codex/gpt-6.2-sol", "auto/glm-5.4"])
+    .map((m) => (typeof m === "string" ? { id: m } : m));
+  return { baseUrl: String(baseUrl).replace(/\/$/, ""), apiKey, models };
+}
+
+async function runVisionOcr(pngPath, cfg) {
+  const vc = getVisionOcrConfig(cfg);
+  if (!vc) throw new Error("未配置视觉模型");
+  const b64 = fs.readFileSync(pngPath).toString("base64");
+  let lastErr = null;
+  for (const m of vc.models) {
+    try {
+      const payload = {
+        model: m.id,
+        temperature: 0,
+        messages: [
+          { role: "system", content: OCR_VISION_PROMPT },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "请把这张截图里的回复正文转写为 Markdown：" },
+              { type: "image_url", image_url: { url: `data:image/png;base64,${b64}` } },
+            ],
+          },
+        ],
+      };
+      if (m.reasoningEffort) payload.reasoning_effort = m.reasoningEffort;
+      const res = await fetch(`${vc.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${vc.apiKey}` },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(m.timeoutMs || 45000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      let out = (data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+      // 模型偶尔把整个结果再包一层 ```markdown ... ```，剥掉
+      const wholeFence = out.match(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i);
+      if (wholeFence) out = wholeFence[1].trim();
+      if (!out || out.length < 2) throw new Error("empty content");
+      if (/content filtered|safety policy/i.test(out) && out.length < 80) throw new Error(out);
+      console.log(`[ocr-vision] via ${m.id} chars=${out.length}`);
+      return { text: out, model: m.id };
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[ocr-vision] ${m.id} failed: ${e.message}`);
+    }
+  }
+  throw lastErr || new Error("视觉模型全部失败");
+}
+
+// ---------- 路径二：本地 RapidOCR 识别 → 语言模型修正 OCR 错误并整理成 Markdown ----------
+const OCR_LLM_FORMAT_PROMPT = `你是 OCR 文本的 Markdown 排版修复器。输入是从 Claude 聊天截图 OCR 出来的英文文本（已按段落合并折行，但可能有 OCR 误识字、大小写/空格错误、漏标点，且原排版信息已丢失）。
+请完成：
+1) 只修正明显的 OCR 错误（拼错的英文单词、大小写、标点、空格），不要改写句子、不要增删内容、不要总结、不要翻译；
+2) 尽量还原 Markdown 排版：标题按语义用 ###，明显是并列要点的段落整理为 "- " 或 "1. " 列表，函数名/变量名/路径/命令等用 \`反引号\`，明显的多行代码用围栏代码块并标注语言（代码保持原样）；
+3) 不确定的地方保持原样，宁可不改也不要编造；
+4) 只输出 Markdown 正文，不要解释，不要用代码围栏包住整个结果。`;
+
+async function runTextFormatLLM(ocrText, cfg) {
+  const providers = (cfg.llmProviders || []).filter((p) => p.baseUrl && p.apiKey && p.models?.length);
+  if (!providers.length) throw new Error("无文本大模型可用");
+  const prefer = cfg.ocr?.llmFormat?.models || [];
+  const queue = [];
+  const idOf = (m) => (typeof m === "string" ? m : m.id);
+  for (const id of prefer) {
+    for (const p of providers) {
+      const m = (p.models || []).find((x) => idOf(x) === id);
+      if (m) { queue.push({ prov: p, model: typeof m === "string" ? { id: m } : m }); break; }
+    }
+  }
+  for (const p of providers) {
+    for (const m of p.models) {
+      const mm = typeof m === "string" ? { id: m } : m;
+      if (!queue.find((q) => q.prov.name === p.name && q.model.id === mm.id)) queue.push({ prov: p, model: mm });
+    }
+  }
+  let lastErr = null;
+  for (const { prov, model } of queue.slice(0, 6)) {
+    try {
+      const payload = {
+        model: model.id,
+        temperature: 0,
+        messages: [
+          { role: "system", content: OCR_LLM_FORMAT_PROMPT },
+          { role: "user", content: ocrText },
+        ],
+      };
+      if (model.reasoningEffort) payload.reasoning_effort = model.reasoningEffort;
+      const res = await fetch(`${prov.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${prov.apiKey}` },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(40000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      let out = (data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+      const wholeFence = out.match(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i);
+      if (wholeFence) out = wholeFence[1].trim();
+      if (!out || out.length < 2) throw new Error("empty content");
+      if (/content filtered|safety policy/i.test(out) && out.length < 80) throw new Error(out);
+      // 防模型偷懒/总结：整理后的正文长度不应显著短于 OCR 原文
+      if (out.length < ocrText.length * 0.6) throw new Error(`output too short (${out.length} < ${ocrText.length})`);
+      console.log(`[ocr-llm-format] via ${prov.name}/${model.id} chars=${out.length}`);
+      return { text: out, model: `${prov.name}/${model.id}` };
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[ocr-llm-format] ${prov.name}/${model.id} failed: ${e.message}`);
+    }
+  }
+  throw lastErr || new Error("LLM 排版整理全部失败");
+}
+
 /**
  * 把 Windows 绝对路径换算成 WSL 内可见的 /mnt/<盘符>/... 形式。
  * 工作台整目录可任意搬迁，因此凡是需要在 WSL 里引用的本机路径都由此换算，不写死盘符。
@@ -1381,26 +1514,82 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && url.pathname === "/api/ocr-read") {
     try {
-      if (!offlineOcrReady() && !fs.existsSync(OCR_EXE)) {
+      const cfg = loadConfig();
+      // 两条路可选（?engine=...）：
+      //   auto（默认）    视觉模型 OCR 直接还原 Markdown → 失败自动 RapidOCR + 语言模型整理 Markdown → 再失败纯 RapidOCR
+      //   vision          只走视觉模型路径
+      //   rapid+llm / llm 本地 RapidOCR 识别 → 语言模型修正 OCR 错误并整理成 Markdown（不依赖视觉模型）
+      //   rapid           纯离线 RapidOCR（段落重建，无 Markdown 结构）
+      const rawPref = (url.searchParams.get("engine") || "auto").toLowerCase();
+      const pref = ["vision", "rapid+llm", "llm", "rapid"].includes(rawPref) ? rawPref : "auto";
+      const visionReady = !!getVisionOcrConfig(cfg);
+      const llmReady = cfg.ocr?.llmFormat?.enabled !== false && (cfg.llmProviders || []).some((p) => p.baseUrl && p.apiKey && p.models?.length);
+      if (!(offlineOcrReady() || fs.existsSync(OCR_EXE)) && !visionReady) {
         res.writeHead(500, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ ok: false, error: "离线 OCR 引擎未就绪" }));
+        return res.end(JSON.stringify({ ok: false, error: "OCR 引擎未就绪" }));
       }
-      setStatus("translating", "👁️ 正在后台静默截屏并用离线 OCR（RapidOCR）识别...");
+      const statusText =
+        pref === "rapid" ? "👁️ 正在后台静默截屏并用离线 OCR（RapidOCR）识别..."
+        : pref === "rapid+llm" || pref === "llm" ? "👁️ 正在后台静默截屏：本地 OCR + 语言模型整理 Markdown..."
+        : "👁️ 正在后台静默截屏并用视觉模型还原 Markdown...";
+      setStatus("translating", statusText);
+
       const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
       const wslTmp = "/mnt/" + tmpPng[0].toLowerCase() + tmpPng.slice(2).replace(/\\/g, "/");
       await new Promise((resolve, reject) => {
         execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
       });
-      const ocrText = await runOfflineOcr(tmpPng);
+
+      let ocrText = "";
+      let engine = "";
+      const plainOcr = async () => {
+        const t = await runOfflineOcr(tmpPng);
+        return { text: t, engine: offlineOcrReady() ? "rapidocr" : "win-ocr" };
+      };
+      const llmFormattedOcr = async () => {
+        const raw = await runOfflineOcr(tmpPng);
+        const f = await runTextFormatLLM(raw, cfg);
+        return { text: f.text, engine: `rapid+llm:${f.model}` };
+      };
+      const visionOcr = async () => {
+        const v = await runVisionOcr(tmpPng, cfg);
+        return { text: v.text, engine: `vision:${v.model}` };
+      };
+
+      // 路径一：视觉模型 OCR（直接产出 Markdown）
+      if (pref === "auto" || pref === "vision") {
+        if (visionReady) {
+          try {
+            ({ text: ocrText, engine } = await visionOcr());
+          } catch (e) {
+            console.warn(`[ocr-read] 视觉模型路径失败: ${e.message}`);
+          }
+        } else if (pref === "vision") {
+          console.warn("[ocr-read] 未配置视觉模型，回落到本地路径");
+        }
+      }
+      // 路径二：本地 RapidOCR → 语言模型整理 Markdown（auto 时作为视觉失败后的兜底；也可由 ?engine=rapid+llm 直接触发）
+      if (!ocrText && (pref === "rapid+llm" || pref === "llm" || pref === "auto") && llmReady) {
+        try {
+          ({ text: ocrText, engine } = await llmFormattedOcr());
+        } catch (e) {
+          console.warn(`[ocr-read] RapidOCR+LLM 整理路径失败: ${e.message}`);
+        }
+      }
+      // 最后兜底：纯 RapidOCR（段落重建，无 Markdown）
+      if (!ocrText) {
+        ({ text: ocrText, engine } = await plainOcr());
+      }
       try { fs.unlinkSync(tmpPng); } catch {}
       if (!ocrText || ocrText.length < 4) {
         setStatus("connected", "未在当前画面中识别到可翻译正文");
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ ok: false, error: "未识别到正文" }));
       }
+      console.log(`[ocr-read] engine=${engine} chars=${ocrText.length}`);
       handleClipboardChange(ocrText, "ocr-silent", true);
       res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify({ ok: true, chars: ocrText.length }));
+      return res.end(JSON.stringify({ ok: true, chars: ocrText.length, engine }));
     } catch (e) {
       setStatus("error", `静默读屏失败: ${e.message}`);
       res.writeHead(500, { "Content-Type": "application/json" });

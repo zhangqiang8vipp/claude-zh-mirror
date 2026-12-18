@@ -19,6 +19,21 @@
       ]
     }
   ],
+  "ocr": {
+    "vision": {
+      "enabled": true,
+      "baseUrl": "http://127.0.0.1:3425/v1",
+      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "models": [
+        { "id": "codex/gpt-6.2-sol", "timeoutMs": 45000 },
+        { "id": "auto/glm-5.4", "timeoutMs": 45000 }
+      ]
+    },
+    "llmFormat": {
+      "enabled": true,
+      "models": ["your-fast-text-model-1", "your-fast-text-model-2"]
+    }
+  },
   "mt": {
     "niutrans": {
       "apiKey": "YOUR_NIUTRANS_API_KEY"

@@ -114,38 +114,89 @@ def build_text(items):
     return "\n\n".join(out)
 
 
-def main():
-    if len(sys.argv) < 2:
-        sys.stderr.write("ERR:USAGE\n")
-        return 1
-    path = sys.argv[1]
-    try:
-        from rapidocr import RapidOCR
-    except Exception as e:  # pragma: no cover
-        sys.stderr.write("ERR:IMPORT:%s\n" % e)
-        return 2
-    try:
-        engine = RapidOCR()
-        res = engine(path)
-    except Exception as e:
-        sys.stderr.write("ERR:OCR:%s\n" % e)
-        return 3
+TILE_THRESHOLD = 1500   # 长截图超过该高度就切片识别，避免 RapidOCR 把整张超长图缩得过小
+TILE_TARGET = 1150      # 每片目标高度（在空白行/行间隙处切，尽量不切断文字行）
 
-    boxes = getattr(res, "boxes", None)
-    txts = getattr(res, "txts", None)
-    scores = getattr(res, "scores", None)
+
+def _tile_ranges(img):
+    """把超长截图按空白行切成若干竖片，返回 [(y0, y1), ...]。"""
+    import numpy as np
+
+    w, h = img.size
+    if h < TILE_THRESHOLD:
+        return [(0, h)]
+    arr = np.asarray(img.convert("L"), dtype=np.uint8)
+    row_ink = (arr < 160).sum(axis=1)  # 深色字像素数（反色/原图两种模式都通用）
+    ranges = []
+    start = 0
+    while h - start > TILE_THRESHOLD:
+        target = start + TILE_TARGET
+        lo = max(start + 250, target - 200)
+        hi = min(h - 250, target + 200)
+        if hi <= lo:
+            split = min(h - 1, target)
+        else:
+            seg = row_ink[lo:hi]
+            blank = np.where(seg <= 1)[0]
+            if len(blank):
+                split = lo + int(blank[int(np.argmin(np.abs((blank + lo) - target)))])
+            else:
+                split = lo + int(np.argmin(seg))
+        if split <= start + 80:
+            split = min(h - 1, start + TILE_TARGET)
+        ranges.append((start, split))
+        start = split
+    if start < h:
+        ranges.append((start, h))
+    return ranges
+
+
+def recognize_items(engine, img):
+    """识别 PIL 图片；长图切片后逐片识别并把坐标还原到整张图坐标系。"""
+    import numpy as np
+
+    w, h = img.size
     items = []
-    if boxes is not None and txts is not None:
+    for y0, y1 in _tile_ranges(img):
+        tile = np.asarray(img.crop((0, y0, w, y1)).convert("RGB"))
+        res = engine(tile)
+        boxes = getattr(res, "boxes", None)
+        txts = getattr(res, "txts", None)
+        scores = getattr(res, "scores", None)
+        if boxes is None or txts is None:
+            continue
         for i, box in enumerate(boxes):
             txt = (txts[i] or "").strip() if i < len(txts) else ""
             if not txt:
                 continue
             score = float(scores[i]) if scores is not None and i < len(scores) else 1.0
             xs = [float(p[0]) for p in box]
-            ys = [float(p[1]) for p in box]
+            ys = [float(p[1]) + y0 for p in box]
             items.append(
                 {"text": txt, "score": score, "x0": min(xs), "x1": max(xs), "y0": min(ys), "y1": max(ys)}
             )
+    return items
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.stderr.write("ERR:USAGE\n")
+        return 1
+    path = sys.argv[1]
+    try:
+        from PIL import Image
+        from rapidocr import RapidOCR
+    except Exception as e:  # pragma: no cover
+        sys.stderr.write("ERR:IMPORT:%s\n" % e)
+        return 2
+    try:
+        engine = RapidOCR()
+        img = Image.open(path)
+        img.load()
+        items = recognize_items(engine, img)
+    except Exception as e:
+        sys.stderr.write("ERR:OCR:%s\n" % e)
+        return 3
 
     text = build_text(items)
     sys.stdout.reconfigure(encoding="utf-8")

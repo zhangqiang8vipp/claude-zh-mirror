@@ -54,6 +54,7 @@ const OCR_VISION_PROMPT = `你是 OCR + Markdown 排版还原引擎。把图片�
 规则：
 - 保留标题（##/### 等按字号判断）、加粗、斜体、项目符号/编号列表、引用块（>）、行内代码（\`x\`）、围栏代码块（\`\`\`lang ... \`\`\`）、表格
 - 普通段落内的自动折行按语义合并为一行，段落之间空一行
+- 图片可能是一张竖向长截图（由多屏滚动拼接而成）：请完整转写从头到尾的全部正文，不要省略、不要合并中间段落
 - 忽略消息时间戳（如 2 minutes ago）、复制/点赞图标、顶部折叠的思考过程条（如 "Deciding whether ... >"、"Thought for Ns"）等 UI 装饰，这些不是回复正文
 - 只输出 Markdown 正文，不要用代码围栏包住整个结果，不要任何解释`;
 
@@ -98,7 +99,7 @@ async function runVisionOcr(pngPath, cfg) {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${vc.apiKey}` },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(m.timeoutMs || 45000),
+        signal: AbortSignal.timeout(m.timeoutMs || 80000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -160,7 +161,7 @@ async function runTextFormatLLM(ocrText, cfg) {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${prov.apiKey}` },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(40000),
+        signal: AbortSignal.timeout(70000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -1529,15 +1530,20 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ ok: false, error: "OCR 引擎未就绪" }));
       }
       const statusText =
-        pref === "rapid" ? "👁️ 正在后台静默截屏并用离线 OCR（RapidOCR）识别..."
-        : pref === "rapid+llm" || pref === "llm" ? "👁️ 正在后台静默截屏：本地 OCR + 语言模型整理 Markdown..."
-        : "👁️ 正在后台静默截屏并用视觉模型还原 Markdown...";
+        pref === "rapid" ? "👁️ 正在后台滚动截长图（仅取回复正文）并用离线 OCR（RapidOCR）识别..."
+        : pref === "rapid+llm" || pref === "llm" ? "👁️ 正在后台滚动截长图：本地 OCR + 语言模型整理 Markdown..."
+        : "👁️ 正在后台滚动截长图并用视觉模型还原 Markdown（仅回复正文）...";
       setStatus("translating", statusText);
 
       const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
       const wslTmp = "/mnt/" + tmpPng[0].toLowerCase() + tmpPng.slice(2).replace(/\\/g, "/");
       await new Promise((resolve, reject) => {
-        execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 8000 }, (err) => (err ? reject(err) : resolve()));
+        execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
+          const so = (stdout || "").trim();
+          if (so) console.log(`[ocr-grab] ${so}`);
+          if (err) return reject(new Error((stderr || err.message || "截屏失败").trim().slice(0, 200)));
+          resolve();
+        });
       });
 
       let ocrText = "";

@@ -36,7 +36,7 @@ OpenAI Compatible Bridge / OpenAI 兼容接口:
   Base URL: http://127.0.0.1:18765/v1  (models: claude-desktop-us, claude-desktop-us-new)
 
 MCP Server (stdio) / MCP 协议入口:
-  node D:\\dev\\wsl\\claude\\mirror-ui\\cli\\mcp-server.js
+  node ${path.resolve(__dirname, "mcp-server.js")}
 
 Examples / 示例:
   claude-us "Explain MVCC in PostgreSQL concisely"

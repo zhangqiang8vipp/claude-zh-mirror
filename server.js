@@ -12,6 +12,18 @@ const CONFIG_PATH = path.join(__dirname, "config.json");
 const HISTORY_PATH = path.join(__dirname, "history.json");
 const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
 
+/**
+ * 把 Windows 绝对路径换算成 WSL 内可见的 /mnt/<盘符>/... 形式。
+ * 工作台整目录可任意搬迁，因此凡是需要在 WSL 里引用的本机路径都由此换算，不写死盘符。
+ * @param {string} winPath Windows 路径（相对路径按当前工作目录解析）
+ * @returns {string} WSL 侧路径，如 D:\dev\a → /mnt/d/dev/a
+ */
+function toWslPath(winPath) {
+  const abs = path.resolve(winPath);
+  const m = /^([A-Za-z]):[\\/]*(.*)$/.exec(abs);
+  return m ? `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}` : abs.replace(/\\/g, "/");
+}
+
 function writeJsonAtomic(filePath, data) {
   const payload = JSON.stringify(data, null, 2);
   const tmpPath = `${filePath}.tmp.${process.pid}`;
@@ -1494,25 +1506,47 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && url.pathname === "/api/env-init") {
     setStatus("generating", "正在一键自动初始化与修复 WSL 后台环境...");
-    const initCmd = [
-      "sudo loginctl enable-linger claude 2>/dev/null || true",
-      "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts ]; then " +
-        "for f in start-claude-vnc.sh x99-clip-watch.py x99-human-type.js x99-auto-copy.py x99-grab-chat.py patch-novnc.py; do " +
-          "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f ] && tr -d '\\r' < /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/$f > /tmp/$f && sudo mv /tmp/$f /usr/local/bin/$f && sudo chmod +x /usr/local/bin/$f; " +
-        "done; " +
-        "[ -x /usr/local/bin/patch-novnc.py ] && sudo python3 /usr/local/bin/patch-novnc.py; " +
-        "[ -f /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png ] && sudo cp /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/claude-copy-tpl.png /usr/local/share/claude-copy-tpl.png; " +
-        "if [ -d /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd ]; then " +
-          "for u in /mnt/d/dev/wsl/claude/mirror-ui/wsl-scripts/systemd/*.service; do " +
-            "bn=$(basename \"$u\"); tr -d '\\r' < \"$u\" > /tmp/$bn && sudo mv /tmp/$bn /etc/systemd/system/$bn; " +
-          "done; " +
-        "fi; " +
-      "fi",
+    // 工作台可整体搬迁：脚本目录在本机侧换算成 WSL 路径后逐条展开，不依赖 shell 变量与写死的盘符路径
+    const scriptsWin = path.join(__dirname, "wsl-scripts");
+    const scriptsDir = toWslPath(scriptsWin);
+    const shQ = (p) => `"${p}"`;
+    const shFiles = [
+      "start-claude-vnc.sh",
+      "x99-clip-watch.py",
+      "x99-human-type.js",
+      "x99-auto-copy.py",
+      "x99-grab-chat.py",
+      "patch-novnc.py",
+    ];
+    const unitsDir = path.join(scriptsWin, "systemd");
+    const unitFiles = fs.existsSync(unitsDir)
+      ? fs.readdirSync(unitsDir).filter((n) => n.endsWith(".service")).sort()
+      : [];
+    const initSteps = ["sudo loginctl enable-linger claude 2>/dev/null || true"];
+    for (const f of shFiles) {
+      const src = shQ(`${scriptsDir}/${f}`);
+      initSteps.push(
+        `if [ -f ${src} ]; then tr -d '\\r' < ${src} > /tmp/${f} && sudo mv /tmp/${f} /usr/local/bin/${f} && sudo chmod +x /usr/local/bin/${f}; fi`
+      );
+    }
+    initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
+    const tplSrc = shQ(`${scriptsDir}/claude-copy-tpl.png`);
+    initSteps.push(
+      `if [ -f ${tplSrc} ]; then sudo cp ${tplSrc} /usr/local/share/claude-copy-tpl.png; fi`
+    );
+    for (const u of unitFiles) {
+      const unitSrc = shQ(`${scriptsDir}/systemd/${u}`);
+      initSteps.push(
+        `if [ -f ${unitSrc} ]; then tr -d '\\r' < ${unitSrc} > /tmp/${u} && sudo mv /tmp/${u} /etc/systemd/system/${u}; fi`
+      );
+    }
+    initSteps.push(
       "sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true",
       "sudo systemctl daemon-reload",
       "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse",
-      "echo INIT_DONE",
-    ].join(" && ");
+      "echo INIT_DONE"
+    );
+    const initCmd = initSteps.join(" && ");
 
     execFile("wsl.exe", ["-d", "claude", "--", "bash", "-lc", initCmd], { windowsHide: true, timeout: 45000 }, (err, stdout, stderr) => {
       startClipboardWatcher();

@@ -1070,7 +1070,7 @@
       <div class="modal-actions" style="flex-wrap: wrap; justify-content: space-between; gap: 8px;">
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button id="openChromeNormalBtn" class="icon-btn" type="button" title="正常启动 WSL 纯美区 Chrome（无 9222 调试标志，可正常登录 claude.ai）">🌐 美区浏览器</button>
-          <button id="openChrome9222Btn" class="icon-btn" type="button" title="带调试端口 9222 启动 WSL 美区 Chrome">🔧 开 9222</button>
+          <button id="openChrome9222Btn" class="icon-btn" type="button" title="带调试端口 9222 启动 WSL 美区 Chrome，并自动映射到 Windows 本机 CDP http://127.0.0.1:9333">🔧 开 9222</button>
           <button id="openCheckSitesBtn" class="icon-btn" type="button" title="在 WSL 纯美区 Chrome 中打开 fuck-claude / whoer / ping0 / checkcc">🔍 测纯净度</button>
         </div>
         <div style="display:flex; gap:6px;">
@@ -2108,7 +2108,7 @@
 
     async function runEnvCheck(showLoading = true) {
       if (showLoading) {
-        envSummary.innerHTML = '<span>⏳ 正在全链路体检 8 项核心环境...</span><span>检测中</span>';
+        envSummary.innerHTML = '<span>⏳ 正在全链路体检 9 项核心环境...</span><span>检测中</span>';
         envList.innerHTML = "";
       }
       try {

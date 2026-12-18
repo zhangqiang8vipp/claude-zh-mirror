@@ -221,5 +221,8 @@ console.log(data.choices[0].message.content);
    - 通过 `--timeout 300`（最长支持 `300` 秒）延长等待；或在本地使用 `--dry-run` 确认输入长度和拼接结果后再送入。
 3. **如何判断是排队等太久还是 Claude 生成慢？**
    - 调用 CLI 时加 `-v`（或 `--json`）查看 `queue=<N>ms elapsed=<M>ms`：`queueWaitMs` 是前面并发请求占用串行锁的等待时间，`elapsedMs - queueWaitMs` 则是本次请求在美区 `:99` 实际输入、生成、复制并拿回的耗时。
-4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道健康度？**
-   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `8 / 8`）。
+4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道 / CDP 桥健康度？**
+   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `9 / 9`，其中第 9 项为 Windows 本机 CDP 调试桥 `127.0.0.1:9333 → WSL Chrome 9222`）。
+5. **Windows 本机工具 / MCP 如何连接 WSL 美区 Chrome 的 CDP？**
+   - 在镜像 UI 的体检弹窗中点击「🔧 开 9222」（或「🔍 测纯净度」），`server.js` 会自动在 WSL 拉起 `socat 0.0.0.0:9333 → 127.0.0.1:9222` 并在 Windows 写入 `netsh interface portproxy 127.0.0.1:9333 → <WSL_IP>:9333`；随后本机直接访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。WSL 重启 IP 变化后再点一次按钮即可修复。
+   - 现成的 `chrome-devtools-mcp`（server 名 `chrome-wsl-9333`）配置、AI 点名方式、速度与排障详见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。

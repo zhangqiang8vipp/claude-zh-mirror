@@ -934,6 +934,9 @@ function startX99ClipboardWatcher() {
 
 // ---------- WSL Keepalive (Prevents WSL2 8s Auto-Shutdown & Keeps User D-Bus/GNOME Keyring Alive!) ----------
 let wslKeepAliveProc = null;
+// 必须全局持有这两个 wsl.exe 子进程引用：否则 ChildProcess 被 GC 后 stdin 管道关闭，wsl.exe 退出会把 WSL 里的 Chrome 一起带走
+let wslNormalChromeProc = null;
+let wslCdpChromeProc = null;
 function startWslKeepAlive() {
   if (process.platform !== "win32") return;
   const boot = () => {
@@ -945,6 +948,82 @@ function startWslKeepAlive() {
   };
   boot();
   process.on("exit", () => { try { wslKeepAliveProc?.kill(); } catch {} });
+}
+
+// ---------- WSL 美区 Chrome CDP 本机映射（WSL 127.0.0.1:9222 -> WSL 0.0.0.0:9333 -> Windows 127.0.0.1:9333） ----------
+// 注：9224–9323 常被 Windows Hyper-V/WinNAT 保留端口区间占用（bind 会报 WinError 10013），所以固定用 9333。
+const CDP_BRIDGE_PORT = 9333;
+
+function runExecFile(file, args, opts = {}) {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, timeout: 8000, ...opts }, (err, stdout, stderr) => {
+      resolve({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() });
+    });
+  });
+}
+
+function getWslIp() {
+  return runExecFile("wsl.exe", ["-d", "claude", "--", "hostname", "-I"], { timeout: 5000 }).then((r) => {
+    if (!r.ok) return "";
+    const ips = (r.out || "").split(/\s+/).filter(Boolean);
+    return ips.find((ip) => /^172\./.test(ip)) || ips.find((ip) => /^(10\.|192\.168\.)/.test(ip)) || ips[0] || "";
+  });
+}
+
+async function ensureWslSocatBridge() {
+  const cmd = [
+    `if ss -ltn 2>/dev/null | grep -q ':${CDP_BRIDGE_PORT} '; then echo ALREADY; exit 0; fi`,
+    "command -v socat >/dev/null 2>&1 || { echo NO_SOCAT; exit 2; }",
+    `setsid socat TCP-LISTEN:${CDP_BRIDGE_PORT},bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:9222 </dev/null >/tmp/socat${CDP_BRIDGE_PORT}.log 2>&1 &`,
+    "sleep 0.4",
+    `ss -ltn 2>/dev/null | grep -q ':${CDP_BRIDGE_PORT} ' && echo STARTED || echo FAILED`,
+  ].join("\n");
+  const r = await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { timeout: 8000 });
+  const state = (r.out || "").split(/\r?\n/).pop() || "";
+  return { ok: r.ok && (state === "ALREADY" || state === "STARTED"), state: state || r.err || "FAILED" };
+}
+
+function parsePortProxyRows(text) {
+  const rows = [];
+  for (const line of (text || "").split(/\r?\n/)) {
+    const m = line.trim().match(/^(\S+)\s+(\d+)\s+(\S+)\s+(\d+)$/);
+    if (m) rows.push({ listenAddr: m[1], listenPort: m[2], connectAddr: m[3], connectPort: m[4] });
+  }
+  return rows;
+}
+
+async function ensureWinPortProxy(wslIp) {
+  if (!wslIp) return { ok: false, changed: false, detail: "未获取到 WSL IP" };
+  const show = await runExecFile("netsh.exe", ["interface", "portproxy", "show", "v4tov4"]);
+  if (!show.ok) return { ok: false, changed: false, detail: show.err || "netsh 查询失败" };
+  const rows = parsePortProxyRows(show.out);
+  const current = rows.find((x) => x.listenPort === String(CDP_BRIDGE_PORT) && (x.listenAddr === "127.0.0.1" || x.listenAddr === "0.0.0.0"));
+  if (current && current.listenAddr === "127.0.0.1" && current.connectAddr === wslIp && current.connectPort === String(CDP_BRIDGE_PORT)) {
+    return { ok: true, changed: false, detail: `127.0.0.1:${CDP_BRIDGE_PORT} → ${wslIp}:${CDP_BRIDGE_PORT}` };
+  }
+  if (current) {
+    await runExecFile("netsh.exe", ["interface", "portproxy", "delete", "v4tov4", "listenaddress=127.0.0.1", `listenport=${CDP_BRIDGE_PORT}`]);
+    await runExecFile("netsh.exe", ["interface", "portproxy", "delete", "v4tov4", "listenaddress=0.0.0.0", `listenport=${CDP_BRIDGE_PORT}`]);
+  }
+  const add = await runExecFile("netsh.exe", ["interface", "portproxy", "add", "v4tov4", "listenaddress=127.0.0.1", `listenport=${CDP_BRIDGE_PORT}`, `connectaddress=${wslIp}`, `connectport=${CDP_BRIDGE_PORT}`]);
+  return {
+    ok: add.ok,
+    changed: true,
+    detail: add.ok ? `127.0.0.1:${CDP_BRIDGE_PORT} → ${wslIp}:${CDP_BRIDGE_PORT}` : (add.err || "portproxy 添加失败"),
+  };
+}
+
+async function ensureCdpBridge() {
+  const [wslIp, socat] = await Promise.all([getWslIp(), ensureWslSocatBridge()]);
+  const proxy = await ensureWinPortProxy(wslIp);
+  return {
+    ok: !!(wslIp && socat.ok && proxy.ok),
+    wslIp,
+    socat,
+    proxy,
+    localUrl: `http://127.0.0.1:${CDP_BRIDGE_PORT}`,
+    detail: proxy.ok ? proxy.detail : (proxy.detail || socat.state),
+  };
 }
 
 const agentBridge = createAgentBridge({
@@ -975,6 +1054,14 @@ const agentBridge = createAgentBridge({
 startWslKeepAlive();
 startClipboardWatcher();
 startX99ClipboardWatcher();
+
+// 启动时预先把 WSL Chrome 9222 的本机 CDP 桥（127.0.0.1:9333）拉好，按钮点击时也会再次幂等修复
+setTimeout(() => {
+  ensureCdpBridge().then((r) => {
+    if (r.ok) console.log(`[cdp-bridge] Windows ${r.localUrl} -> WSL ${r.wslIp}:${CDP_BRIDGE_PORT} (Chrome 9222) ready`);
+    else console.warn(`[cdp-bridge] not ready yet: ${r.detail || r.socat?.state || "unknown"}`);
+  }).catch(() => {});
+}, 1500);
 
 // ---------- HTTP Server ----------
 const server = http.createServer(async (req, res) => {
@@ -1025,6 +1112,8 @@ const server = http.createServer(async (req, res) => {
     const probeScript = [
       'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"',
       'echo "TZ=$(date +%Z)/$(cat /etc/timezone 2>/dev/null || readlink /etc/localtime 2>/dev/null)"',
+      'echo "WSL_IP=$(hostname -I 2>/dev/null)"',
+      'echo "SOCAT9333=$(ss -ltn 2>/dev/null | grep -q \':9333 \' && echo ok || echo down)"',
       'echo "ZH_FONTS=$(timeout 4 fc-list :lang=zh 2>/dev/null | wc -l)"',
       'echo "IPV6=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 0)"',
       'echo "LINGER=$(loginctl show-user claude -p Linger --value 2>/dev/null || echo no)"',
@@ -1122,6 +1211,31 @@ const server = http.createServer(async (req, res) => {
       name: "Windows 原生客户端与翻译渠道",
       ok: winBinsOk && llmCount > 0,
       detail: `原生壳=${winBinsOk ? "就绪" : "缺失"} · 离线OCR=${ocrOk ? "就绪" : "缺失"} · 大模型池=${llmCount}家 · 免费机翻=${mtCount}家`,
+    });
+
+    // 9. Windows 本机 CDP 调试桥：127.0.0.1:9333 -> WSL Chrome 9222
+    const wslIpList = (kv.WSL_IP || "").split(/\s+/).filter(Boolean);
+    const wslIp = wslIpList.find((ip) => /^172\./.test(ip)) || wslIpList.find((ip) => /^(10\.|192\.168\.)/.test(ip)) || wslIpList[0] || "";
+    let cdpProxyOk = false;
+    let cdpProxyDetail = "portproxy 未配置";
+    try {
+      const show = await runExecFile("netsh.exe", ["interface", "portproxy", "show", "v4tov4"]);
+      const row = parsePortProxyRows(show.out).find((x) => x.listenPort === String(CDP_BRIDGE_PORT) && x.listenAddr === "127.0.0.1");
+      if (row && wslIp && row.connectAddr === wslIp && row.connectPort === String(CDP_BRIDGE_PORT)) {
+        cdpProxyOk = true;
+        cdpProxyDetail = `127.0.0.1:${CDP_BRIDGE_PORT} → ${wslIp}:${CDP_BRIDGE_PORT}`;
+      } else if (row) {
+        cdpProxyDetail = `规则目标 ${row.connectAddr}:${row.connectPort} 与当前 WSL IP ${wslIp || "未知"} 不一致`;
+      }
+    } catch {}
+    const cdpBridgeOk = kv.SOCAT9333 === "ok" && cdpProxyOk;
+    items.push({
+      id: "cdp-bridge",
+      name: "Windows 本机 CDP 调试桥 (127.0.0.1:9333 → WSL Chrome 9222)",
+      ok: cdpBridgeOk,
+      detail: cdpBridgeOk
+        ? `socat 9333 监听中 · ${cdpProxyDetail}`
+        : `WSL socat=${kv.SOCAT9333 || "未知"} · ${cdpProxyDetail} · 点击「开 9222」会自动修复`,
     });
 
     const passed = items.filter((x) => x.ok).length;
@@ -1300,41 +1414,71 @@ const server = http.createServer(async (req, res) => {
         // Pure clean US Chrome (NO --remote-debugging-port, safe for claude.ai login & browsing)
         const urlsArg = openChecks ? checkUrls.join(" ") : "";
         const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`.trim();
-        spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+        wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],
         });
+        const normalProc = wslNormalChromeProc;
+        normalProc.on("exit", () => { if (wslNormalChromeProc === normalProc) wslNormalChromeProc = null; });
         setStatus("connected", "已拉起纯净 WSL 美区浏览器（正常模式，无调试端口）");
         res.writeHead(200, { "Content-Type": "application/json" });
         return res.end(JSON.stringify({ ok: true, mode: "normal", openChecks }));
       }
 
-      // Check inside WSL whether Chrome 9222 is already running
-      execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", "curl -sf --max-time 1 http://127.0.0.1:9222/json/version >/dev/null && echo UP || echo DOWN"], { windowsHide: true, timeout: 5000 }, (err, stdout) => {
-        const isUp = (stdout || "").trim() === "UP";
+      // 9222 调试模式：无论 Chrome 是否已在运行，都先把 Windows 本机 CDP 映射（127.0.0.1:9333）幂等拉起/修复
+      (async () => {
+        const bridge = await ensureCdpBridge();
+        const bridgeNote = bridge.ok
+          ? `本机 CDP http://127.0.0.1:${CDP_BRIDGE_PORT}`
+          : `本机 CDP 映射失败: ${bridge.detail || bridge.socat?.state || "未知"}`;
+
+        // Check inside WSL whether Chrome 9222 is already running
+        const check = await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", "curl -sf --max-time 1 http://127.0.0.1:9222/json/version >/dev/null && echo UP || echo DOWN"], { timeout: 5000 });
+        const isUp = (check.out || "").trim() === "UP";
+
         if (isUp) {
           if (openChecks) {
             const openCmd = checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:9222/json/new?${u}" >/dev/null`).join("; ");
-            execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { windowsHide: true, timeout: 8000 }, () => {});
-            setStatus("connected", "已在当前 WSL 美区 Chrome (9222) 中打开 4 大纯净度检测站");
+            runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { timeout: 8000 }).catch(() => {});
+            setStatus(bridge.ok ? "connected" : "error", `已在当前 WSL 美区 Chrome (9222) 中打开 4 大纯净度检测站${bridge.ok ? ` · ${bridgeNote}` : `（${bridgeNote}）`}`);
           } else {
-            setStatus("connected", "WSL 美区 Chrome (9222) 已在运行中");
+            setStatus(bridge.ok ? "connected" : "error", `WSL 美区 Chrome (9222) 已在运行中 · ${bridgeNote}`);
           }
           res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: true, alreadyRunning: true, openChecks }));
+          return res.end(JSON.stringify({
+            ok: true,
+            alreadyRunning: true,
+            openChecks,
+            bridge: { ok: bridge.ok, localUrl: bridge.localUrl, wslIp: bridge.wslIp, detail: bridge.detail },
+          }));
         }
 
         // Launch WSL Chrome on WSLg DISPLAY=:0 with piped stdin (keeps wsl.exe alive so Chrome window stays open!)
         const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
         const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome --remote-debugging-port=9222 --user-data-dir=/home/claude/.config/chrome-cdp --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`;
-        spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+        wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],
         });
+        const cdpProc = wslCdpChromeProc;
+        cdpProc.on("exit", (code) => {
+          if (wslCdpChromeProc === cdpProc) wslCdpChromeProc = null;
+          console.log(`[cdp-chrome] WSL Chrome (9222) exited code=${code}`);
+        });
 
-        setStatus("connected", openChecks ? "已拉起 WSL 美区 Chrome (9222) 并打开 4 大纯净度检测站" : "已拉起 WSL 美区 Chrome (9222)");
+        const baseMsg = openChecks ? "已拉起 WSL 美区 Chrome (9222) 并打开 4 大纯净度检测站" : "已拉起 WSL 美区 Chrome (9222)";
+        setStatus(bridge.ok ? "connected" : "error", bridge.ok ? `${baseMsg} · ${bridgeNote}` : `${baseMsg}（${bridgeNote}）`);
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, alreadyRunning: false, openChecks }));
+        res.end(JSON.stringify({
+          ok: true,
+          alreadyRunning: false,
+          openChecks,
+          bridge: { ok: bridge.ok, localUrl: bridge.localUrl, wslIp: bridge.wslIp, detail: bridge.detail },
+        }));
+      })().catch((e) => {
+        setStatus("error", `拉起 WSL 美区 Chrome 失败: ${e.message}`);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
       });
     });
     return;

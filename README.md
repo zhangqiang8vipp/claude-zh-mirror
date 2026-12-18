@@ -200,3 +200,49 @@ claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
   }
 }
 ```
+
+---
+
+## 七、Windows 本机访问 WSL 美区 Chrome CDP（127.0.0.1:9333）
+
+WSL 里的 Chrome 调试端口 `9222` 只监听 WSL 回环地址（`127.0.0.1:9222`），Windows 本机原本连不上。现在 `server.js` 在体检弹窗点击「🔧 开 9222」（以及「🔍 测纯净度」走 9222 路径）时会自动完成两层映射：
+
+1. **WSL 侧**：检查并拉起 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:9222`，把 9222 转发到 WSL eth0 的 `9333`；
+2. **Windows 侧**：读取当前 WSL IP，自动写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`（仅绑定本机回环，无需防火墙入站规则）。
+
+- 固定用 `9333` 是因为 Windows 的 WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`，在 Windows 侧绑定这些端口会报 `WinError 10013`。
+- `server.js` 启动时也会预检一次；WSL 重启导致 IP 变化后，再点一次「🔧 开 9222」就会自动更新 portproxy 目标地址。
+- 环境体检新增第 9 项「Windows 本机 CDP 调试桥」，可直接看到 socat 与 portproxy 状态。
+
+验证方式：
+
+```powershell
+curl http://127.0.0.1:9333/json/version
+```
+
+返回 WSL 内 Chrome 的 CDP 版本 JSON 即可；本地 CDP 脚本 / MCP 可直接连 `http://127.0.0.1:9333`。注意：这个带 `--remote-debugging-port` 的 Chrome 只用于本地调试/自动化，**不要用它登录 `claude.ai`**。
+
+### 在本机 MCP 客户端里接入 9333（与 9223 同款方式）
+
+`chrome-devtools-mcp` 已按 9223 的命令照抄一份，只把 `--browser-url` 换成 `http://127.0.0.1:9333`：
+
+```json
+{
+  "mcpServers": {
+    "chrome-wsl-9333": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--browser-url=http://127.0.0.1:9333"]
+    }
+  }
+}
+```
+
+本项目已同步写入：
+
+- Antigravity：`C:\Users\Administrator\.gemini\antigravity\mcp_config.json`（新增 `chrome-wsl-9333`）
+- Codex：`C:\Users\Administrator\.codex\config.toml`（新增 `[mcp_servers.chrome_wsl_9333]`）
+- Claude Code：项目根目录 `.mcp.json`（打开本项目时自动识别）
+
+配置改完后重启对应客户端 / 重载 MCP 即可出现 38 个浏览器工具（`list_pages` / `evaluate_script` / `take_screenshot` / `click` 等），操作的是 WSL 里通过 9333 映射出来的美区 Chrome。
+
+更完整的接入方式、对 AI 的点名口径、速度参考与排障见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。

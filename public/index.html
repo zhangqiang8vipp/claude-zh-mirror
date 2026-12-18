@@ -983,7 +983,8 @@
               <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
                 <input id="autoCopyChk" type="checkbox" checked />自动复制
               </label>
-              <button id="ocrReadBtn" class="mini-toggle" type="button" title="后台静默截屏 + 离线 OCR 翻译（0 点击 Claude，Alt+Shift+O）">👁️ 静默读屏</button>
+              <button id="ocrReadBtn" class="mini-toggle" type="button" title="后台静默截屏 → 视觉模型还原 Markdown → 翻译（失败自动 RapidOCR+LLM 整理；Alt+Shift+O）">👁️ 静默读屏</button>
+              <button id="ocrLlmBtn" class="mini-toggle" type="button" title="本地 RapidOCR 识别 + 语言模型修正并整理成 Markdown（不依赖视觉模型）">🧩 OCR整理</button>
               <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
               <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
             </div>
@@ -1701,6 +1702,7 @@
 
     sendBtn.onclick = sendMessage;
     const ocrReadBtn = document.getElementById("ocrReadBtn");
+    const ocrLlmBtn = document.getElementById("ocrLlmBtn");
     const aiTopicBtn = document.getElementById("aiTopicBtn");
     const newChatBtn = document.getElementById("newChatBtn");
 
@@ -1713,6 +1715,18 @@
       } finally {
         ocrReadBtn.disabled = false;
         ocrReadBtn.textContent = "👁️ 静默读屏";
+      }
+    };
+
+    if (ocrLlmBtn) ocrLlmBtn.onclick = async () => {
+      if (ocrLlmBtn.disabled) return;
+      ocrLlmBtn.disabled = true;
+      ocrLlmBtn.textContent = "⏳ 整理中...";
+      try {
+        await fetch("/api/ocr-read?engine=rapid%2Bllm", { method: "POST" });
+      } finally {
+        ocrLlmBtn.disabled = false;
+        ocrLlmBtn.textContent = "🧩 OCR整理";
       }
     };
 
@@ -1764,7 +1778,7 @@
       { id: "globalForceClip", label: "🌐 全局强制翻译当前剪贴板", def: "Alt+R", isGlobal: true },
       { id: "focusInput", label: "聚焦中文输入框", def: "Alt+Shift+I" },
       { id: "autoCopyNow", label: "立即自动滚到底复制最新回复", def: "Alt+Shift+C" },
-      { id: "ocrRead", label: "👁️ 后台静默截屏离线 OCR 翻译", def: "Alt+Shift+O" },
+      { id: "ocrRead", label: "👁️ 静默读屏（视觉模型→Markdown，失败自动 RapidOCR+LLM 兜底）", def: "Alt+Shift+O" },
       { id: "pasteToX99", label: "📋 将宿主机剪贴板单向粘入 :99", def: "Alt+Shift+P" },
       { id: "forceTranslate", label: "窗内强制翻译当前剪贴板", def: "Alt+Shift+R" },
       { id: "toggleVnc", label: "显示 / 隐藏后台屏 :99", def: "Alt+Shift+V" },

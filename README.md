@@ -288,11 +288,22 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 
 ---
 
-## 九、静默读屏离线 OCR（RapidOCR）
+## 九、静默读屏 OCR：两条路还原 Markdown
 
-「👁️ 静默读屏」（`POST /api/ocr-read`）链路：WSL `x99-grab-chat.py` 截屏并裁剪聊天区 → Windows 侧 `ocr-tool/ocr_rapid.py` 用 **RapidOCR 3.x（PP-OCRv6 ONNX，CPU 离线）** 识别 → 按文本框坐标 + 行距重建段落/换行 → 交给翻译管线。
+「👁️ 静默读屏」（`POST /api/ocr-read`）统一先截屏：WSL `x99-grab-chat.py` 抓 :99 聊天区 → Windows 临时 PNG，然后有两条路可选（`?engine=` 参数，界面上两个按钮）：
 
-- 旧版 Windows.Media.Ocr（`ocr-tool/Program.cs` → `ocr-bin/win-ocr.exe`）识别率低、英文单词被拆散（如 `ca ndidate`、`th iS`、`tO`）且不分段，现在只在 `ocr-tool/.venv` 缺失时兜底。
+| 路径 | 触发方式 | 流程 | 实测 |
+|---|---|---|---|
+| 路径一：视觉模型 OCR | 「👁️ 静默读屏」= `auto`/`vision`（默认，Alt+Shift+O） | 截图 → 视觉大模型（本机 magpie 网关 `127.0.0.1:3425/v1`，模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`）按 prompt 直接转写为 Markdown | 约 8–15 s，标题/加粗/列表/代码块/引用块/表格都能还原 |
+| 路径二：RapidOCR + LLM 整理 | 「🧩 OCR整理」= `rapid+llm` | 截图 → 本地 RapidOCR（PP-OCRv6 ONNX，离线，约 4.5 s）按行距重建段落 → 语言模型（复用 `llmProviders` 文本模型池，`ocr.llmFormat.models` 可指定优先顺序）修正 OCR 错字并整理 Markdown | 约 8–12 s，文本准确、能识别列表/加粗/代码 |
+| 兜底：纯 RapidOCR | `?engine=rapid` | 单次点击内自动兜底：`auto` = 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 约 4.5 s，纯文本段落 |
+
+- 配置（`config.json`，`config.example.json` 有模板）：
+  - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider。
+  - `ocr.llmFormat.enabled / models`：路径二用的文本模型列表（优先按 `models` 里写的 id 匹配 `llmProviders` 的模型，且会跳过返回太短/被安全策略过滤的结果）。
+- 视觉 prompt 会要求：逐字转写不翻译不总结、按字号还原标题、保留加粗/斜体/列表/引用/行内代码/围栏代码块/表格、合并折行段落、忽略时间戳/图标/顶部折叠思考条（`Deciding whether ...` 等）。
+- 路径二 prompt 会要求：只修明显 OCR 错误不改写不增删，按语义恢复标题/列表/反引号/围栏代码块；若输出长度 < OCR 原文 60% 视为偷懒总结直接换下一个模型。
+- RapidOCR 段落重建规则：同一视觉行合并；行距 > 0.45×行高 / 列表项开头 / 缩进回退 / 上一行提前结束且以句末标点收尾 → 新段落；段内折行空格拼回（行尾连字符断词接上）；`2 minutes ago` 时间戳行与图标误识别（石/小/凸）过滤；弯引号统一直引号。
 - 依赖装在 `ocr-tool/.venv`（已加入 `.gitignore`，不入库）。新机器/重装时：
 
 ```powershell
@@ -300,6 +311,6 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
 .\ocr-tool\.venv\Scripts\python.exe -m pip install rapidocr
 ```
 
-- 模型随 `rapidocr` 包内置在 `.venv\Lib\site-packages\rapidocr\models`（PP-OCRv6 det/rec + cls），运行时不联网。
-- `ocr_rapid.py` 段落重建规则：同一视觉行先合并；行距 > 0.45×行高 / 列表项开头 / 缩进回退 / 上一行明显提前结束且以句末标点收尾 → 新段落；段内折行用空格拼回（行尾连字符断词直接接上，如 `experi-\nmental` → `experimental`）；`2 minutes ago` 时间戳整行与图标误识别（石/小/凸）会被过滤；弯引号统一为直引号。
-- 单次耗时约 4.5 s（加载约 0.5 s + OCR 约 4 s），`server.js` 里超时放宽到 60 s；输出为纯文本段落（段间空行），与 `parseMarkdownToBlocks` 对齐。
+- 模型随 `rapidocr` 包内置在 `.venv\Lib\site-packages\rapidocr\models`，运行时不联网。
+- 旧的 Windows.Media.Ocr（`ocr-bin/win-ocr.exe`）只在 `.venv` 缺失时最后兜底。
+- 返回 JSON 里的 `engine` 字段会标明实际走的路径，例如 `vision:codex/gpt-6.2-sol`、`rapid+llm:groq/qwen/qwen3.8-27b`、`rapidocr`。

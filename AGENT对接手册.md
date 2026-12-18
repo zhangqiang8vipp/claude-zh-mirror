@@ -206,7 +206,7 @@ console.log(data.choices[0].message.content);
 }
 ```
 
-> 工作台内部已全部按相对路径定位，整个目录可任意搬迁；`<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。
+> 工作台内部已全部按相对路径定位，整个目录可任意搬迁；`<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。搬迁步骤、`D:\dev\tools\bin\claude-us.cmd` 包装器同步与桌面壳重建命令见 [README.md](./README.md) 第八节。
 
 暴露的 3 个标准 MCP 工具：
 1. `ask_us_claude`：向美区 `:99` Claude Desktop 提问并等待拿回结果（支持 `prompt`、`newChat`、`returnZh`、`preferFreeMt`、`timeoutMs`）。

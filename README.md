@@ -167,7 +167,7 @@ Core Style Rules:
 
 ### 1. CLI 命令行（推荐给 Windows Agent 直接执行）
 
-已内置启动器 [cli/claude-us.js](./cli/claude-us.js) 与 `claude-us.cmd`：
+已内置启动器 [cli/claude-us.js](./cli/claude-us.js) 与 `claude-us.cmd`。本机另在 `D:\dev\tools\bin\claude-us.cmd` 放了一个包装器（该目录在用户 PATH 中），任意终端直接敲 `claude-us` 即可；工作台搬家后需同步改这一行里的路径。
 
 ```powershell
 # 直接提问（纯英文 0 API 调用）
@@ -250,3 +250,36 @@ curl http://127.0.0.1:9333/json/version
 配置改完后重启对应客户端 / 重载 MCP 即可出现 38 个浏览器工具（`list_pages` / `evaluate_script` / `take_screenshot` / `click` 等），操作的是 WSL 里通过 9333 映射出来的美区 Chrome。
 
 更完整的接入方式、对 AI 的点名口径、速度参考与排障见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。
+
+---
+
+## 八、工作台整体搬迁与桌面壳重建
+
+工作台不绑定盘符：`server.js` 的资源全部走 `path.join(__dirname, ...)`，启动脚本用 `%~dp0`，桌面壳 `ClaudeZH.exe` 从自身所在目录（`app\`）向上一级找 `server.js`，`/api/env-init` 用当前目录现算 `/mnt/<盘符>/...` 路径。整个目录可以直接移动。
+
+> WSL2 发行版镜像（`ext4.vhdx`）仍在 `D:\dev\wsl\claude`，不随工作台目录搬迁；工作台移动后 WSL 会从新位置经 `/mnt/...` 读取 `wsl-scripts`。
+
+### 1. 搬迁步骤
+
+1. 托盘右键退出 Claude ZH（或结束 `ClaudeZH.exe` 进程）。
+2. 把整个工作台目录移到目标位置，目录内不要出现嵌套的同名子目录。
+3. 双击 `启动-Claude中文镜像.bat`（内容是 `%~dp0app\ClaudeZH.exe`），或直接运行 `app\ClaudeZH.exe`。
+4. 需要重新向 WSL 部署脚本 / systemd 单元时，点体检弹窗的「一键初始化」（`POST /api/env-init`），它会按当前位置重新换算路径。
+5. 仓库外只有两处引用要手动同步：
+   - `D:\dev\tools\bin\claude-us.cmd` 里的 `node "<工作台根目录>\cli\claude-us.js"`（包装器在 PATH 目录里，无法相对定位）；
+   - 其他 MCP 宿主配置里若填过 `<工作台根目录>\cli\mcp-server.js` 的绝对路径。
+
+### 2. 改了桌面壳源码必须重新编译
+
+`app/` 在 `.gitignore` 中，仓库只存 `desktop-shell/Program.cs` 等源码；改了源码不重新发布，`ClaudeZH.exe` 仍按旧逻辑找目录（典型症状：搬完家窗口空白、`127.0.0.1:18765` 没有监听、WebView2 的 `--user-data-dir` 还指向旧路径）。重建命令：
+
+```powershell
+D:\dev\mise\data\dotnet-root\dotnet.exe publish desktop-shell\ClaudeZH.csproj -c Release -o app
+```
+
+- .NET 8 SDK（8.0.428）由 mise 装在 `D:\dev\mise\data\dotnet-root`，未写入全局 mise 配置；仓库新 clone 后同样要先重建一次 `app/` 才有可执行桌面壳。
+
+### 3. 两条踩坑记录
+
+- `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
+- 搬迁后验证：`/api/env-check` 应 8/9 通过，唯一允许未过的是「Windows 本机 CDP 调试桥 · 9333 portproxy 未配置」，点一次「开 9222」会重建。

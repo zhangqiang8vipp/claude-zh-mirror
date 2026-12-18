@@ -207,16 +207,18 @@ claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
 
 ## 七、Windows 本机访问 WSL 美区 Chrome CDP（127.0.0.1:9333）
 
-WSL 里的 Chrome 调试端口 `9222` 只监听 WSL 回环地址（`127.0.0.1:9222`），Windows 本机原本连不上。现在 `server.js` 在体检弹窗点击「🔧 开 9222」（以及「🔍 测纯净度」走 9222 路径）时会自动完成两层映射：
+WSL 里的 Chrome 调试端口默认 `9222`。`server.js` 在体检弹窗点击「🔧 开 9222」（以及「🔍 测纯净度」走 9222 路径）时会自动完成映射：
 
-1. **WSL 侧**：检查并拉起 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:9222`，把 9222 转发到 WSL eth0 的 `9333`；
-2. **Windows 侧**：读取当前 WSL IP，自动写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`（仅绑定本机回环，无需防火墙入站规则）。
+1. **WSL 侧**：拉起 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:<调试端口>`，把 WSL Chrome 的调试端口转发到 WSL 的 `9333`（端口写错时会杀掉旧 socat 重启）；
+2. **Windows 侧**：
+   - `.wslconfig` 为 `networkingMode=mirrored`（本机当前配置）时，WSL 的 `0.0.0.0:9333` 直接出现在 Windows `127.0.0.1:9333`，**不需要 portproxy**（netsh 添加需要管理员权限，普通用户必失败）；
+   - NAT 模式下才走老方案：查 WSL IP 并写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`。
 
+- **9222 被 Windows 本机 Chrome 占用时的自动避让**：mirrored 模式下 WSL 与 Windows 共用 `127.0.0.1`。如果 Windows 上已有别的 Chrome（例如调试用的 `Debug9222Profile`）监听 `9222`，WSL 里就 bind 不了 9222；`server.js` 通过 `/json/version` 的 UA（`X11; Linux` / `File-Path-Style: posix`）识别应答方是不是 WSL Chrome，若不是就自动改用 `19222` 作为 WSL Chrome 调试端口，socat 同步改指 `19222`，Windows 侧入口仍是 `http://127.0.0.1:9333`。关掉那个 Windows Chrome 后，下次重启 WSL Chrome 会回到 `9222`。
 - 固定用 `9333` 是因为 Windows 的 WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`，在 Windows 侧绑定这些端口会报 `WinError 10013`。
-- `server.js` 启动时也会预检一次；WSL 重启导致 IP 变化后，再点一次「🔧 开 9222」就会自动更新 portproxy 目标地址。
-- 环境体检新增第 9 项「Windows 本机 CDP 调试桥」，可直接看到 socat 与 portproxy 状态。
+- `server.js` 启动时也会预检一次；env-check 第 9 项和点击「🔧 开 9222」都会做幂等自检/自愈（socat 目标不对会自动重启，且带串行锁避免并发重复拉起）。
 
-**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（`getWslIp` 拿不到 IP、或 socat/portproxy 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9222」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL <IP>:9333 (Chrome 9222) ready`。
+**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（拿不到 WSL IP、或 socat 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9222」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL Chrome <端口> (<方式>) ready`。
 
 验证方式：
 
@@ -282,4 +284,4 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 ### 3. 两条踩坑记录
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
-- 搬迁后验证：`/api/env-check` 应 8/9 通过，唯一允许未过的是「Windows 本机 CDP 调试桥 · 9333 portproxy 未配置」，点一次「开 9222」会重建。
+- 搬迁后验证：`/api/env-check` 应 9/9 通过（第 9 项 CDP 调试桥：mirrored 共享回环免 portproxy；若 9222 被 Windows 本机 Chrome 占用会提示「已自动避让到 19222」）。

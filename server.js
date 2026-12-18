@@ -1055,13 +1055,21 @@ startWslKeepAlive();
 startClipboardWatcher();
 startX99ClipboardWatcher();
 
-// 启动时预先把 WSL Chrome 9222 的本机 CDP 桥（127.0.0.1:9333）拉好，按钮点击时也会再次幂等修复
-setTimeout(() => {
+// 启动时预先把 WSL Chrome 9222 的本机 CDP 桥（127.0.0.1:9333）拉好；若 WSL 正在冷启动则最多重试 8 次
+function bootEnsureCdpBridge(attempt = 0) {
   ensureCdpBridge().then((r) => {
-    if (r.ok) console.log(`[cdp-bridge] Windows ${r.localUrl} -> WSL ${r.wslIp}:${CDP_BRIDGE_PORT} (Chrome 9222) ready`);
-    else console.warn(`[cdp-bridge] not ready yet: ${r.detail || r.socat?.state || "unknown"}`);
-  }).catch(() => {});
-}, 1500);
+    if (r.ok) {
+      console.log(`[cdp-bridge] Windows ${r.localUrl} -> WSL ${r.wslIp}:${CDP_BRIDGE_PORT} (Chrome 9222) ready`);
+    } else if (attempt < 8) {
+      setTimeout(() => bootEnsureCdpBridge(attempt + 1), 3000);
+    } else {
+      console.warn(`[cdp-bridge] not ready after retries: ${r.detail || r.socat?.state || "unknown"}`);
+    }
+  }).catch(() => {
+    if (attempt < 8) setTimeout(() => bootEnsureCdpBridge(attempt + 1), 3000);
+  });
+}
+setTimeout(() => bootEnsureCdpBridge(0), 1500);
 
 // ---------- HTTP Server ----------
 const server = http.createServer(async (req, res) => {

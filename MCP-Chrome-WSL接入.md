@@ -80,7 +80,7 @@ startup_timeout_sec = 60
 
 ### Claude Code（项目级，已配置）
 
-文件：`D:\dev\wsl\claude\mirror-ui\.mcp.json`
+文件：`D:\ai\mirror-ui\.mcp.json`
 
 ```json
 {

@@ -141,7 +141,7 @@ class MainForm : Form
         if (File.Exists(Path.Combine(exeDir, "server.js"))) return exeDir;
         string? parent = Directory.GetParent(exeDir)?.FullName;
         if (parent != null && File.Exists(Path.Combine(parent, "server.js"))) return parent;
-        return @"D:\dev\wsl\claude\mirror-ui";
+        return Path.GetFullPath(Path.Combine(exeDir, ".."));
     }
 
     private void ScheduleSaveGeometry()

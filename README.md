@@ -68,7 +68,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.js` 通过 X11 `TIMESTAMP` 检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先免费国内直连机翻**（小牛 20万/天 475ms → 百度 100万/月 473ms → 微软 F0 → Google 免费通道 → MyMemory → 大模型池兜底）→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
 
 ### 源码清单
-- **Windows 侧（`D:\dev\wsl\claude\mirror-ui\`）**：
+- **Windows 侧（工作台根目录，当前 `D:\ai\mirror-ui\`）**：
   - `server.js`：纯 Node.js 22 后端（零第三方依赖），负责 4 家大模型按家轮询、免费机翻容灾链、Markdown 块级批量翻译、内存 SSE 桥接与内部缩放接口；
   - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持 noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
   - `ClipWatch.cs` → `clip-watch.exe`（6.6 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
@@ -167,7 +167,7 @@ Core Style Rules:
 
 ### 1. CLI 命令行（推荐给 Windows Agent 直接执行）
 
-已内置启动器 [cli/claude-us.js](file:///D:/dev/wsl/claude/mirror-ui/cli/claude-us.js) 与 `claude-us.cmd`：
+已内置启动器 [cli/claude-us.js](./cli/claude-us.js) 与 `claude-us.cmd`：
 
 ```powershell
 # 直接提问（纯英文 0 API 调用）
@@ -188,18 +188,20 @@ claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
 - 支持 `GET /v1/models` 与 `POST /v1/chat/completions`（流式与非流式均支持）。
 - 模型名填 `claude-desktop-us`（复用上下文）或 `claude-desktop-us-new`（自动 `Ctrl+N` 新开对话）。
 
-### 3. 标准 MCP Server 配置（[cli/mcp-server.js](file:///D:/dev/wsl/claude/mirror-ui/cli/mcp-server.js)）
+### 3. 标准 MCP Server 配置（[cli/mcp-server.js](./cli/mcp-server.js)）
 
 ```json
 {
   "mcpServers": {
     "claude-us-desktop": {
       "command": "node",
-      "args": ["D:\\dev\\wsl\\claude\\mirror-ui\\cli\\mcp-server.js"]
+      "args": ["<工作台根目录>\\cli\\mcp-server.js"]
     }
   }
 }
 ```
+
+> 工作台内部已全部按相对路径定位（`server.js` 用 `__dirname`，WSL 侧经 `wslpath` 换算），整个目录可任意搬迁；上面 `<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。
 
 ---
 

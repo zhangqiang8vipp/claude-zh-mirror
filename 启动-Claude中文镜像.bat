@@ -1,2 +1,2 @@
 @echo off
-start "" "D:\dev\wsl\claude\mirror-ui\app\ClaudeZH.exe"
+start "" "%~dp0app\ClaudeZH.exe"

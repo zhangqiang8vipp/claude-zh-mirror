@@ -19,7 +19,7 @@ VIEW_Y0, VIEW_Y1 = 46, 868        # 对话滚动视口（顶栏分隔线 y=44 �
 ENV99 = {"DISPLAY": ":99", "PATH": "/usr/bin:/bin"}
 TPL_PATH = "/usr/local/share/claude-copy-tpl.png"
 
-TICKS_PER_STEP = 24               # 每次上滚约 480px，和 816px 视口保留 ~330px 重叠供拼接
+TICKS_PER_STEP = 4                # 实测滚轮 1 格 = 120px；每次上滚 4 格 ≈ 480px，和 816px 视口保留 ~330px 重叠
 MAX_FRAMES = 8                    # 最多拼接屏数（约 6 屏正文，裁后高度约 4000px）
 INK_TH = 30                       # 与页面背景的通道差阈值（深/浅主题通用）
 MUTED_RATIO = 0.78                # 对比度低于正文 78% 的文本行视为 UI 次要文字（时间戳/思考条/按钮行）
@@ -142,7 +142,8 @@ def scroll_to_bottom():
 def compute_shift(prev_vp, new_vp):
     """向上滚动后，new 内容相对 prev 下移了多少像素（找到 s 使 prev[y] ≈ new[y+s]）。"""
     h = prev_vp.shape[0]
-    trim_bottom = 24  # 视口底部被输入框渐隐遮罩影响，不参与比对
+    # 视口底部固定叠加层（输入框渐隐遮罩 / “You are out of free messages”额度横幅）不随滚动移动，不参与比对
+    trim_bottom = 76
     hh = h - trim_bottom
     a = luminance(prev_vp[:hh, ::3, :])
     b = luminance(new_vp[:hh, ::3, :])
@@ -166,8 +167,8 @@ def compute_shift(prev_vp, new_vp):
         ov = hh - s
         d2 = float(np.mean(np.abs(a[:ov] - b[s:s + ov])))
         cands.append((d2, s))
-    # 额外补上预期步长附近的候选（轮次步长稳定在 ~480px）
-    for s0 in (TICKS_PER_STEP * 20,):
+    # 额外补上预期步长附近的候选（4 格 ≈ 480px）
+    for s0 in (TICKS_PER_STEP * 120,):
         for s in range(max(min_s, s0 - 70), min(max_s, s0 + 70) + 1, 4):
             ov = hh - s
             d2 = float(np.mean(np.abs(a[:ov] - b[s:s + ov])))
@@ -511,7 +512,7 @@ def main():
         canvas = viewport(bottom_full)
         vh = canvas.shape[0]
         footer_local = (fy0, fy1)
-        per_frame_shift = TICKS_PER_STEP * 20  # 约 20px/格
+        per_frame_shift = TICKS_PER_STEP * 120  # 每格约 120px
         prev_vp = canvas
         P = 0
         frames = 1

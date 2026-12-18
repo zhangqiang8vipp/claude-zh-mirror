@@ -274,10 +274,10 @@ curl http://127.0.0.1:9333/json/version
 `app/` 在 `.gitignore` 中，仓库只存 `desktop-shell/Program.cs` 等源码；改了源码不重新发布，`ClaudeZH.exe` 仍按旧逻辑找目录（典型症状：搬完家窗口空白、`127.0.0.1:18765` 没有监听、WebView2 的 `--user-data-dir` 还指向旧路径）。重建命令：
 
 ```powershell
-D:\dev\mise\data\dotnet-root\dotnet.exe publish desktop-shell\ClaudeZH.csproj -c Release -o app
+dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 ```
 
-- .NET 8 SDK（8.0.428）由 mise 装在 `D:\dev\mise\data\dotnet-root`，未写入全局 mise 配置；仓库新 clone 后同样要先重建一次 `app/` 才有可执行桌面壳。
+- .NET 8 SDK（8.0.428）由 mise 装在 `D:\dev\mise\data\dotnet-root`，已写入全局配置 `D:\dev\config\mise.toml`（`dotnet = "8.0.428"`），在终端直接执行 `dotnet publish` 即可；仓库新 clone 后同样要先重建一次 `app/` 才有可执行桌面壳。
 
 ### 3. 两条踩坑记录
 

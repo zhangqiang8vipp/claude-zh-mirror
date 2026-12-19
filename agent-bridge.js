@@ -145,7 +145,7 @@ function createAgentBridge(deps) {
         deps.stopActiveAutoCopy?.();
         deps.setStatus("translating", "🤖 Windows Agent 调用：正在做规则级局部翻译防泄漏处理...");
 
-        const { enText, stats } = await smartPartialToEnglish(
+        let { enText, stats } = await smartPartialToEnglish(
           rawPrompt,
           {
             loadConfig: deps.loadConfig,
@@ -156,6 +156,7 @@ function createAgentBridge(deps) {
           },
           { preferFreeMt }
         );
+        if (typeof deps.geoGuard === "function") enText = await deps.geoGuard(rawPrompt, enText);
 
         if (sessionQuery) {
           if (typeof deps.selectSessionByQuery !== "function") throw new Error("session switching (selectSessionByQuery) is not available");
@@ -290,7 +291,7 @@ function createAgentBridge(deps) {
         const body = await readJsonBody(req);
         const rawPrompt = String(body.prompt || body.text || "");
         const preferFreeMt = body.preferFreeMt !== undefined ? !!body.preferFreeMt : true;
-        const { enText, stats } = await smartPartialToEnglish(
+        let { enText, stats } = await smartPartialToEnglish(
           rawPrompt,
           {
             loadConfig: deps.loadConfig,
@@ -300,6 +301,7 @@ function createAgentBridge(deps) {
           },
           { preferFreeMt }
         );
+        if (typeof deps.geoGuard === "function") enText = await deps.geoGuard(rawPrompt, enText);
         sendJson(res, 200, { ok: true, promptEn: enText, stats });
       } catch (e) {
         sendJson(res, 400, { ok: false, error: e.message });

@@ -709,6 +709,7 @@
 
     /* ============ Session Sidebar & Conversation Window ============ */
     .zh-shell {
+      --sidebar-w: 218px;
       flex: 1;
       display: flex;
       min-height: 0;
@@ -716,8 +717,8 @@
       overflow: hidden;
     }
     .session-sidebar {
-      flex: 0 0 218px;
-      width: 218px;
+      flex: 0 0 var(--sidebar-w);
+      width: var(--sidebar-w);
       min-height: 0;
       display: flex;
       flex-direction: column;
@@ -729,8 +730,43 @@
       transition: margin-left 0.18s ease;
     }
     .zh-pane.sidebar-collapsed .session-sidebar {
-      margin-left: -218px;
+      margin-left: calc(-1 * var(--sidebar-w));
     }
+    /* 会话列表与聊天窗口之间的左右拖拽手柄 */
+    .session-resizer {
+      flex: 0 0 5px;
+      width: 5px;
+      margin-left: -3px;
+      margin-right: -2px;
+      cursor: col-resize;
+      position: relative;
+      z-index: 7;
+      background: transparent;
+    }
+    .session-resizer::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 2px;
+      width: 1px;
+      background: var(--border);
+      transition: background 0.15s, left 0.15s, width 0.15s;
+    }
+    .session-resizer:hover,
+    .session-resizer.dragging {
+      background: rgba(217, 119, 87, 0.07);
+    }
+    .session-resizer:hover::after,
+    .session-resizer.dragging::after {
+      left: 1px;
+      width: 3px;
+      background: var(--accent);
+      border-radius: 3px;
+    }
+    .zh-pane.sidebar-collapsed .session-resizer { display: none; }
+    body.sidebar-resizing,
+    body.sidebar-resizing * { cursor: col-resize !important; user-select: none !important; }
     .ss-head {
       display: flex;
       align-items: center;
@@ -945,8 +981,7 @@
     .conv-empty .ce-title { font-size: 17px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
     .msg-footer .translate-msg { margin-left: 2px; }
     @media (max-width: 860px) {
-      .session-sidebar { flex-basis: 184px; width: 184px; }
-      .zh-pane.sidebar-collapsed .session-sidebar { margin-left: -184px; }
+      .zh-shell { --sidebar-w: 184px; }
       .conv-head-actions .ch-btn { padding: 0 6px; }
     }
 
@@ -1271,6 +1306,8 @@
           <div id="sessionFoot" class="ss-foot">正在读取账号与额度状态...</div>
         </aside>
 
+        <div id="sessionResizer" class="session-resizer" title="左右拖拽调整会话列表宽度（双击恢复默认）" aria-label="调整会话列表宽度"></div>
+
         <div class="conv-wrap">
           <div id="convHeader" class="conv-header">
             <button id="ssToggleBtn" class="ch-icon-btn" type="button" title="显示/隐藏会话列表">☰</button>
@@ -1489,6 +1526,8 @@
     const inputBox = document.getElementById("inputBox");
     const sendBtn = document.getElementById("sendBtn");
     const sessionSidebar = document.getElementById("sessionSidebar");
+    const sessionResizer = document.getElementById("sessionResizer");
+    const zhShell = document.querySelector(".zh-shell");
     const sessionListEl = document.getElementById("sessionList");
     const sessionStatusEl = document.getElementById("sessionStatus");
     const ssDot = document.getElementById("ssDot");
@@ -2658,6 +2697,46 @@
     }
 
     if (localStorage.getItem("claude_zh_sidebar_collapsed") === "1") zhPane.classList.add("sidebar-collapsed");
+
+    // 会话列表 ↔ 聊天窗口 左右拖拽调宽（localStorage 记忆，双击恢复默认）
+    const SIDEBAR_MIN_W = 140;
+    const SIDEBAR_MAX_W = 480;
+    function applySidebarWidth(w, persist = false) {
+      const shellW = zhShell.getBoundingClientRect().width || zhPane.clientWidth || window.innerWidth;
+      const maxByShell = Math.max(SIDEBAR_MIN_W, Math.min(SIDEBAR_MAX_W, shellW - 300));
+      const val = Math.round(Math.max(SIDEBAR_MIN_W, Math.min(maxByShell, w)));
+      zhShell.style.setProperty("--sidebar-w", val + "px");
+      if (persist) localStorage.setItem("claude_zh_sidebar_w", String(val));
+      return val;
+    }
+    {
+      const savedSidebarW = parseFloat(localStorage.getItem("claude_zh_sidebar_w") || "");
+      if (Number.isFinite(savedSidebarW) && savedSidebarW >= SIDEBAR_MIN_W) applySidebarWidth(savedSidebarW, false);
+    }
+    let sidebarResizing = false;
+    sessionResizer.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || zhPane.classList.contains("sidebar-collapsed")) return;
+      e.preventDefault();
+      sidebarResizing = true;
+      sessionResizer.classList.add("dragging");
+      document.body.classList.add("sidebar-resizing");
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!sidebarResizing) return;
+      const left = zhShell.getBoundingClientRect().left;
+      applySidebarWidth(e.clientX - left, true);
+    });
+    window.addEventListener("mouseup", () => {
+      if (!sidebarResizing) return;
+      sidebarResizing = false;
+      sessionResizer.classList.remove("dragging");
+      document.body.classList.remove("sidebar-resizing");
+    });
+    sessionResizer.addEventListener("dblclick", () => {
+      zhShell.style.removeProperty("--sidebar-w");
+      localStorage.removeItem("claude_zh_sidebar_w");
+    });
+
     ssToggleBtn.onclick = () => {
       const collapsed = zhPane.classList.toggle("sidebar-collapsed");
       localStorage.setItem("claude_zh_sidebar_collapsed", collapsed ? "1" : "0");

@@ -470,9 +470,103 @@ def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
         time.sleep(0.25)
 
 
+def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
+    """Event-triggered watcher: AT-SPI events debounce and check for a new assistant reply."""
+    from gi.repository import GLib
+
+    def read_once():
+        app = find_claude_app(0.3)
+        frame = find_main_frame(app) if app else None
+        if not frame:
+            return None
+        doc_title = find_document_title(frame)
+        actual_title = strip_title(doc_title)
+        if expected_title and not (title_matches(expected_title, doc_title) or title_matches(expected_title, actual_title)):
+            return None
+        msgs = extract_messages(frame, conv_uuid)
+        asst = tuple(m["text"] for m in msgs if m.get("role") == "assistant")
+        return {"name": actual_title, "messages": msgs, "assistant_sig": asst}
+
+    base_info = read_once()
+    baseline = base_info["assistant_sig"] if base_info else ()
+    state = {"done": False, "last_sig": baseline, "last_change_at": 0.0, "checking": False, "pending": False}
+    loop = GLib.MainLoop()
+    result = {}
+
+    def finish(res):
+        if state["done"]:
+            return False
+        state["done"] = True
+        result.update(res)
+        loop.quit()
+        return False
+
+    def check_after_stable():
+        if state["done"] or state["checking"]:
+            return False
+        state["pending"] = False
+        state["checking"] = True
+        try:
+            info = read_once()
+        finally:
+            state["checking"] = False
+        if state["done"] or not info:
+            return False
+        asst = info["assistant_sig"]
+        if asst != state["last_sig"]:
+            state["last_sig"] = asst
+            state["last_change_at"] = time.time()
+            if asst != baseline:
+                GLib.timeout_add(800, check_after_stable)
+            return False
+        if asst != baseline:
+            if time.time() - state["last_change_at"] >= 1.5:
+                finish({
+                    "ok": True,
+                    "a11y": True,
+                    "changed": True,
+                    "uuid": conv_uuid,
+                    "name": info["name"],
+                    "message_count": len(info["messages"]),
+                })
+            else:
+                GLib.timeout_add(500, check_after_stable)
+        return False
+
+    def on_event(_ev):
+        if state["done"] or state["pending"]:
+            return
+        state["pending"] = True
+        GLib.timeout_add(300, check_after_stable)
+
+    listener = Atspi.EventListener.new(on_event)
+    for evt in ("object:children-changed", "object:text-changed", "object:property-change", "object:state-changed"):
+        try:
+            listener.register(evt)
+        except Exception:
+            pass
+
+    def poll_fallback():
+        if state["done"]:
+            return False
+        check_after_stable()
+        return True
+
+    GLib.timeout_add(2500, poll_fallback)
+    GLib.timeout_add(int(max(1.0, timeout_sec) * 1000), lambda: finish({
+        "ok": False,
+        "a11y": True,
+        "changed": False,
+        "error": "timeout",
+        "uuid": conv_uuid,
+    }))
+    loop.run()
+    return result
+
+
 def main(argv):
     if len(argv) < 2:
-        print(json.dumps({"ok": False, "error": "usage: x99-a11y.py <snapshot|messages> ..."}))
+        print(json.dumps({"ok": False, "error": "usage: x99-a11y.py <snapshot|messages|watch> ..."}))
         return 1
     cmd = argv[1]
 
@@ -488,6 +582,8 @@ def main(argv):
             res = cmd_snapshot()
         elif cmd == "messages":
             res = cmd_messages(arg("--uuid", "active"), arg("--title"), float(arg("--wait", "8")))
+        elif cmd == "watch":
+            res = cmd_watch(arg("--uuid", "active"), arg("--title"), float(arg("--timeout", "180")))
         else:
             res = {"ok": False, "error": f"unknown command: {cmd}"}
     except Exception as e:

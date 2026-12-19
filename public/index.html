@@ -2381,6 +2381,8 @@
           }
         }
         if (viewingUuid && currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
+          // 软触发服务端刷新当前会话（缓存立即返回；有新回复时由 SSE session_history_updated 增量推送并自动翻译）
+          fetch(`/api/sessions/${viewingUuid}/messages`, { cache: "no-store" }).catch(() => {});
           const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
           convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
         }
@@ -2539,6 +2541,10 @@
           const idx = Number(up.index);
           const msg = currentConversationMessages[idx];
           if (!msg || !up.message || msg.role !== up.message.role) continue;
+          if (Array.isArray(up.message.blocks) && up.message.blocks.length) {
+            if (!msg._origBlocks && !blocksHaveZh(msg.blocks)) msg._origBlocks = msg.blocks;
+            msg._zhBlocks = up.message.blocks;
+          }
           msg.blocks = up.message.blocks || msg.blocks;
           if (up.message.rawEn) msg.rawEn = up.message.rawEn;
           if (msg._dom && msg._dom.isConnected && msg.role === "assistant") {

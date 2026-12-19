@@ -262,12 +262,14 @@ async function main() {
         text: node?.innerText || '',
         codeText: node?.querySelector('.code-card pre')?.textContent || '',
         codeLang: node?.querySelector('.code-head span')?.textContent || '',
+        codeSyntaxSpans: node?.querySelectorAll('.code-card pre code .hljs-section, .code-card pre code .hljs-attr, .code-card pre code .hljs-string').length || 0,
       };
       if (out.final.streamingLeft !== 0) return { ok: false, stage: 'final-streaming-left', out };
       if (!out.final.text.includes(finalEn)) return { ok: false, stage: 'final-text', out };
       if (out.final.text.includes('Streaming chunk one')) return { ok: false, stage: 'final-stale', out };
       if (!out.final.codeText.includes('name: release-notes')) return { ok: false, stage: 'final-code-block', out };
       if (out.final.codeLang !== 'markdown') return { ok: false, stage: 'final-code-lang', out };
+      if (out.final.codeSyntaxSpans <= 0) return { ok: false, stage: 'final-code-syntax', out };
 
       // 4) Chinese translation arrives in place (also tests full-width markdown link fix)
       const zhBody = '最终中文译文 [最终链接]（https://example.com/final）';

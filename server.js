@@ -226,6 +226,301 @@ function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, "")); } catch { return { engine: "google-batch", llm: {} }; }
 }
 
+// ---------- Claude Session Mirror (claude.ai API + real :99 sidebar click control) ----------
+const WSL_CLAUDE_API_SCRIPT = "/usr/local/bin/claude-web-api.py";
+const WSL_A11Y_SCRIPT = "/usr/local/bin/x99-a11y.py";
+const WSL_X99_SESSION_SCRIPT = "/usr/local/bin/x99-session.py";
+let sessionSnapshotCache = null;
+let sessionSnapshotAt = 0;
+let sessionSnapshotInflight = null;
+let activeSessionUuid = null;
+const sessionMessagesCache = new Map(); // uuid -> { at, data }
+
+function runWslCapture(scriptPath, args = [], timeoutMs = 25000) {
+  return new Promise((resolve) => {
+    execFile(
+      "wsl.exe",
+      ["-d", "claude", "--", scriptPath, ...args],
+      { windowsHide: true, timeout: timeoutMs, maxBuffer: 12 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err?.code ?? 0,
+          out: (stdout || "").trim(),
+          err: (stderr || err?.message || "").trim(),
+        });
+      }
+    );
+  });
+}
+
+function parseLastJsonLine(text) {
+  const lines = String(text || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try { return JSON.parse(lines[i]); } catch {}
+  }
+  return null;
+}
+
+async function fetchClaudeSnapshot(force = false) {
+  const TTL = 2500;
+  if (!force && sessionSnapshotCache && Date.now() - sessionSnapshotAt < TTL) return sessionSnapshotCache;
+  if (sessionSnapshotInflight) return sessionSnapshotInflight;
+  sessionSnapshotInflight = (async () => {
+    try {
+      const r = await runWslCapture(WSL_A11Y_SCRIPT, ["snapshot"], 12000);
+      const data = parseLastJsonLine(r.out);
+      if (!data || !data.ok) throw new Error(data?.error || r.err || "x99-a11y.py snapshot 无有效输出");
+      sessionSnapshotCache = data;
+      sessionSnapshotAt = Date.now();
+      return data;
+    } catch (e) {
+      if (sessionSnapshotCache) {
+        return { ...sessionSnapshotCache, online: false, ok: false, error: e.message };
+      }
+      return {
+        ok: false,
+        online: false,
+        ts: Date.now(),
+        error: e.message,
+        desktop: { running: false, x99_ok: false, active_title: null, windows: [] },
+        services: {},
+        quota: { limited: null, ends_at: null },
+        account: null,
+        org: null,
+        conversations: [],
+      };
+    } finally {
+      sessionSnapshotInflight = null;
+    }
+  })();
+  return sessionSnapshotInflight;
+}
+
+function stripClaudeWindowSuffix(title) {
+  let s = String(title || "").trim();
+  for (const suffix of [" — Claude", " - Claude", " — claude"]) {
+    if (s.endsWith(suffix)) { s = s.slice(0, -suffix.length).trim(); break; }
+  }
+  return s;
+}
+
+function inferActiveUuid(snap) {
+  const list = snap?.conversations || [];
+  const title = stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
+  if (!title) return null;
+  if (/^(claude|new chat|new conversation|new session)$/i.test(title)) return null;
+  const exact = list.find((c) => c.name === title);
+  if (exact) return exact.uuid;
+  const prefix = title.slice(0, Math.min(28, title.length));
+  const fuzzy = list.filter((c) => c.name && (c.name.startsWith(prefix) || c.name.slice(0, 28) === title));
+  if (fuzzy.length === 1) return fuzzy[0].uuid;
+  return null;
+}
+
+async function buildSessionsPayload(force = false) {
+  const snap = await fetchClaudeSnapshot(force);
+  const activeUuid = inferActiveUuid(snap);
+  if (activeUuid || snap?.ok) activeSessionUuid = activeUuid;
+  const title = stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
+  return {
+    ok: !!snap?.ok,
+    online: !!snap?.online,
+    apiOk: !!snap?.ok,
+    ts: Date.now(),
+    snapshotTs: snap?.ts || null,
+    error: snap?.error || null,
+    account: snap?.account || null,
+    org: snap?.org || null,
+    desktop: snap?.desktop || {},
+    services: snap?.services || {},
+    quota: snap?.quota || {},
+    activeUuid,
+    activeTitle: title || null,
+    conversations: snap?.conversations || [],
+  };
+}
+
+async function buildLocalSessionsPayload() {
+  if (!sessionSnapshotCache) return buildSessionsPayload(false);
+  const lr = await runWslCapture(WSL_CLAUDE_API_SCRIPT, ["local"], 8000);
+  const local = parseLastJsonLine(lr.out);
+  if (local?.desktop) {
+    const activeTitle = local.desktop.active_title || "";
+    const activeUuid = inferActiveUuid({ ...sessionSnapshotCache, desktop: local.desktop });
+    if (activeUuid) activeSessionUuid = activeUuid;
+    sessionSnapshotCache.desktop = local.desktop;
+    sessionSnapshotCache.services = local.services || sessionSnapshotCache.services;
+    sessionSnapshotCache.quota = local.quota || sessionSnapshotCache.quota;
+  }
+  const snap = sessionSnapshotCache;
+  const activeUuid = inferActiveUuid(snap);
+  const title = stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
+  return {
+    ok: !!snap?.ok,
+    online: !!snap?.online,
+    apiOk: !!snap?.ok,
+    localOnly: true,
+    ts: Date.now(),
+    snapshotTs: snap?.ts || null,
+    apiCheckedAt: sessionSnapshotAt,
+    error: snap?.error || null,
+    account: snap?.account || null,
+    org: snap?.org || null,
+    desktop: snap?.desktop || {},
+    services: snap?.services || {},
+    quota: snap?.quota || {},
+    activeUuid,
+    activeTitle: title || null,
+    conversations: snap?.conversations || [],
+  };
+}
+
+function findConversationByQuery(list, query) {
+  const q = String(query ?? "").trim();
+  if (!q) return null;
+  const arr = list || [];
+  // "#1" or plain number -> 1-based index in the displayed list
+  const idxMatch = /^#?(\d+)$/.exec(q);
+  if (idxMatch) {
+    const idx = Number(idxMatch[1]);
+    if (idx >= 1 && idx <= arr.length) return arr[idx - 1];
+  }
+  const byUuid = arr.find((c) => c.uuid === q || (c.uuid && c.uuid.startsWith(q) && q.length >= 8));
+  if (byUuid) return byUuid;
+  const lower = q.toLowerCase();
+  const exact = arr.find((c) => (c.name || "").toLowerCase() === lower);
+  if (exact) return exact;
+  const partial = arr.filter((c) => (c.name || "").toLowerCase().includes(lower));
+  return partial.length ? partial[0] : null;
+}
+
+function getOrCreateSessionMessageCache(uuid) {
+  if (!sessionMessagesCache.has(uuid)) sessionMessagesCache.set(uuid, { at: 0, data: null });
+  return sessionMessagesCache.get(uuid);
+}
+
+async function fetchSessionMessagesEnriched(uuid, force = false) {
+  const entry = getOrCreateSessionMessageCache(uuid);
+  if (!force && entry.data && Date.now() - entry.at < 4000) return entry.data;
+  const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
+  const args = ["messages", "--uuid", uuid, "--wait", "8"];
+  if (conv?.name) args.push("--title", conv.name);
+  const r = await runWslCapture(WSL_A11Y_SCRIPT, args, 15000);
+  const raw = parseLastJsonLine(r.out);
+  if (!raw || !raw.ok) throw new Error(raw?.error || r.err || "读取会话历史消息失败");
+  const messages = [];
+  for (const m of raw.messages || []) {
+    const ts = Date.parse(m.created_at || "") || Date.now();
+    if (m.role === "user") {
+      messages.push({ id: m.uuid || `u_${ts}_${messages.length}`, role: "user", zhText: m.text || "", enText: "", ts, history: true });
+    } else {
+      const rawEn = m.text || "";
+      messages.push({
+        id: m.uuid || `a_${ts}_${messages.length}`,
+        role: "assistant",
+        blocks: parseMarkdownToBlocks(rawEn),
+        rawEn,
+        ts,
+        history: true,
+      });
+    }
+  }
+  const data = {
+    ok: true,
+    uuid: raw.uuid || uuid,
+    name: raw.name || conv?.name || "",
+    updated_at: raw.updated_at || null,
+    created_at: raw.created_at || null,
+    model: raw.model || null,
+    message_count: messages.length,
+    messages,
+    source: "a11y",
+  };
+  entry.at = Date.now();
+  entry.data = data;
+  return data;
+}
+
+async function selectClaudeSessionByQuery(query, opts = {}) {
+  // Reuse a recent conversation-list snapshot to avoid an extra claude.ai API call on every click.
+  let snap = sessionSnapshotCache && Date.now() - sessionSnapshotAt < 90000 ? sessionSnapshotCache : null;
+  let conv = snap ? findConversationByQuery(snap.conversations || [], query) : null;
+  if (!snap || !conv) {
+    snap = await fetchClaudeSnapshot(true);
+    conv = findConversationByQuery(snap?.conversations || [], query);
+  }
+  const list = snap?.conversations || [];
+  if (!snap?.ok) {
+    return { ok: false, error: snap?.error || "Claude 在线状态不可用（无法读取会话列表）" };
+  }
+  if (!conv) return { ok: false, error: `未找到匹配的会话：${query}` };
+  const index = list.findIndex((c) => c.uuid === conv.uuid);
+  // The AT-SPI reader only sees the currently displayed conversation, so history
+  // is read after the real sidebar click/search has switched the window.
+  const wantMessages = opts.withMessages === true;
+  const r = await runWslCapture(
+    WSL_X99_SESSION_SCRIPT,
+    ["select", "--uuid", conv.uuid, "--title", conv.name, "--index", String(index)],
+    18000
+  );
+  const parsed = parseLastJsonLine(r.out);
+  if (!parsed || !parsed.ok) {
+    return {
+      ok: false,
+      error: parsed?.error || r.err || "模拟点击 Claude 侧栏失败",
+      expected: conv.name,
+      actual: parsed?.actual || null,
+      conversation: conv,
+    };
+  }
+  activeSessionUuid = conv.uuid;
+  if (sessionSnapshotCache) {
+    sessionSnapshotCache.desktop = {
+      ...(sessionSnapshotCache.desktop || {}),
+      active_title: parsed.title || `${conv.name} — Claude`,
+    };
+  }
+  broadcast("session_active", {
+    uuid: conv.uuid,
+    title: conv.name,
+    index,
+    method: parsed.method || "click",
+    windowTitle: parsed.title || `${conv.name} — Claude`,
+    source: opts.source || "select",
+    ts: Date.now(),
+  });
+  const out = {
+    ok: true,
+    uuid: conv.uuid,
+    title: conv.name,
+    index,
+    method: parsed.method || "click",
+    windowTitle: parsed.title || `${conv.name} — Claude`,
+    conversation: conv,
+  };
+  if (wantMessages) {
+    const md = await fetchSessionMessagesEnriched(conv.uuid, true).catch((e) => ({ ok: false, error: e.message, messages: null }));
+    if (md && md.ok) out.messages = md.messages || [];
+    else out.messagesError = md?.error || "读取会话历史消息失败";
+  }
+  return out;
+}
+
+function rememberLiveMessageInSession(msg) {
+  if (!activeSessionUuid || !msg) return;
+  const entry = sessionMessagesCache.get(activeSessionUuid);
+  if (entry?.data?.messages) entry.data.messages.push(msg);
+}
+
+function pushConversationMessage(msg) {
+  conversation.push(msg);
+  if (conversation.length > 50) conversation = conversation.slice(-50);
+  saveHistory(conversation);
+  rememberLiveMessageInSession(msg);
+  broadcast("message", msg);
+}
+
 // ---------- Zero-CPU Event-Driven Clipboard Helpers (Win32 WM_CLIPBOARDUPDATE via 5KB clip-watch.exe) ----------
 const CLIP_EXE = path.join(__dirname, "clip-watch.exe");
 
@@ -1025,10 +1320,7 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
       rawEn: clip,
       ts: Date.now(),
     };
-    conversation.push(msg);
-    if (conversation.length > 50) conversation = conversation.slice(-50);
-    saveHistory(conversation);
-    broadcast("message", msg);
+    pushConversationMessage(msg);
     setStatus("connected", wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译");
   } catch (e) {
     setStatus("error", `翻译失败: ${e.message}`);
@@ -1307,11 +1599,9 @@ const agentBridge = createAgentBridge({
     }
   },
   flushPendingClipboard,
+  selectSessionByQuery: selectClaudeSessionByQuery,
   pushUiMessage: (msg) => {
-    conversation.push(msg);
-    if (conversation.length > 50) conversation = conversation.slice(-50);
-    saveHistory(conversation);
-    broadcast("message", msg);
+    pushConversationMessage(msg);
   },
 });
 
@@ -1394,7 +1684,7 @@ const server = http.createServer(async (req, res) => {
       'echo "KILLSWITCH=$(ip rule show 2>/dev/null | grep -q \'32000:.*unreachable\' && echo ok || echo missing)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
-      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
+      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
       'echo "NOVNC_PATCH=$(grep -q hwcursor2 /usr/share/novnc/core/rfb.js 2>/dev/null && [ -f /usr/share/novnc/vnc_clean.html ] && echo ok || echo missing)"',
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
     ].join("; ");
@@ -1513,6 +1803,89 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
+  // ---------- Claude session list / history switching / online status APIs ----------
+  if (req.method === "GET" && url.pathname === "/api/sessions") {
+    try {
+      const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("force") === "1";
+      const localOnly = url.searchParams.get("local") === "1";
+      const payload = localOnly ? await buildLocalSessionsPayload() : await buildSessionsPayload(force);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify(payload));
+    } catch (e) {
+      res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ ok: false, online: false, error: e.message, conversations: [] }));
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sessions/select") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsed = {};
+        try { parsed = JSON.parse(body || "{}"); } catch {}
+        const query = parsed.uuid || parsed.query || parsed.name || parsed.title || parsed.session || "";
+        if (!query) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "缺少 uuid / query 参数" }));
+        }
+        const sel = await selectClaudeSessionByQuery(String(query), {
+          source: parsed.source || "ui",
+          withMessages: parsed.withMessages !== false,
+        });
+        if (!sel.ok) {
+          res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify(sel));
+        }
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify(sel));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  {
+    const m = /^\/api\/sessions\/([A-Za-z0-9-]+)\/messages$/.exec(url.pathname);
+    if (req.method === "GET" && m) {
+      try {
+        const uuid = m[1];
+        const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("force") === "1";
+        const data = await fetchSessionMessagesEnriched(uuid, force);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify(data));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: false, error: e.message, messages: [] }));
+      }
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/translate-blocks") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        const parsed = JSON.parse(body || "{}");
+        const text = String(parsed.text || "");
+        if (!text.trim()) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "text 不能为空" }));
+        }
+        const blocks = parseMarkdownToBlocks(text);
+        await translateBlocks(blocks);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, blocks }));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/ocr-read") {
     try {
       const cfg = loadConfig();
@@ -1604,11 +1977,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/x99-new-chat") {
-    const cmd = `export DISPLAY=:99; WID=$(xdotool search --name "Claude" 2>/dev/null | head -n 1); [ -n "$WID" ] && xdotool windowactivate "$WID" 2>/dev/null || true; sleep 0.1; xdotool key --clearmodifiers ctrl+n`;
-    execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout: 6000 }, () => {
-      setStatus("connected", "已在后台屏 :99 打开新对话窗口");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
+    req.resume();
+    req.on("end", async () => {
+      try {
+        const r = await runWslCapture(WSL_X99_SESSION_SCRIPT, ["new"], 12000);
+        const parsed = parseLastJsonLine(r.out);
+        activeSessionUuid = null;
+        if (sessionSnapshotCache) {
+          sessionSnapshotCache.desktop = { ...(sessionSnapshotCache.desktop || {}), active_title: parsed?.title || "New chat — Claude" };
+          sessionSnapshotCache.conversations = sessionSnapshotCache.conversations || [];
+        }
+        broadcast("session_active", { uuid: null, title: "新对话", windowTitle: parsed?.title || null, source: "new", ts: Date.now() });
+        setStatus("connected", "已在后台屏 :99 打开新对话窗口");
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, title: parsed?.title || null }));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
     });
     return;
   }
@@ -1818,6 +2204,9 @@ const server = http.createServer(async (req, res) => {
       "x99-human-type.js",
       "x99-auto-copy.py",
       "x99-grab-chat.py",
+      "x99-session.py",
+      "x99-a11y.py",
+      "claude-web-api.py",
       "patch-novnc.py",
     ];
     const unitsDir = path.join(scriptsWin, "systemd");
@@ -1832,6 +2221,7 @@ const server = http.createServer(async (req, res) => {
       );
     }
     initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
+    initSteps.push("if ! python3 -c 'import gi; gi.require_version(\"Atspi\", \"2.0\")' >/dev/null 2>&1 || ! dpkg -s libatk-adaptor >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-gi gir1.2-atspi-2.0 libatk-adaptor at-spi2-core; fi");
     const tplSrc = shQ(`${scriptsDir}/claude-copy-tpl.png`);
     initSteps.push(
       `if [ -f ${tplSrc} ]; then sudo cp ${tplSrc} /usr/local/share/claude-copy-tpl.png; fi`
@@ -1908,7 +2298,7 @@ const server = http.createServer(async (req, res) => {
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
-    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {} })}\n\n`);
+    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {}, activeSessionUuid })}\n\n`);
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
     return;
@@ -2104,10 +2494,7 @@ const server = http.createServer(async (req, res) => {
               enText,
               ts: Date.now(),
             };
-            conversation.push(userMsg);
-            if (conversation.length > 50) conversation = conversation.slice(-50);
-            saveHistory(conversation);
-            broadcast("message", userMsg);
+            pushConversationMessage(userMsg);
 
             if (mode === "bg-x99") {
               setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");

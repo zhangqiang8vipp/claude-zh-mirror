@@ -26,6 +26,13 @@ Options / 参数:
       --json          Print full JSON response (including promptEn & API savings stats) / 输出完整 JSON 与省流统计
       --dry-run       Preview partial translation + API savings stats only (does not send) / 仅本地预览局部翻译与省流比例
       --reset         Start a new conversation on :99 and exit / 仅在 :99 新建对话并退出
+  -l, --list-sessions List Claude conversations + online status, then exit / 列出 Claude 会话与在线状态
+      --status        Show Claude online / desktop / service / quota status, then exit / 查看在线与相关状态
+  -s, --session <name|uuid|#N>
+                      Switch the real Claude Desktop window to this conversation before asking
+                      (conversation title substring, uuid prefix, or 1-based list index) / 发送前先切到指定会话
+      --select <name|uuid|#N>
+                      Switch the real Claude Desktop window to that conversation and exit / 仅切换会话后退出
       --llm           Prefer LLM rewrite for Chinese prose (default: free MT / partial stitch) / 强制走大模型池润色
       --timeout <sec> Timeout in seconds (default: 180) / 等待回复超时秒数（默认 180s）
   -v, --verbose       Print timing & API savings telemetry to stderr / 输出耗时与 API 节省统计
@@ -57,6 +64,10 @@ function parseArgs(argv) {
     timeoutMs: 180000,
     verbose: false,
     help: false,
+    session: "",
+    selectSession: "",
+    listSessions: false,
+    statusOnly: false,
     promptParts: [],
   };
 
@@ -68,6 +79,10 @@ function parseArgs(argv) {
     else if (a === "--json") opts.json = true;
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--reset") opts.reset = true;
+    else if (a === "-l" || a === "--list-sessions") opts.listSessions = true;
+    else if (a === "--status") opts.statusOnly = true;
+    else if ((a === "-s" || a === "--session") && i + 1 < argv.length) opts.session = argv[++i];
+    else if (a === "--select" && i + 1 < argv.length) opts.selectSession = argv[++i];
     else if (a === "--llm") opts.preferFreeMt = false;
     else if (a === "--free-mt") opts.preferFreeMt = true;
     else if (a === "-v" || a === "--verbose") opts.verbose = true;
@@ -183,6 +198,78 @@ function buildCombinedPrompt(opts, pipedText) {
 
   await ensureServerRunning();
 
+  if (opts.newChat && opts.session) {
+    console.error("Error: -n/--new and -s/--session cannot be combined");
+    process.exit(2);
+  }
+
+  async function fetchSessions(force = true) {
+    const r = await fetch(`${BASE_URL}/api/sessions${force ? "?refresh=1" : ""}`, { signal: AbortSignal.timeout(30000) });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || `sessions HTTP ${r.status}`);
+    return d;
+  }
+
+  function formatStatus(d) {
+    const lines = [];
+    lines.push(`Claude API: ${d.online ? "online" : "offline"}${d.error ? ` (${d.error})` : ""}`);
+    if (d.account?.email) lines.push(`Account: ${d.account.email}`);
+    const desk = d.desktop || {};
+    lines.push(`Desktop :99: ${desk.running ? "running" : "not running"}${desk.x99_ok ? "" : " · X display down"}`);
+    lines.push(`Active chat: ${d.activeTitle || "(new chat / unknown)"}`);
+    const svc = d.services || {};
+    lines.push(`Services: vnc=${svc.vnc || "?"} sse=${svc.sse || "?"} mihomo=${svc.mihomo || "?"}`);
+    const q = d.quota || {};
+    if (q.limited === true && q.ends_at) {
+      const t = new Date(q.ends_at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit" });
+      lines.push(`Free quota: limited until ${t} ET`);
+    } else if (q.limited === false && q.ends_at) {
+      lines.push("Free quota: available (limit reset)");
+    } else {
+      lines.push("Free quota: no limit popup cached");
+    }
+    if (Array.isArray(d.conversations)) lines.push(`Conversations: ${d.conversations.length}`);
+    return lines.join("\n");
+  }
+
+  if (opts.statusOnly) {
+    const d = await fetchSessions(true);
+    console.log(opts.json ? JSON.stringify(d, null, 2) : formatStatus(d));
+    process.exit(0);
+  }
+
+  if (opts.listSessions) {
+    const d = await fetchSessions(true);
+    if (opts.json) {
+      console.log(JSON.stringify(d, null, 2));
+      process.exit(0);
+    }
+    console.log(formatStatus(d));
+    console.log("");
+    (d.conversations || []).forEach((c, i) => {
+      const mark = c.uuid === d.activeUuid ? "*" : " ";
+      const when = c.updated_at ? new Date(c.updated_at).toLocaleString() : "";
+      console.log(`${mark} ${String(i + 1).padStart(2, "0")}  ${c.uuid.slice(0, 8)}  ${c.name}  (${when})`);
+    });
+    process.exit(0);
+  }
+
+  if (opts.selectSession) {
+    const r = await fetch(`${BASE_URL}/api/sessions/select`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: opts.selectSession, withMessages: false, source: "cli" }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      console.error("Error:", d.error || `HTTP ${r.status}`);
+      process.exit(1);
+    }
+    console.log(opts.json ? JSON.stringify(d, null, 2) : `Switched to: ${d.title} (${d.uuid}) via ${d.method}`);
+    process.exit(0);
+  }
+
   if (opts.reset) {
     const r = await fetch(`${BASE_URL}/api/agent/new-chat`, { method: "POST", signal: AbortSignal.timeout(10000) });
     const d = await r.json();
@@ -223,6 +310,7 @@ function buildCombinedPrompt(opts, pipedText) {
     body: JSON.stringify({
       prompt,
       newChat: opts.newChat,
+      session: opts.session || undefined,
       returnZh: opts.returnZh,
       preferFreeMt: opts.preferFreeMt,
       timeoutMs: opts.timeoutMs,

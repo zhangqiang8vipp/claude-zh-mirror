@@ -39,10 +39,22 @@ async function readX99ClipboardDirect() {
 
 function triggerNewChatOnX99() {
   return new Promise((resolve) => {
-    const cmd = `export DISPLAY=:99; WID=$(xdotool search --name "Claude" 2>/dev/null | head -n 1); [ -n "$WID" ] && xdotool windowactivate "$WID" 2>/dev/null || true; sleep 0.1; xdotool key --clearmodifiers ctrl+n`;
-    execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout: 6000 }, () => {
-      setTimeout(resolve, 450);
-    });
+    execFile(
+      "wsl.exe",
+      ["-d", "claude", "--", "/usr/local/bin/x99-session.py", "new"],
+      { windowsHide: true, timeout: 8000 },
+      (err) => {
+        if (err) {
+          // fallback for environments where x99-session.py has not been deployed yet
+          const cmd = `export DISPLAY=:99; WID=$(xdotool search --class "com.anthropic.Claude" 2>/dev/null | head -n 1); [ -n "$WID" ] && xdotool windowactivate "$WID" 2>/dev/null || true; sleep 0.1; xdotool key --clearmodifiers ctrl+n`;
+          execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout: 6000 }, () => {
+            setTimeout(resolve, 450);
+          });
+          return;
+        }
+        setTimeout(resolve, 450);
+      }
+    );
   });
 }
 
@@ -109,6 +121,8 @@ function createAgentBridge(deps) {
     if (!rawPrompt) throw new Error("Prompt cannot be empty");
 
     const newChat = !!params.newChat;
+    const sessionQuery = params.session !== undefined && params.session !== null ? String(params.session).trim() : "";
+    if (newChat && sessionQuery) throw new Error("Cannot combine newChat with a target session");
     const returnZh = !!params.returnZh;
     const preferFreeMt = params.preferFreeMt !== undefined ? !!params.preferFreeMt : true;
     const speed = ["slow", "natural", "fast"].includes(params.speed) ? params.speed : "fast";
@@ -134,6 +148,13 @@ function createAgentBridge(deps) {
           },
           { preferFreeMt }
         );
+
+        if (sessionQuery) {
+          if (typeof deps.selectSessionByQuery !== "function") throw new Error("session switching (selectSessionByQuery) is not available");
+          deps.setStatus("typing", `🤖 正在切换到目标会话「${sessionQuery}」...`);
+          const sel = await deps.selectSessionByQuery(sessionQuery);
+          if (!sel || !sel.ok) throw new Error(sel?.error || `无法切换到会话「${sessionQuery}」`);
+        }
 
         if (newChat) {
           await triggerNewChatOnX99();
@@ -332,9 +353,11 @@ function createAgentBridge(deps) {
         }
         const prompt = sysMsg ? `${sysMsg}\n\n${userText}` : userText;
         const newChat = body.new_chat === true || body.model === "claude-desktop-us-new";
+        const targetSession = body.session ?? body.conversation ?? body.chat ?? undefined;
         const result = await runAgentAsk({
           prompt,
           newChat,
+          session: targetSession === undefined || targetSession === null ? undefined : String(targetSession),
           returnZh: !!body.return_zh,
           preferFreeMt: true,
         });

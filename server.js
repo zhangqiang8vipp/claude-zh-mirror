@@ -719,6 +719,22 @@ function waitForWindowSwitchIdle() {
 }
 
 async function performWindowSwitch(conv, index, opts = {}) {
+  let releaseX99;
+  try {
+    releaseX99 = await acquireX99ActionLock("session-switch");
+  } catch (e) {
+    return {
+      ok: false,
+      uuid: conv.uuid,
+      title: conv.name,
+      error: e.message,
+      code: e.code || "X99_BUSY",
+      expected: conv.name,
+      actual: null,
+      conversation: conv,
+    };
+  }
+  try {
   let parsed = null;
   try {
     parsed = await controlSelect({ title: conv.name, index, uuid: conv.uuid });
@@ -782,6 +798,9 @@ async function performWindowSwitch(conv, index, opts = {}) {
     windowTitle: winTitle,
     conversation: conv,
   };
+  } finally {
+    releaseX99();
+  }
 }
 
 function enqueueBackgroundWindowSwitch(conv, index, opts = {}) {
@@ -941,6 +960,61 @@ let lastClipboard = "";
 let ignoreNextClipboard = "";
 let autoWatch = true;
 let wslOnly = true;
+let replyMode = "auto-copy"; // 与 :99 回复获取方式互斥：auto-copy | vision | rapid+llm | rapid
+{
+  const cfg = loadConfig();
+  const savedMode = cfg?.uiState?.replyMode;
+  if (["auto-copy", "vision", "rapid+llm", "rapid"].includes(savedMode)) replyMode = savedMode;
+}
+
+// ---------- Global :99 Action Lock (3s acquire timeout) ----------
+const X99_ACTION_LOCK_TIMEOUT_MS = 3000;
+const X99_LOCKED_ROUTES = new Set([
+  "/api/send",
+  "/api/ocr-read",
+  "/api/x99-new-chat",
+  "/api/paste-to-x99",
+  "/api/x99-zoom",
+  "/api/auto-copy-now",
+  "/api/vnc-restart",
+]);
+let x99ActionLocked = false;
+const x99ActionWaiters = [];
+function makeX99ActionRelease() {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = x99ActionWaiters.shift();
+    if (next) {
+      next.resolve();
+    } else {
+      x99ActionLocked = false;
+    }
+  };
+}
+function acquireX99ActionLock(label = "x99") {
+  if (!x99ActionLocked) {
+    x99ActionLocked = true;
+    return Promise.resolve(makeX99ActionRelease());
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { label, resolve: null, timer: null };
+    waiter.timer = setTimeout(() => {
+      const i = x99ActionWaiters.indexOf(waiter);
+      if (i >= 0) x99ActionWaiters.splice(i, 1);
+      const err = new Error(`另一个 :99 操作（${label}）仍在执行，等待超过 3 秒，请稍后再试`);
+      err.code = "X99_BUSY";
+      err.status = 423;
+      reject(err);
+    }, X99_ACTION_LOCK_TIMEOUT_MS);
+    waiter.resolve = () => {
+      clearTimeout(waiter.timer);
+      resolve(makeX99ActionRelease());
+    };
+    x99ActionWaiters.push(waiter);
+  });
+}
 let isBusy = false;
 
 function broadcast(event, data) {
@@ -1516,11 +1590,14 @@ function looksLikeEnglish(text) {
 }
 
 let activeAutoCopyProc = null;
-function triggerBgX99AutoCopy(mode = "wait") {
+function stopActiveAutoCopy() {
   if (activeAutoCopyProc) {
     try { activeAutoCopyProc.kill(); } catch {}
     activeAutoCopyProc = null;
   }
+}
+function triggerBgX99AutoCopy(mode = "wait") {
+  stopActiveAutoCopy();
   activeAutoCopyProc = spawn("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-auto-copy.py", mode], {
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
@@ -1985,12 +2062,7 @@ const agentBridge = createAgentBridge({
   parseMarkdownToBlocks,
   translateBlocks,
   setBusy: (v) => { isBusy = !!v; },
-  stopActiveAutoCopy: () => {
-    if (activeAutoCopyProc) {
-      try { activeAutoCopyProc.kill(); } catch {}
-      activeAutoCopyProc = null;
-    }
-  },
+  stopActiveAutoCopy: stopActiveAutoCopy,
   flushPendingClipboard,
   selectSessionByQuery: selectClaudeSessionByQuery,
   pushUiMessage: (msg) => {
@@ -2023,6 +2095,27 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
 
   if (await agentBridge.handleAgentRoutes(req, res, url)) return;
+
+  // :99 操作全局互斥：同一时间只允许一个动作进入，其他请求最多排队等待 3 秒，超时返回 423
+  if (req.method === "POST" && X99_LOCKED_ROUTES.has(url.pathname)) {
+    let releaseX99Route;
+    try {
+      releaseX99Route = await acquireX99ActionLock(url.pathname.replace(/^\/api\//, ""));
+    } catch (e) {
+      res.writeHead(423, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ ok: false, code: "X99_BUSY", error: e.message }));
+    }
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      releaseX99Route();
+    };
+    res.once("finish", releaseOnce);
+    res.once("close", releaseOnce);
+    // 新动作开始前终止旧的自动复制进程，避免后台点击与当前动作抢占 :99 鼠标
+    if (url.pathname !== "/api/auto-copy-now") stopActiveAutoCopy();
+  }
 
   if (req.method === "GET" && url.pathname === "/") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -2721,6 +2814,35 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/watch-mode") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        const { mode } = JSON.parse(body || "{}");
+        if (mode === "off") {
+          autoWatch = false;
+        } else if (mode === "wsl-only") {
+          autoWatch = true;
+          wslOnly = true;
+        } else if (mode === "all") {
+          autoWatch = true;
+          wslOnly = false;
+        } else {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 wsl-only / all / off" }));
+        }
+        setStatus(autoWatch ? "connected" : "paused", autoWatch ? (wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译") : "已关闭自动监听（Alt+R 仍可手动触发强翻）");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, autoWatch, wslOnly }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/toggle-watch") {
     autoWatch = !autoWatch;
     setStatus(autoWatch ? "connected" : "paused", autoWatch ? (wslOnly ? "仅监听 WSL 复制（0% CPU）· 按 Alt+R 强制翻译" : "监听全部复制（0% CPU）· 按 Alt+R 强制翻译") : "已暂停自动监听（Alt+R 仍可手动触发）");
@@ -2744,6 +2866,31 @@ const server = http.createServer(async (req, res) => {
     handleClipboardChange(clip, "manual", true);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/reply-mode") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      try {
+        const { mode } = JSON.parse(body || "{}");
+        if (!["auto-copy", "vision", "rapid+llm", "rapid"].includes(mode)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 auto-copy / vision / rapid+llm / rapid" }));
+        }
+        replyMode = mode;
+        if (replyMode !== "auto-copy") stopActiveAutoCopy();
+        const cfg = loadConfig();
+        cfg.uiState = { ...(cfg.uiState || {}), replyMode };
+        writeJsonAtomic(CONFIG_PATH, cfg);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, replyMode }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/auto-copy-now") {
@@ -2836,6 +2983,10 @@ const server = http.createServer(async (req, res) => {
     req.on("end", () => {
       try {
         const patch = JSON.parse(body || "{}");
+        if (patch && typeof patch.replyMode === "string" && ["auto-copy", "vision", "rapid+llm", "rapid"].includes(patch.replyMode)) {
+          replyMode = patch.replyMode;
+          if (replyMode !== "auto-copy") stopActiveAutoCopy();
+        }
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), ...patch };
         writeJsonAtomic(CONFIG_PATH, cfg);
@@ -2917,11 +3068,11 @@ const server = http.createServer(async (req, res) => {
             if (mode === "bg-x99") {
               setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");
               await typeIntoBgX99(enText, speed, autoSend);
-              if (autoSend && autoCopy) {
+              if (autoSend && autoCopy && replyMode === "auto-copy") {
                 setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
                 triggerBgX99AutoCopy("wait");
               } else {
-                setStatus("connected", autoSend ? "已后台无感输入并发送！点左侧复制即自动出中文" : "已后台无感敲入 :99 输入框");
+                setStatus("connected", autoSend ? "已后台无感输入并发送！左上角按当前「回复获取方式」读取回复" : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
               setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");

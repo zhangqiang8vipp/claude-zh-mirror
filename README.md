@@ -318,13 +318,17 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 
 ## 九、静默读屏 OCR：两条路还原 Markdown
 
-「👁️ 静默读屏」（`POST /api/ocr-read`）统一先截屏：WSL `x99-grab-chat.py` 抓 :99 对话区 → 自动滚动拼长截图并只裁出最新一条回复正文 → Windows 临时 PNG，然后有两条路可选（`?engine=` 参数，界面上两个按钮）：
+「👁️ 读取回复」统一先截屏：WSL `x99-grab-chat.py` 抓 :99 对话区 → 自动滚动拼长截图并只裁出最新一条回复正文 → Windows 临时 PNG。界面上的「回复获取方式」是互斥单选（不能同时开启多种）：`自动复制回传` / `静默读屏·视觉` / `OCR整理·本地` / `纯OCR·Rapid`，旁边只有一个执行按钮，按钮文案随所选项变化。
+- `自动复制回传`（`auto-copy`）：发送后后台等待回复结束并拟人点复制，经剪贴板 SSE 回传翻译；旁边的「立即复制」按钮可手动触发。
+- 其余三项是手动触发 `/api/ocr-read`，分别对应 `?engine=vision`、`rapid+llm`、`rapid`（`auto` 仅保留给外部 API 兜底调用）。
+- OCR 路径选择与「监听模式」（`仅监听 WSL 复制` / `监听全部窗口复制` / `关闭自动监听`）、输入方式（`后台 :99` / `前台 WSLg` / `仅复制`）一样，都是单选，不会同时启用。
 
 | 路径 | 触发方式 | 流程 | 实测 |
 |---|---|---|---|
-| 路径一：视觉模型 OCR | 「👁️ 静默读屏」= `auto`/`vision`（默认，Alt+Shift+O） | 截图 → 视觉大模型（本机 magpie 网关 `127.0.0.1:3425/v1`，模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`）按 prompt 直接转写为 Markdown | 约 8–15 s，标题/加粗/列表/代码块/引用块/表格都能还原 |
-| 路径二：RapidOCR + LLM 整理 | 「🧩 OCR整理」= `rapid+llm` | 截图 → 本地 RapidOCR（PP-OCRv6 ONNX，离线，约 4.5 s）按行距重建段落 → 语言模型（复用 `llmProviders` 文本模型池，`ocr.llmFormat.models` 可指定优先顺序）修正 OCR 错字并整理 Markdown | 约 8–12 s，文本准确、能识别列表/加粗/代码 |
-| 兜底：纯 RapidOCR | `?engine=rapid` | 单次点击内自动兜底：`auto` = 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 约 4.5 s，纯文本段落 |
+| 路径一：视觉模型 OCR | 回复方式选「👁️ 静默读屏·视觉」= `vision`（Alt+Shift+O 按当前选中的回复方式执行） | 截图 → 视觉大模型（本机 magpie 网关 `127.0.0.1:3425/v1`，模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`）按 prompt 直接转写为 Markdown | 约 8–15 s，标题/加粗/列表/代码块/引用块/表格都能还原 |
+| 路径二：RapidOCR + LLM 整理 | 回复方式选「🧩 OCR整理·本地」= `rapid+llm` | 截图 → 本地 RapidOCR（PP-OCRv6 ONNX，离线，约 4.5 s）按行距重建段落 → 语言模型（复用 `llmProviders` 文本模型池，`ocr.llmFormat.models` 可指定优先顺序）修正 OCR 错字并整理 Markdown | 约 8–12 s，文本准确、能识别列表/加粗/代码 |
+| 路径三：纯 RapidOCR | 回复方式选「🔤 纯OCR·Rapid」= `rapid` | 截图 → 本地 RapidOCR 段落重建，不调用语言模型 | 约 4.5 s，纯文本段落 |
+| 外部 API 兜底 | `?engine=auto` | 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 仅在直接调用接口且未指定明确引擎时使用 |
 
 - 配置（`config.json`，`config.example.json` 有模板）：
   - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider。
@@ -381,6 +385,8 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
   - 点击侧栏条目：`POST /api/sessions/select`（UI 传 `fast:true`）→ 命中本地缓存时**纯内存毫秒级返回**并立刻渲染历史（不等待任何 WSL/窗口操作），同时在后台串行合并执行 `:99` 真实窗口点击（完成/失败通过 SSE `session_switch_result` 通知；发送消息前会自动等待切换完成；切换期间 `/api/sessions` 的 activeUuid 保持为目标会话避免轮询回跳）；首次无缓存会话才同步点击并从 AT-SPI 读取（约 1.8s）；之后按需在后台用 `x99-a11y.py messages` 对齐真实窗口内容；内容有变化时 SSE `session_history_updated` 只推送**增量**（通常 `op:"append"` 仅新增最新回复；局部变更 `op:"replace"` 只带差异尾部；翻译更新 `op:"update"` 只带对应消息），前端增量追加节点，不再整份重发/重绘；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
   - 历史缓存：读取走内存 Map（切换会话零磁盘等待），持久化走 Node 22 内置 SQLite 的 `session-cache.db`（WAL 模式，按 uuid 单行 upsert，已加入 `.gitignore`；若运行环境无 `node:sqlite` 自动回退 `session-cache.json`），服务重启后自动载入内存；中文翻译按 `sha256(rawEn)` 同步持久化在 `message_translations` 表，翻译过或自动复制过的助手回复以后直接读库返回中文，不再调用翻译模型；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
   - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
+  - 互斥功能选择：输入方式、回复获取方式、监听模式全部改为单选（`/api/reply-mode`、`/api/watch-mode` 持久化或即时生效），不再提供可同时勾选的「自动复制 + 静默读屏 + OCR整理」按钮组；切换回复方式时会自动终止旧的自动复制进程，`/api/send` 仅在 `replyMode=auto-copy` 时启动后台自动复制。
+  - :99 全局操作锁：所有与真实 `:99` 交互的接口（`/api/send`、`/api/ocr-read`、`/api/x99-new-chat`、`/api/paste-to-x99`、`/api/x99-zoom`、`/api/auto-copy-now`、`/api/vnc-restart`，以及后台会话切窗）共用同一把串行锁；新请求最多排队等待 **3 秒**，超时返回 HTTP `423`（`code:X99_BUSY`）。前端同一时间只允许一个 :99 动作，执行期间禁用发送/新对话/读取回复/粘入/缩放按钮和会话切换，结束后才恢复可点。
 
 ### 4. HTTP 接口
 

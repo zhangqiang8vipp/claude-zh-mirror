@@ -198,7 +198,11 @@ console.log(data.choices[0].message.content);
 | `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s） | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]` |
 | `/api/sessions/:uuid/messages` | `GET` | `?refresh=1` 强制刷新（默认缓存 4s） | `messages[]`（assistant 附 `blocks`、`rawEn`） |
 | `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`），`fast`/`deferWindowSwitch`（bool，命中缓存时立即内存返回历史并后台切真实 `:99` 窗口） | `ok`, `uuid`, `title`, `method`（`cache`/`click`/`search`）, `pendingWindowSwitch`, `messages[]` |
+| `/api/reply-mode` | `POST` | `mode`：`auto-copy` / `vision` / `rapid+llm` / `rapid`（互斥单选） | `{ "ok": true, "replyMode": "..." }` |
+| `/api/watch-mode` | `POST` | `mode`：`wsl-only` / `all` / `off`（互斥单选） | `{ "ok": true, "autoWatch": true/false, "wslOnly": true/false }` |
 | `/api/translate-blocks` | `POST` | `text`（Markdown 原文） | `{ "ok": true, "blocks": [...] }`（含 `zhLead/zhBody`） |
+
+> :99 全局操作锁：涉及真实 `:99` 交互的接口同一时间只允许一个执行；并发请求最多等待 3 秒，超时返回 HTTP `423` 和 `{"ok":false,"code":"X99_BUSY","error":"..."}`。
 
 > 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式），命中缓存时 `fast:true` 毫秒级返回；内容变化只通过 SSE `session_history_updated` 推送增量。
 

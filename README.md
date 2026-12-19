@@ -369,7 +369,7 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
   - 会话侧栏：顶部在线状态（● 在线 / 离线 / 桌面未运行）、`＋ 新对话窗口`、搜索过滤、会话列表（`#序号 · 相对时间 · uuid 前 8 位`，当前真实窗口带橙点，当前查看项高亮）；底部账号、免费额度截止时间（ET）、桌面/VNC/代理状态、上次同步时间。
   - 会话窗口标题栏：当前会话名、`N 条消息 · 更新于… · 已与 :99 真实窗口同步`、`↻ 刷新`（强制重新拉历史）、`🌐 译中文`（逐条翻译当前会话所有英文回复）。
   - 消息区：历史消息直接映射到本工作台的消息组件——user 右侧暖色气泡，assistant 用现有 `parseMarkdownToBlocks` 还原成暖白 Markdown 排版；每条英文回复带 `🌐 译中文` 按钮（走现有 `translateBlocks` 翻译引擎，缓存中/英两份可切换 `↩ 看英文原文`；翻译请求失败会显示重试）。新消息仍通过现有 `/api/send` + 剪贴板 SSE 实时追加。
-  - 点击侧栏条目：`POST /api/sessions/select` → 先 `:99` 模拟点击切换 → 命中本地缓存立即返回历史（约 0.9s，首次无缓存约 1.8s），同时在后台按需用 `x99-a11y.py messages` 对齐真实窗口内容；内容有变化时 SSE `session_history_updated` 只推送**增量**（通常 `op:"append"` 仅新增最新回复；局部变更 `op:"replace"` 只带差异尾部；翻译更新 `op:"update"` 只带对应消息），前端增量追加节点，不再整份重发/重绘；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
+  - 点击侧栏条目：`POST /api/sessions/select`（UI 传 `fast:true`）→ 命中本地缓存时**纯内存毫秒级返回**并立刻渲染历史（不等待任何 WSL/窗口操作），同时在后台串行合并执行 `:99` 真实窗口点击（完成/失败通过 SSE `session_switch_result` 通知；发送消息前会自动等待切换完成；切换期间 `/api/sessions` 的 activeUuid 保持为目标会话避免轮询回跳）；首次无缓存会话才同步点击并从 AT-SPI 读取（约 1.8s）；之后按需在后台用 `x99-a11y.py messages` 对齐真实窗口内容；内容有变化时 SSE `session_history_updated` 只推送**增量**（通常 `op:"append"` 仅新增最新回复；局部变更 `op:"replace"` 只带差异尾部；翻译更新 `op:"update"` 只带对应消息），前端增量追加节点，不再整份重发/重绘；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
   - 历史缓存：读取走内存 Map（切换会话零磁盘等待），持久化走 Node 22 内置 SQLite 的 `session-cache.db`（WAL 模式，按 uuid 单行 upsert，已加入 `.gitignore`；若运行环境无 `node:sqlite` 自动回退 `session-cache.json`），服务重启后自动载入内存；中文翻译按 `sha256(rawEn)` 同步持久化在 `message_translations` 表，翻译过或自动复制过的助手回复以后直接读库返回中文，不再调用翻译模型；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
   - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
 
@@ -379,7 +379,7 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
 |---|---|---|
 | GET | `/api/sessions?refresh=1` | 在线状态 + 桌面/服务/额度 + 会话列表 + 当前会话（服务端缓存 2.5s） |
 | GET | `/api/sessions/:uuid/messages?refresh=1` | 某会话完整历史消息（assistant 附 `blocks/rawEn`；缓存 4s） |
-| POST | `/api/sessions/select` | `{uuid|query, withMessages?:true}`：在 `:99` 模拟人切换并返回会话（默认附带历史消息） |
+| POST | `/api/sessions/select` | `{uuid|query, withMessages?:true, fast?:true}`：`fast:true` 且命中缓存时毫秒级返回历史、后台切换 `:99` 窗口；否则同步切换并返回会话（默认附带历史消息） |
 | POST | `/api/translate-blocks` | `{text}`：Markdown 解析 + 现有翻译链 → 返回带 `zh*` 的 blocks |
 | POST | `/api/x99-new-chat` | 真实 `:99` 窗口 `Ctrl+N`，并把右侧切到新对话视图 |
 

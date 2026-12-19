@@ -2202,7 +2202,7 @@
         const r = await fetch("/api/sessions/select", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ uuid, source: "ui" }),
+          body: JSON.stringify({ uuid, source: "ui", fast: true }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
@@ -2220,8 +2220,12 @@
         } else {
           await loadConversation(d.uuid, { force: true, scrollBottom: true });
         }
-        const how = d.method === "search" ? "Ctrl+K 搜索" : `鼠标点击侧栏(${d.method || "click"})`;
-        convMetaEl.textContent = `${currentConversationMessages.length} 条消息 · 已通过${how}切换真实 :99 窗口`;
+        if (d.pendingWindowSwitch) {
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息 · 本地缓存已显示，真实 :99 窗口后台切换中…`;
+        } else {
+          const how = d.method === "search" ? "Ctrl+K 搜索" : `鼠标点击侧栏(${d.method || "click"})`;
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息 · 已通过${how}切换真实 :99 窗口`;
+        }
         setTimeout(() => fetchSessionsLocal(), 900);
       } catch (e) {
         convMetaEl.textContent = `切换真实 Claude 会话失败：${e.message}`;
@@ -2403,10 +2407,30 @@
     });
     es.addEventListener("session_active", (e) => {
       const d = JSON.parse(e.data);
+      if (viewingUuid && d.uuid && d.uuid !== viewingUuid) return;
       if (sessionsData) {
         sessionsData.activeUuid = d.uuid || null;
         sessionsData.activeTitle = d.title || null;
         renderSessionSidebar(sessionsData);
+      }
+    });
+    es.addEventListener("session_switch_result", (e) => {
+      let d;
+      try { d = JSON.parse(e.data); } catch { return; }
+      if (!d || !d.uuid) return;
+      if (viewingUuid && d.uuid !== viewingUuid) return;
+      if (d.ok) {
+        if (sessionsData) {
+          sessionsData.activeUuid = d.uuid;
+          sessionsData.activeTitle = d.title || sessionsData.activeTitle;
+          renderSessionSidebar(sessionsData);
+        }
+        if (currentConversationInfo && currentConversationInfo.uuid === d.uuid) {
+          const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已通过${d.method === "search" ? " Ctrl+K 搜索" : " :99 窗口点击"}同步`;
+        }
+      } else if (currentConversationInfo && currentConversationInfo.uuid === d.uuid) {
+        convMetaEl.textContent = `真实 :99 窗口切换失败：${d.error || "未知错误"}（当前显示本地缓存）`;
       }
     });
     es.addEventListener("session_history_updated", (e) => {

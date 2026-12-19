@@ -513,9 +513,11 @@ function inferActiveUuid(snap) {
 
 async function buildSessionsPayload(force = false) {
   const snap = await fetchClaudeSnapshot(force);
-  const activeUuid = inferActiveUuid(snap);
-  if (activeUuid || snap?.ok) activeSessionUuid = activeUuid;
-  const title = stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
+  const snapActiveUuid = inferActiveUuid(snap);
+  if (snapActiveUuid || snap?.ok) activeSessionUuid = snapActiveUuid;
+  const pendingActive = (windowSwitchBusy || pendingWindowSwitch) && activeWindowSwitchTargetUuid ? activeWindowSwitchTargetUuid : null;
+  const activeUuid = pendingActive || snapActiveUuid;
+  const title = pendingActive ? (activeWindowSwitchTargetTitle || "") : stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
   return {
     ok: !!snap?.ok,
     online: !!snap?.online,
@@ -547,8 +549,10 @@ async function buildLocalSessionsPayload() {
     sessionSnapshotCache.quota = local.quota || sessionSnapshotCache.quota;
   }
   const snap = sessionSnapshotCache;
-  const activeUuid = inferActiveUuid(snap);
-  const title = stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
+  const snapActiveUuid = inferActiveUuid(snap);
+  const pendingActive = (windowSwitchBusy || pendingWindowSwitch) && activeWindowSwitchTargetUuid ? activeWindowSwitchTargetUuid : null;
+  const activeUuid = pendingActive || snapActiveUuid;
+  const title = pendingActive ? (activeWindowSwitchTargetTitle || "") : stripClaudeWindowSuffix(snap?.desktop?.active_title || "");
   return {
     ok: !!snap?.ok,
     online: !!snap?.online,
@@ -702,6 +706,102 @@ async function fetchSessionMessagesEnriched(uuid, force = false) {
   return scheduleMessagesRefresh(uuid);
 }
 
+let windowSwitchBusy = false;
+let pendingWindowSwitch = null;
+let activeWindowSwitchTargetUuid = null;
+let activeWindowSwitchTargetTitle = null;
+let windowSwitchWaiters = [];
+
+function waitForWindowSwitchIdle() {
+  if (!windowSwitchBusy && !pendingWindowSwitch) return Promise.resolve();
+  return new Promise((resolve) => windowSwitchWaiters.push(resolve));
+}
+
+async function performWindowSwitch(conv, index, opts = {}) {
+  const r = await runWslCapture(
+    WSL_X99_SESSION_SCRIPT,
+    ["select", "--uuid", conv.uuid, "--title", conv.name, "--index", String(index)],
+    18000
+  );
+  const parsed = parseLastJsonLine(r.out);
+  if (!parsed || !parsed.ok) {
+    return {
+      ok: false,
+      uuid: conv.uuid,
+      title: conv.name,
+      error: parsed?.error || r.err || "模拟点击 Claude 侧栏失败",
+      expected: conv.name,
+      actual: parsed?.actual || null,
+      conversation: conv,
+    };
+  }
+  activeSessionUuid = conv.uuid;
+  if (sessionSnapshotCache) {
+    sessionSnapshotCache.desktop = {
+      ...(sessionSnapshotCache.desktop || {}),
+      active_title: parsed.title || `${conv.name} — Claude`,
+    };
+  }
+  const winTitle = parsed.title || `${conv.name} — Claude`;
+  broadcast("session_active", {
+    uuid: conv.uuid,
+    title: conv.name,
+    index,
+    method: parsed.method || "click",
+    windowTitle: winTitle,
+    source: opts.source || "select",
+    ts: Date.now(),
+  });
+  return {
+    ok: true,
+    uuid: conv.uuid,
+    title: conv.name,
+    index,
+    method: parsed.method || "click",
+    windowTitle: winTitle,
+    conversation: conv,
+  };
+}
+
+function enqueueBackgroundWindowSwitch(conv, index, opts = {}) {
+  // Coalesce rapid clicks: only the latest queued target needs to run after the current one.
+  pendingWindowSwitch = { conv, index, opts };
+  if (windowSwitchBusy) return;
+  windowSwitchBusy = true;
+  (async () => {
+    while (pendingWindowSwitch) {
+      const job = pendingWindowSwitch;
+      pendingWindowSwitch = null;
+      activeWindowSwitchTargetUuid = job.conv.uuid;
+      activeWindowSwitchTargetTitle = job.conv.name;
+      try {
+        const out = await performWindowSwitch(job.conv, job.index, job.opts);
+        broadcast("session_switch_result", { ...out, background: true, ts: Date.now() });
+        if (out.ok) {
+          const entry = sessionMessagesCache.get(job.conv.uuid);
+          if (entry?.data && !entry.refreshing && Date.now() - (entry.at || 0) > 2000) {
+            scheduleMessagesRefresh(job.conv.uuid).catch(() => {});
+          }
+        }
+      } catch (e) {
+        broadcast("session_switch_result", { ok: false, uuid: job.conv.uuid, title: job.conv.name, error: e.message, background: true, ts: Date.now() });
+      } finally {
+        if (!pendingWindowSwitch) {
+          activeWindowSwitchTargetUuid = null;
+          activeWindowSwitchTargetTitle = null;
+        }
+      }
+    }
+  })().finally(() => {
+    windowSwitchBusy = false;
+    activeWindowSwitchTargetUuid = null;
+    activeWindowSwitchTargetTitle = null;
+    const ws = windowSwitchWaiters;
+    windowSwitchWaiters = [];
+    ws.forEach((resolve) => resolve());
+  });
+}
+
 async function selectClaudeSessionByQuery(query, opts = {}) {
   // Reuse a recent conversation-list snapshot to avoid an extra claude.ai API call on every click.
   let snap = sessionSnapshotCache && Date.now() - sessionSnapshotAt < 90000 ? sessionSnapshotCache : null;
@@ -716,49 +816,31 @@ async function selectClaudeSessionByQuery(query, opts = {}) {
   }
   if (!conv) return { ok: false, error: `未找到匹配的会话：${query}` };
   const index = list.findIndex((c) => c.uuid === conv.uuid);
+  const wantMessages = opts.withMessages === true;
+
+  // Fast UI path: return cached history immediately (memory-only, ms level) and click the
+  // real :99 window in the background. CLI / explicit sync callers keep the old blocking behavior.
+  const cachedEntry = sessionMessagesCache.get(conv.uuid);
+  if (opts.fast === true && wantMessages && cachedEntry?.data && Array.isArray(cachedEntry.data.messages)) {
+    enqueueBackgroundWindowSwitch(conv, index, opts);
+    return {
+      ok: true,
+      uuid: conv.uuid,
+      title: conv.name,
+      index,
+      method: "cache",
+      windowTitle: `${conv.name} — Claude`,
+      pendingWindowSwitch: true,
+      conversation: conv,
+      messages: cachedEntry.data.messages,
+    };
+  }
+
   // The AT-SPI reader only sees the currently displayed conversation, so history
   // is read after the real sidebar click/search has switched the window.
-  const wantMessages = opts.withMessages === true;
-  const r = await runWslCapture(
-    WSL_X99_SESSION_SCRIPT,
-    ["select", "--uuid", conv.uuid, "--title", conv.name, "--index", String(index)],
-    18000
-  );
-  const parsed = parseLastJsonLine(r.out);
-  if (!parsed || !parsed.ok) {
-    return {
-      ok: false,
-      error: parsed?.error || r.err || "模拟点击 Claude 侧栏失败",
-      expected: conv.name,
-      actual: parsed?.actual || null,
-      conversation: conv,
-    };
-  }
-  activeSessionUuid = conv.uuid;
-  if (sessionSnapshotCache) {
-    sessionSnapshotCache.desktop = {
-      ...(sessionSnapshotCache.desktop || {}),
-      active_title: parsed.title || `${conv.name} — Claude`,
-    };
-  }
-  broadcast("session_active", {
-    uuid: conv.uuid,
-    title: conv.name,
-    index,
-    method: parsed.method || "click",
-    windowTitle: parsed.title || `${conv.name} — Claude`,
-    source: opts.source || "select",
-    ts: Date.now(),
-  });
-  const out = {
-    ok: true,
-    uuid: conv.uuid,
-    title: conv.name,
-    index,
-    method: parsed.method || "click",
-    windowTitle: parsed.title || `${conv.name} — Claude`,
-    conversation: conv,
-  };
+  const sw = await performWindowSwitch(conv, index, opts);
+  if (!sw.ok) return sw;
+  const out = { ...sw };
   if (wantMessages) {
     const md = await fetchSessionMessagesEnriched(conv.uuid, false).catch((e) => ({ ok: false, error: e.message, messages: null }));
     if (md && md.ok) out.messages = md.messages || [];
@@ -2112,6 +2194,7 @@ const server = http.createServer(async (req, res) => {
         const sel = await selectClaudeSessionByQuery(String(query), {
           source: parsed.source || "ui",
           withMessages: parsed.withMessages !== false,
+          fast: parsed.fast === true || parsed.deferWindowSwitch === true,
         });
         if (!sel.ok) {
           res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
@@ -2268,6 +2351,7 @@ const server = http.createServer(async (req, res) => {
     req.resume();
     req.on("end", async () => {
       try {
+        await waitForWindowSwitchIdle();
         const r = await runWslCapture(WSL_X99_SESSION_SCRIPT, ["new"], 12000);
         const parsed = parseLastJsonLine(r.out);
         activeSessionUuid = null;
@@ -2771,6 +2855,7 @@ const server = http.createServer(async (req, res) => {
 
         await agentBridge.enqueueExclusive(async () => {
           try {
+            await waitForWindowSwitchIdle();
             isBusy = true;
             setStatus("translating", "正在智能识别代码块并做美式母语改写...");
             const enText = await rewriteOutgoingSmart(text);

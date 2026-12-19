@@ -281,21 +281,27 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
 let sessionCacheDb = null;
 let sessionCacheUpsertStmt = null;
 let translationUpsertStmt = null;
+let titleTranslationUpsertStmt = null;
 const translationCache = new Map(); // sha256(rawEn) -> blocks (Chinese translations persisted across restarts)
 const autoTranslatingHashes = new Set(); // 避免同一回复被 SSE 同步与手动翻译重复提交
+const titleTranslationCache = new Map(); // sha256(rawTitle) -> { rawTitle, zhTitle }
+const autoTranslatingTitleHashes = new Set();
 
 function initSessionCacheDb() {
   if (sessionCacheDb) return true;
   try {
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(SESSION_CACHE_DB);
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_translations (raw_hash TEXT PRIMARY KEY, raw_en TEXT NOT NULL, blocks TEXT NOT NULL, saved_at INTEGER NOT NULL)");
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_translations (raw_hash TEXT PRIMARY KEY, raw_en TEXT NOT NULL, blocks TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS session_title_translations (title_hash TEXT PRIMARY KEY, raw_title TEXT NOT NULL, zh_title TEXT NOT NULL, saved_at INTEGER NOT NULL)");
     sessionCacheDb = db;
     sessionCacheUpsertStmt = db.prepare(
       "INSERT INTO session_history(uuid, saved_at, data) VALUES(?, ?, ?) ON CONFLICT(uuid) DO UPDATE SET saved_at=excluded.saved_at, data=excluded.data"
     );
     translationUpsertStmt = db.prepare(
       "INSERT INTO message_translations(raw_hash, raw_en, blocks, saved_at) VALUES(?, ?, ?, ?) ON CONFLICT(raw_hash) DO UPDATE SET raw_en=excluded.raw_en, blocks=excluded.blocks, saved_at=excluded.saved_at"
+    );
+    titleTranslationUpsertStmt = db.prepare(
+      "INSERT INTO session_title_translations(title_hash, raw_title, zh_title, saved_at) VALUES(?, ?, ?, ?) ON CONFLICT(title_hash) DO UPDATE SET raw_title=excluded.raw_title, zh_title=excluded.zh_title, saved_at=excluded.saved_at"
     );
     return true;
   } catch (e) {
@@ -335,6 +341,7 @@ function applyTranslationToCachedSessions(rawEn, blocks) {
       ok: true,
       uuid,
       name: entry.data.name || "",
+      nameZh: entry.data.nameZh || getCachedTitleTranslation(entry.data.name || ""),
       delta: true,
       op: "update",
       updates,
@@ -356,6 +363,119 @@ function saveTranslationBlocks(rawEn, blocks) {
   applyTranslationToCachedSessions(text, blocks);
 }
 
+// ---------- 会话标题翻译（持久化到 SQLite，随会话列表一起返回 nameZh） ----------
+function titleTranslationHash(rawTitle) {
+  return translationHash("title-v2:" + String(rawTitle || "").trim());
+}
+
+function getCachedTitleTranslation(rawTitle) {
+  const raw = String(rawTitle || "").trim();
+  if (!raw) return "";
+  const hit = titleTranslationCache.get(titleTranslationHash(raw));
+  return hit?.zhTitle || "";
+}
+
+function titleNeedsTranslation(rawTitle) {
+  const raw = String(rawTitle || "").trim();
+  if (raw.length < 2) return false;
+  if (/^(claude|new chat|new conversation|new session|untitled)$/i.test(raw)) return false;
+  const latin = (raw.match(/[A-Za-z]/g) || []).length;
+  const cjk = (raw.match(/[\u3400-\u9fff]/g) || []).length;
+  return latin >= 2 && cjk === 0;
+}
+
+function applyTitleTranslationToCachedSnapshot(rawTitle, zhTitle) {
+  const snap = sessionSnapshotCache;
+  if (!snap || !Array.isArray(snap.conversations)) return;
+  const raw = String(rawTitle || "").trim();
+  const zh = String(zhTitle || "").trim();
+  if (!raw || !zh) return;
+  const updates = [];
+  for (const c of snap.conversations) {
+    if (!c || String(c.name || "").trim() !== raw) continue;
+    if (c.nameZh === zh) continue;
+    c.nameZh = zh;
+    updates.push({ uuid: c.uuid, name: c.name, nameZh: zh });
+  }
+  if (updates.length) {
+    broadcast("session_titles_updated", { ok: true, updates });
+  }
+}
+
+function saveTitleTranslation(rawTitle, zhTitle) {
+  const raw = String(rawTitle || "").trim();
+  const zh = String(zhTitle || "").trim();
+  if (!raw || !zh) return;
+  const hash = titleTranslationHash(raw);
+  titleTranslationCache.set(hash, { rawTitle: raw, zhTitle: zh });
+  if (titleTranslationUpsertStmt) {
+    try { titleTranslationUpsertStmt.run(hash, raw, zh, Date.now()); } catch (e) {
+      console.warn(`[session-cache] save title translation failed: ${e.message}`);
+    }
+  }
+  applyTitleTranslationToCachedSnapshot(raw, zh);
+}
+
+function decorateConversationsWithTitles(list) {
+  return (list || []).map((c) => {
+    if (!c) return c;
+    const zh = getCachedTitleTranslation(c.name);
+    return zh ? { ...c, nameZh: zh } : c;
+  });
+}
+
+async function translateTitleToZh(raw) {
+  const cfg = loadConfig();
+  // 标题很短，优先用 LLM 保证措辞自然（Anthropic/论文/流程等不被 MT 直译错）
+  try {
+    const out = await callLLMRaw(
+      "你是 Claude 会话标题翻译器。把用户给出的英文会话标题翻译成简洁、自然、地道的简体中文。保留产品名、专有名词和常见技术缩写；不要解释，不要加引号，只输出一行译文。",
+      raw,
+      cfg,
+      0.08
+    );
+    const clean = String(out || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || "";
+    if (clean) return clean.replace(/^[“"'‘]+|[”"'’]+$/g, "").trim();
+  } catch (e) {
+    console.warn(`[title-translate] LLM 标题翻译失败，回退 MT: ${e.message}`);
+  }
+  return await translateText(raw, "zh-CN");
+}
+
+function scheduleTitleTranslations(conversations) {
+  const seen = new Set();
+  const queue = [];
+  for (const c of conversations || []) {
+    const raw = String(c?.name || "").trim();
+    if (!titleNeedsTranslation(raw)) continue;
+    const hash = titleTranslationHash(raw);
+    if (seen.has(hash) || titleTranslationCache.has(hash) || autoTranslatingTitleHashes.has(hash)) continue;
+    seen.add(hash);
+    queue.push(raw);
+  }
+  if (!queue.length) return;
+  const workers = Math.min(3, queue.length);
+  for (let w = 0; w < workers; w++) {
+    (async () => {
+      while (queue.length) {
+        const raw = queue.shift();
+        const hash = titleTranslationHash(raw);
+        if (!raw || titleTranslationCache.has(hash) || autoTranslatingTitleHashes.has(hash)) continue;
+        autoTranslatingTitleHashes.add(hash);
+        try {
+          const zh = await translateTitleToZh(raw);
+          const clean = String(zh || "").trim().replace(/^[“"'‘]+|[”"'’]+$/g, "").trim();
+          if (clean) saveTitleTranslation(raw, clean);
+        } catch (e) {
+          console.warn(`[title-translate] 标题翻译失败: ${raw.slice(0, 48)}: ${e.message}`);
+        } finally {
+          autoTranslatingTitleHashes.delete(hash);
+        }
+      }
+    })();
+  }
+}
+
 function loadSessionCache() {
   let dbOk = false;
   try {
@@ -375,6 +495,12 @@ function loadSessionCache() {
           const blocks = JSON.parse(row.blocks);
           if (Array.isArray(blocks) && blocks.length) translationCache.set(row.raw_hash, { rawEn: row.raw_en, blocks });
         } catch {}
+      }
+      const ttrows = sessionCacheDb.prepare("SELECT title_hash, raw_title, zh_title FROM session_title_translations").all();
+      for (const row of ttrows) {
+        if (row?.title_hash && row?.raw_title && row?.zh_title) {
+          titleTranslationCache.set(row.title_hash, { rawTitle: row.raw_title, zhTitle: row.zh_title });
+        }
       }
       // Ensure historical messages already have their saved Chinese translation rendered.
       for (const [uuid, entry] of sessionMessagesCache) {
@@ -466,8 +592,18 @@ async function fetchClaudeSnapshot(force = false) {
       const r = await runWslCapture(WSL_A11Y_SCRIPT, ["snapshot"], 12000);
       const data = parseLastJsonLine(r.out);
       if (!data || !data.ok) throw new Error(data?.error || r.err || "x99-a11y.py snapshot 无有效输出");
+      // 侧栏瞬时不可读（如 Claude 窗口正在切换/弹窗）时不要用空列表覆盖已有会话；
+      // 真正删除全部会话后窗口标题会变成 New chat / Claude，此时允许列表清空。
+      const prev = sessionSnapshotCache;
+      const newList = Array.isArray(data.conversations) ? data.conversations : [];
+      const activeTitle = stripClaudeWindowSuffix(data.desktop?.active_title || "");
+      const activeIsConversation = activeTitle && !/^(claude|new chat|new conversation|new session)$/i.test(activeTitle);
+      if (prev && Array.isArray(prev.conversations) && prev.conversations.length && !newList.length && activeIsConversation) {
+        data.conversations = prev.conversations;
+      }
       sessionSnapshotCache = data;
       sessionSnapshotAt = Date.now();
+      scheduleTitleTranslations(data.conversations || []);
       return data;
     } catch (e) {
       if (sessionSnapshotCache) {
@@ -534,11 +670,15 @@ async function buildSessionsPayload(force = false) {
     quota: snap?.quota || {},
     activeUuid,
     activeTitle: title || null,
-    conversations: snap?.conversations || [],
+    conversations: decorateConversationsWithTitles(snap?.conversations || []),
   };
 }
 
 async function buildLocalSessionsPayload() {
+  // 定期重新读取 :99 的真实侧栏，保证 Claude 中删除/新增的会话能同步过来
+  if (!sessionSnapshotCache || Date.now() - sessionSnapshotAt > 2500) {
+    await fetchClaudeSnapshot(true);
+  }
   if (!sessionSnapshotCache) return buildSessionsPayload(false);
   const lr = await runWslCapture(WSL_CLAUDE_API_SCRIPT, ["local"], 8000);
   const local = parseLastJsonLine(lr.out);
@@ -571,7 +711,7 @@ async function buildLocalSessionsPayload() {
     quota: snap?.quota || {},
     activeUuid,
     activeTitle: title || null,
-    conversations: snap?.conversations || [],
+    conversations: decorateConversationsWithTitles(snap?.conversations || []),
   };
 }
 
@@ -650,6 +790,7 @@ async function readSessionMessagesFromA11y(uuid, conv) {
     ok: true,
     uuid: raw.uuid || uuid,
     name: raw.name || conv?.name || "",
+    nameZh: getCachedTitleTranslation(raw.name || conv?.name || "") || undefined,
     updated_at: raw.updated_at || null,
     created_at: raw.created_at || null,
     model: raw.model || null,
@@ -657,6 +798,7 @@ async function readSessionMessagesFromA11y(uuid, conv) {
     messages: merged,
     source: "a11y",
   };
+  scheduleTitleTranslations([{ uuid: data.uuid, name: data.name }]);
   const newSig = sessionMessagesSig(data);
   const changed = !!(entry.data && entry.sig && entry.sig !== newSig);
   const delta = changed ? buildHistoryDelta(prevMessages, merged) : null;
@@ -786,6 +928,7 @@ function scheduleMessagesRefresh(uuid) {
           ok: true,
           uuid,
           name: data.name || "",
+          nameZh: data.nameZh || "",
           updated_at: data.updated_at || null,
           created_at: data.created_at || null,
           model: data.model || null,
@@ -977,6 +1120,7 @@ async function selectClaudeSessionByQuery(query, opts = {}) {
       ok: true,
       uuid: conv.uuid,
       title: conv.name,
+      nameZh: getCachedTitleTranslation(conv.name) || undefined,
       index,
       method: "cache",
       windowTitle: `${conv.name} — Claude`,
@@ -990,7 +1134,7 @@ async function selectClaudeSessionByQuery(query, opts = {}) {
   // is read after the real sidebar click/search has switched the window.
   const sw = await performWindowSwitch(conv, index, opts);
   if (!sw.ok) return sw;
-  const out = { ...sw };
+  const out = { ...sw, nameZh: getCachedTitleTranslation(conv.name) || undefined };
   if (wantMessages) {
     const md = await fetchSessionMessagesEnriched(conv.uuid, false).catch((e) => ({ ok: false, error: e.message, messages: null }));
     if (md && md.ok) out.messages = md.messages || [];

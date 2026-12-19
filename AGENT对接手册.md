@@ -195,7 +195,7 @@ console.log(data.choices[0].message.content);
 | `/api/agent/ask` | `POST` | `prompt`（必填）、`newChat`（bool）、`session`（可选：标题子串 / uuid / `#序号`，发送前先切换 `:99` 真实会话，与 `newChat` 互斥）、`returnZh`（bool）、`preferFreeMt`（bool，默认 `true`）、`speed`（`"slow"` \| `"natural"` \| `"fast"`，默认 `"fast"`）、`timeoutMs`（`15000`~`300000`，默认 `180000`）、`syncUi`（bool，默认 `true`） | `ok`, `reply`, `replyEn`, `replyZh`（仅 `returnZh=true` 时返回）, `promptEn`, `stats`, `queueWaitMs`, `elapsedMs` |
 | `/api/agent/new-chat` | `POST` | 无需请求体 | `{ "ok": true }` |
 | `/api/agent/translate-preview` | `POST` | `prompt`、`preferFreeMt`（默认 `true`） | `{ "ok": true, "promptEn": "...", "stats": { ... } }` |
-| `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s） | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]` |
+| `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s）；`?local=1` 会刷新真实侧栏快照并同步删除/新增 | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]`（`name` 原文、`nameZh` 中文标题） |
 | `/api/sessions/:uuid/messages` | `GET` | `?refresh=1` 强制刷新（默认缓存 4s） | `messages[]`（assistant 附 `blocks`、`rawEn`） |
 | `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`），`fast`/`deferWindowSwitch`（bool，命中缓存时立即内存返回历史并后台切真实 `:99` 窗口） | `ok`, `uuid`, `title`, `method`（`cache`/`click`/`search`）, `pendingWindowSwitch`, `messages[]` |
 | `/api/reply-mode` | `POST` | `mode`：`off`（关闭，仅 SSE 自动同步，默认）/ `auto-copy` / `vision` / `rapid+llm` / `rapid`（互斥单选） | `{ "ok": true, "replyMode": "..." }` |
@@ -204,7 +204,7 @@ console.log(data.choices[0].message.content);
 
 > :99 全局操作锁：涉及真实 `:99` 交互的接口同一时间只允许一个执行；并发请求最多等待 3 秒，超时返回 HTTP `423` 和 `{"ok":false,"code":"X99_BUSY","error":"..."}`。
 
-> 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`x99-a11y.py watch` 通过 AT-SPI 事件触发新回复检测（7 秒轮询兜底）。`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式），命中缓存时 `fast:true` 毫秒级返回；SSE 同步到的新英文助手回复会先推原文，再后台自动翻译并通过 `session_history_updated` 的 `delta:true, op:"update"` 增量原地替换中文。
+> 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`x99-a11y.py watch` 通过 AT-SPI 事件触发新回复检测（7 秒轮询兜底）。`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式），命中缓存时 `fast:true` 毫秒级返回；SSE 同步到的新英文助手回复会先推原文，再后台自动翻译并通过 `session_history_updated` 的 `delta:true, op:"update"` 增量原地替换中文。会话标题同样自动翻译并持久化到 `session_title_translations` 表，翻译完成通过 SSE `session_titles_updated` 推送 `{uuid, name, nameZh}`；CLI/脚本请继续用原文 `name` 或 `uuid` 选择会话。
 
 ---
 

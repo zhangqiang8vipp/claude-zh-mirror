@@ -392,3 +392,24 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
 - `claude-us --select <标题子串|uuid 前缀|#序号|数字>`：仅切换真实 Claude 窗口后退出。
 - `claude-us -s/--session <...> "问题"`：把 `session` 传给 `/api/agent/ask`，服务端在拟人输入之前先 `selectSessionByQuery`（与 `-n` 冲突会报错）；OpenAI `/v1/chat/completions` 同样支持 `session` 字段。
 - 实测（本机真机）：右侧点击 `U.S. domestic news briefing` → 真实 `:99` 鼠标点击切换成功、右侧显示 2 条消息；点击 `C++20 routing solver V1 optimization` 切回成功（4 条消息）；`Ctrl+K` 搜索路径在强制 `--index 9` 时兜底成功；翻译按钮将 `I'll pull the latest U.S. domestic headlines first…` 译成 `我会先调出最新的美国国内头条新闻，然后根据我找到的内容写简报。` 并可切回原文；`claude-us --list-sessions` 与 `--select 5` 均正常。
+
+### 6. 自动化回归测试
+
+以后改完 WSL 拟人控制核心或常驻服务，直接运行：
+
+```powershell
+tests\run-x99-tests.bat
+```
+
+或在 WSL 内：
+
+```bash
+bash /mnt/d/ai/mirror-ui/tests/run-x99-tests.sh
+```
+
+测试位于 `tests/test_x99_human.py`（纯标准库 `unittest`，不操作真实 `:99` 窗口、不发送消息），约 0.6 秒跑完，覆盖：
+
+- Sigma-Lognormal 进度曲线与 Fitts 时长下限/单调性；
+- 对数正态打字 + 邻键误触、同键双击、相邻字母颠倒三种自纠路径，最终文本必须逐字一致；
+- 虚拟时钟下 400 次鼠标轨迹仿真，内部验收评分必须 ≥95（落点准确率、曲率、Fitts 相关性、小目标长距离校正率、采样节拍、瞬时速度与大跳变检查）；
+- 常驻服务回归：`/health` 不再泄漏 `ACTION_LOCK`，health 后连续 `/select`、`/type` 正常，执行期间 `busy` 状态准确，core 抛异常也能释放锁。

@@ -2415,6 +2415,70 @@
       if (!d || !d.ok || !d.uuid || d.uuid !== viewingUuid || sessionSwitching || sessionLoadingUuid) return;
       const nearBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 120;
       const prevTop = chatScroll.scrollTop;
+      const syncMeta = () => {
+        if (d.name && currentConversationInfo) currentConversationInfo.name = d.name;
+        if (d.updated_at && currentConversationInfo) currentConversationInfo.updated_at = d.updated_at;
+        const updated = currentConversationInfo?.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+        convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+      };
+      // Sparse delta: translation of one existing message updated in place.
+      if (d.delta && d.op === "update" && Array.isArray(d.updates)) {
+        for (const up of d.updates) {
+          const idx = Number(up.index);
+          const msg = currentConversationMessages[idx];
+          if (!msg || !up.message || msg.role !== up.message.role) continue;
+          msg.blocks = up.message.blocks || msg.blocks;
+          if (up.message.rawEn) msg.rawEn = up.message.rawEn;
+          if (msg._dom && msg._dom.isConnected && msg.role === "assistant") {
+            const nn = renderAssistantBlocks(msg);
+            msg._dom.replaceWith(nn);
+            msg._dom = nn;
+          } else {
+            renderConversation({ ...(currentConversationInfo || {}), uuid: viewingUuid, messages: currentConversationMessages }, { scrollBottom: false });
+            chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
+          }
+        }
+        syncMeta();
+        return;
+      }
+      // Sparse delta: usually only newly appended reply messages.
+      if (d.delta && Array.isArray(d.messages) && (d.op === "append" || d.op === "replace")) {
+        const start = Number.isInteger(d.startIndex) ? d.startIndex : (d.op === "append" ? currentConversationMessages.length : 0);
+        const oldMsgs = currentConversationMessages;
+        if (d.op === "append" && start === oldMsgs.length) {
+          const ce = chatList.querySelector(".conv-empty");
+          if (ce) ce.remove();
+          for (const m of d.messages) {
+            oldMsgs.push(m);
+            appendMessage(m, { noScroll: true });
+          }
+        } else {
+          const next = oldMsgs.slice(0, start);
+          (d.messages || []).forEach((m, i) => {
+            const old = oldMsgs[start + i];
+            if (old && old.role === m.role) {
+              if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
+                if (!blocksHaveZh(m.blocks) && old.blocks && blocksHaveZh(old.blocks)) m.blocks = old.blocks;
+                if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
+              } else if (m.role === "user" && old.enText && m.enText && old.enText.trim() === m.enText.trim()) {
+                if (old.zhText) m.zhText = old.zhText;
+                m.enText = old.enText;
+              }
+            }
+            next.push(m);
+          });
+          renderConversation({
+            ...(currentConversationInfo || {}),
+            uuid: viewingUuid,
+            name: d.name || currentConversationInfo?.name,
+            messages: next,
+          }, { scrollBottom: false });
+        }
+        syncMeta();
+        chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
+        return;
+      }
+      // Backward-compatible full snapshot handler (no longer sent by current backend).
       const oldMsgs = Array.isArray(currentConversationMessages) ? currentConversationMessages : [];
       if (Array.isArray(d.messages)) {
         d.messages.forEach((m, i) => {

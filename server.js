@@ -960,11 +960,12 @@ let lastClipboard = "";
 let ignoreNextClipboard = "";
 let autoWatch = true;
 let wslOnly = true;
-let replyMode = "auto-copy"; // 与 :99 回复获取方式互斥：auto-copy | vision | rapid+llm | rapid
+let replyMode = "off"; // 与 :99 回复获取方式互斥：off（仅 SSE 自动同步）| auto-copy | vision | rapid+llm | rapid
+const VALID_REPLY_MODES = ["off", "auto-copy", "vision", "rapid+llm", "rapid"];
 {
   const cfg = loadConfig();
   const savedMode = cfg?.uiState?.replyMode;
-  if (["auto-copy", "vision", "rapid+llm", "rapid"].includes(savedMode)) replyMode = savedMode;
+  if (VALID_REPLY_MODES.includes(savedMode)) replyMode = savedMode;
 }
 
 // ---------- Global :99 Action Lock (3s acquire timeout) ----------
@@ -2874,9 +2875,9 @@ const server = http.createServer(async (req, res) => {
     req.on("end", () => {
       try {
         const { mode } = JSON.parse(body || "{}");
-        if (!["auto-copy", "vision", "rapid+llm", "rapid"].includes(mode)) {
+        if (!VALID_REPLY_MODES.includes(mode)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 auto-copy / vision / rapid+llm / rapid" }));
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 off / auto-copy / vision / rapid+llm / rapid" }));
         }
         replyMode = mode;
         if (replyMode !== "auto-copy") stopActiveAutoCopy();
@@ -2983,7 +2984,7 @@ const server = http.createServer(async (req, res) => {
     req.on("end", () => {
       try {
         const patch = JSON.parse(body || "{}");
-        if (patch && typeof patch.replyMode === "string" && ["auto-copy", "vision", "rapid+llm", "rapid"].includes(patch.replyMode)) {
+        if (patch && typeof patch.replyMode === "string" && VALID_REPLY_MODES.includes(patch.replyMode)) {
           replyMode = patch.replyMode;
           if (replyMode !== "auto-copy") stopActiveAutoCopy();
         }
@@ -3072,7 +3073,8 @@ const server = http.createServer(async (req, res) => {
                 setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
                 triggerBgX99AutoCopy("wait");
               } else {
-                setStatus("connected", autoSend ? "已后台无感输入并发送！左上角按当前「回复获取方式」读取回复" : "已后台无感敲入 :99 输入框");
+                const replyHint = replyMode === "off" ? "右侧会话由 SSE 自动同步" : "左上角按当前「回复获取方式」读取回复";
+                setStatus("connected", autoSend ? `已后台无感输入并发送！${replyHint}` : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
               setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");

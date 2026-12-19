@@ -1254,13 +1254,14 @@
                   <label class="mini-toggle" title="敲完自动按回车发送">
                     <input id="autoSendChk" type="checkbox" checked />自动发送
                   </label>
-                  <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启）">
-                    <option value="auto-copy" selected>📋 自动复制回传</option>
+                  <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启；默认关闭走 SSE 会话同步）">
+                    <option value="off" selected>🚫 关闭（仅用 SSE 自动同步）</option>
+                    <option value="auto-copy">📋 自动复制回传</option>
                     <option value="vision">👁️ 静默读屏·视觉</option>
                     <option value="rapid+llm">🧩 OCR整理·本地</option>
                     <option value="rapid">🔤 纯OCR·Rapid</option>
                   </select>
-                  <button id="replyFetchBtn" class="mini-toggle" type="button" title="立即执行当前回复获取方式">📋 立即复制</button>
+                  <button id="replyFetchBtn" class="mini-toggle" type="button" title="回复获取已关闭；右侧会话由 SSE 自动同步">🚫 已关闭</button>
                   <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
                   <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
                 </div>
@@ -1697,21 +1698,24 @@
     // Toggles & Settings Modal (All Persisted!)
     const isNativeShell = !!(window.chrome && window.chrome.webview);
     const REPLY_MODES = {
-      "auto-copy": { label: "📋 立即复制", busy: "⏳ 复制中...", path: "/api/auto-copy-now", title: "立即滚到底并拟人点击复制最新回复" },
+      off: { label: "🚫 已关闭", busy: "⏳ 读取中...", path: null, title: "回复获取已关闭；右侧会话由 SSE 自动同步" },
+      "auto-copy": { label: "📋 立即复制", busy: "⏳ 复制中...", path: "/api/auto-copy-now", title: "立即滚到底并拟人点击复制最新回复（旧方式，可选）" },
       vision: { label: "👁️ 静默读屏", busy: "⏳ 读屏中...", path: "/api/ocr-read?engine=vision", title: "滚动截长图（只裁回复正文）→ 视觉模型还原 Markdown" },
       "rapid+llm": { label: "🧩 OCR整理", busy: "⏳ 整理中...", path: "/api/ocr-read?engine=rapid%2Bllm", title: "滚动截长图（只裁回复正文）→ RapidOCR + 语言模型整理 Markdown" },
       rapid: { label: "🔤 纯OCR", busy: "⏳ 识别中...", path: "/api/ocr-read?engine=rapid", title: "滚动截长图（只裁回复正文）→ 纯本地 RapidOCR 识别" },
     };
     function currentReplyMode() {
-      return REPLY_MODES[replyModeSelect.value] ? replyModeSelect.value : "auto-copy";
+      return REPLY_MODES[replyModeSelect.value] ? replyModeSelect.value : "off";
     }
     function isAutoCopyMode() {
       return currentReplyMode() === "auto-copy";
     }
     function updateReplyModeUi() {
-      const m = REPLY_MODES[currentReplyMode()];
+      const mode = currentReplyMode();
+      const m = REPLY_MODES[mode];
       replyFetchBtn.textContent = m.label;
       replyFetchBtn.title = m.title;
+      replyFetchBtn.disabled = mode === "off" || x99UiBusy;
     }
     function applyWatchMode(autoWatch, wslOnly) {
       watchModeSelect.value = !autoWatch ? "off" : (wslOnly ? "wsl-only" : "all");
@@ -1725,7 +1729,7 @@
       document.body.classList.toggle("x99-busy", x99UiBusy);
       for (const id of X99_ACTION_BTN_IDS) {
         const el = document.getElementById(id);
-        if (el) el.disabled = x99UiBusy;
+        if (el) el.disabled = x99UiBusy || (id === "replyFetchBtn" && currentReplyMode() === "off");
       }
     }
     async function x99ActionFetch(url, options) {
@@ -1760,6 +1764,7 @@
           winH: Math.round(window.outerHeight),
         };
         const payload = {
+          prefVersion: 2,
           ...geom,
           mode: modeSelect.value,
           speed: speedSelect.value,
@@ -1789,8 +1794,7 @@
       if (p.mode) modeSelect.value = p.mode;
       if (p.speed) speedSelect.value = p.speed;
       if (typeof p.autoSend === "boolean") autoSendChk.checked = p.autoSend;
-      if (p.replyMode && REPLY_MODES[p.replyMode]) replyModeSelect.value = p.replyMode;
-      else if (typeof p.autoCopy === "boolean") replyModeSelect.value = p.autoCopy ? "auto-copy" : "vision";
+      if ((p.prefVersion || 0) >= 2 && p.replyMode && REPLY_MODES[p.replyMode]) replyModeSelect.value = p.replyMode;
       updateReplyModeUi();
       if (typeof p.bilingual === "boolean") {
         document.body.classList.toggle("bilingual", p.bilingual);
@@ -2642,6 +2646,7 @@
     async function runReplyFetch() {
       if (replyFetchBtn.disabled || x99UiBusy) return;
       const mode = currentReplyMode();
+      if (mode === "off") return;
       const meta = REPLY_MODES[mode];
       replyFetchBtn.disabled = true;
       replyFetchBtn.textContent = meta.busy;

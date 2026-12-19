@@ -198,7 +198,7 @@ console.log(data.choices[0].message.content);
 | `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s） | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]` |
 | `/api/sessions/:uuid/messages` | `GET` | `?refresh=1` 强制刷新（默认缓存 4s） | `messages[]`（assistant 附 `blocks`、`rawEn`） |
 | `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`），`fast`/`deferWindowSwitch`（bool，命中缓存时立即内存返回历史并后台切真实 `:99` 窗口） | `ok`, `uuid`, `title`, `method`（`cache`/`click`/`search`）, `pendingWindowSwitch`, `messages[]` |
-| `/api/reply-mode` | `POST` | `mode`：`auto-copy` / `vision` / `rapid+llm` / `rapid`（互斥单选） | `{ "ok": true, "replyMode": "..." }` |
+| `/api/reply-mode` | `POST` | `mode`：`off`（关闭，仅 SSE 自动同步，默认）/ `auto-copy` / `vision` / `rapid+llm` / `rapid`（互斥单选） | `{ "ok": true, "replyMode": "..." }` |
 | `/api/watch-mode` | `POST` | `mode`：`wsl-only` / `all` / `off`（互斥单选） | `{ "ok": true, "autoWatch": true/false, "wslOnly": true/false }` |
 | `/api/translate-blocks` | `POST` | `text`（Markdown 原文） | `{ "ok": true, "blocks": [...] }`（含 `zhLead/zhBody`） |
 

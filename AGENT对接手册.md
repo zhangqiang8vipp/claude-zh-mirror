@@ -22,8 +22,8 @@ Windows 调用方（CLI / HTTP / MCP）
       - 中英/代码混排：保留代码块、行内代码、URL、路径、英文句段，仅将中文短语与含中文整句送往翻译并在原位拼接
    │
    ▼  3. （可选）新开对话 + 拟人送入 :99 输入框
-      - 若传了 `-n` / `newChat: true` / `claude-desktop-us-new`，先对 :99 发送 Ctrl+N
-      - 调用后台拟人输入/粘贴脚本将组装好的英文送入 :99 中的 Claude Desktop 并回车
+      - 若传了 `-n` / `newChat: true` / `claude-desktop-us-new`，先对 :99 调用常驻服务 `/new`（Ctrl+N）
+      - 优先调用 WSL 常驻拟人控制服务 `x99-control.py`（Fitts + Sigma-Lognormal 鼠标轨迹、对数正态击键与自纠）送入英文并回车；daemon 不可用时自动回退旧脚本
    │
    ▼  4. 等待流式输出结束并点击官方 Copy 图标
       - 后台启动 WSL 内 `x99-auto-copy.py wait`
@@ -134,7 +134,7 @@ $res.elapsedMs         # 本次端到端总耗时（毫秒）
 - **模型列表（`GET /v1/models`）**：
   - `claude-desktop-us`：在当前 `:99` 会话继续对话
   - `claude-desktop-us-new`：先执行 `Ctrl+N` 新建会话再提问
-- **额外扩展参数**：请求体可附带 `"new_chat": true`、`"return_zh": true`、`"stream": true/false`；非流式响应还额外带有 `claude_zh_stats` 字段。
+- **额外扩展参数**：请求体可附带 `"new_chat": true`、`"session": "<标题/uuid/#序号>"`（与 `new_chat` 互斥）、`"return_zh": true`、`"stream": true/false`；非流式响应还额外带有 `claude_zh_stats` 字段。
 
 #### Python（`openai` 官方 SDK）完整示例
 
@@ -197,10 +197,10 @@ console.log(data.choices[0].message.content);
 | `/api/agent/translate-preview` | `POST` | `prompt`、`preferFreeMt`（默认 `true`） | `{ "ok": true, "promptEn": "...", "stats": { ... } }` |
 | `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s） | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]` |
 | `/api/sessions/:uuid/messages` | `GET` | `?refresh=1` 强制刷新（默认缓存 4s） | `messages[]`（assistant 附 `blocks`、`rawEn`） |
-| `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`） | `ok`, `uuid`, `title`, `method`（`click`/`search`）, `messages[]` |
+| `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`），`fast`/`deferWindowSwitch`（bool，命中缓存时立即内存返回历史并后台切真实 `:99` 窗口） | `ok`, `uuid`, `title`, `method`（`cache`/`click`/`search`）, `pendingWindowSwitch`, `messages[]` |
 | `/api/translate-blocks` | `POST` | `text`（Markdown 原文） | `{ "ok": true, "blocks": [...] }`（含 `zhLead/zhBody`） |
 
-> 会话列表/历史现在由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 为 `null`，只读当前 `:99` 正在显示的会话历史。
+> 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式），命中缓存时 `fast:true` 毫秒级返回；内容变化只通过 SSE `session_history_updated` 推送增量。
 
 ---
 
@@ -239,5 +239,5 @@ console.log(data.choices[0].message.content);
 4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道 / CDP 桥健康度？**
    - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `9 / 9`，其中第 9 项为 Windows 本机 CDP 调试桥 `127.0.0.1:9333 → WSL Chrome 9222`）。
 5. **Windows 本机工具 / MCP 如何连接 WSL 美区 Chrome 的 CDP？**
-   - 在镜像 UI 的体检弹窗中点击「🔧 开 9222」（或「🔍 测纯净度」），`server.js` 会自动在 WSL 拉起 `socat 0.0.0.0:9333 → 127.0.0.1:9222` 并在 Windows 写入 `netsh interface portproxy 127.0.0.1:9333 → <WSL_IP>:9333`；随后本机直接访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。WSL 重启 IP 变化后再点一次按钮即可修复。
+   - 在镜像 UI 的体检弹窗中点击「🔧 开 9222」（或「🔍 测纯净度」），`server.js` 会自动在 WSL 拉起 `socat 0.0.0.0:9333 → 127.0.0.1:9222`；本机当前 `.wslconfig` 为 `networkingMode=mirrored`，WSL 的 `0.0.0.0:9333` 直接暴露到 Windows `127.0.0.1:9333`，**不需要 netsh portproxy**（NAT 模式下才自动补 `127.0.0.1:9333 → <WSL_IP>:9333`）。若 Windows 本机 Chrome 占用 9222，会自动把 WSL Chrome 改到 19222 并同步 socat 目标，Windows 入口仍是 `http://127.0.0.1:9333`。随后本机直接访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。
    - 现成的 `chrome-devtools-mcp`（server 名 `chrome-wsl-9333`）配置、AI 点名方式、速度与排障详见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。

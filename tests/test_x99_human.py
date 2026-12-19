@@ -16,6 +16,7 @@ import math
 import random
 import statistics
 import sys
+sys.dont_write_bytecode = True
 import threading
 import unittest
 import urllib.error

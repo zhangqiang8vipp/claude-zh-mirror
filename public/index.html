@@ -637,6 +637,249 @@
     .send-btn:hover { background: var(--accent-hover); transform: translateY(-1px); }
     .send-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 
+    /* ============ Session Sidebar & Conversation Window ============ */
+    .zh-shell {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .session-sidebar {
+      flex: 0 0 218px;
+      width: 218px;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 8px 8px;
+      background: #F3F1EA;
+      border-right: 1px solid var(--border);
+      overflow: hidden;
+      transition: margin-left 0.18s ease;
+    }
+    .zh-pane.sidebar-collapsed .session-sidebar {
+      margin-left: -218px;
+    }
+    .ss-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 4px;
+    }
+    .ss-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+    }
+    .ss-icon-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .ss-icon-btn:hover { background: #E5E1D6; color: var(--text); }
+    .ss-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      line-height: 1.25;
+      color: var(--text-muted);
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.55);
+      border: 1px solid var(--border-subtle);
+      word-break: break-word;
+    }
+    .ss-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #B9B5AA;
+      flex: 0 0 7px;
+    }
+    .ss-dot.online { background: #56A77A; box-shadow: 0 0 0 2px rgba(86, 167, 122, 0.15); }
+    .ss-dot.offline { background: #D26A5C; }
+    .ss-dot.working { background: #D98A4A; animation: ssPulse 1.1s infinite ease-in-out; }
+    @keyframes ssPulse { 50% { opacity: 0.35; } }
+    .ss-new {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 31px;
+      border-radius: 9px;
+      border: 1px dashed #CEC8B9;
+      background: rgba(255, 255, 255, 0.65);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .ss-new:hover { border-color: var(--accent); color: #B4512D; background: #FFF9F5; }
+    .ss-search input {
+      width: 100%;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.55);
+      padding: 0 8px;
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--text);
+      outline: none;
+    }
+    .ss-search input:focus { border-color: #C9C3B4; background: #FFF; }
+    .session-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 1px;
+    }
+    .session-list::-webkit-scrollbar { width: 5px; }
+    .session-list::-webkit-scrollbar-thumb { background: #D5D0C3; border-radius: 99px; }
+    .session-item {
+      position: relative;
+      padding: 7px 8px 6px 9px;
+      margin-bottom: 3px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .session-item:hover { background: #E8E4D9; }
+    .session-item.active {
+      background: #FBE9DF;
+      border-color: rgba(217, 119, 87, 0.28);
+    }
+    .session-item.switching { opacity: 0.55; cursor: wait; }
+    .session-item .si-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .session-item .si-title {
+      flex: 1;
+      min-width: 0;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.35;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .session-item.active .si-title { font-weight: 650; color: #8C3B23; }
+    .session-item .si-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex: 0 0 6px;
+    }
+    .session-item .si-meta {
+      margin-top: 2px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .session-item .si-meta .si-id { font-family: Consolas, monospace; opacity: 0.75; }
+    .ss-foot {
+      flex-shrink: 0;
+      border-top: 1px solid var(--border-subtle);
+      padding: 7px 4px 2px;
+      font-size: 10.5px;
+      line-height: 1.55;
+      color: var(--text-muted);
+      word-break: break-word;
+    }
+    .ss-foot .sf-warn { color: #B4532D; font-weight: 600; }
+    .ss-foot .sf-ok { color: #3D8A62; }
+    .conv-wrap {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .conv-header {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 14px 8px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(250, 249, 245, 0.92);
+    }
+    .ch-icon-btn, .ch-btn {
+      font-family: inherit;
+      font-size: 11.5px;
+      height: 27px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }
+    .ch-icon-btn { width: 28px; justify-content: center; padding: 0; font-size: 13px; }
+    .ch-btn { padding: 0 8px; }
+    .ch-icon-btn:hover, .ch-btn:hover { background: #EAE7DD; color: var(--text); }
+    .ch-btn:disabled { opacity: 0.5; cursor: default; }
+    .conv-head-info { flex: 1; min-width: 0; }
+    .conv-title {
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conv-meta {
+      margin-top: 1px;
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conv-head-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    #chatScroll { padding: 20px 22px 20px; }
+    .conv-empty {
+      margin: 12vh auto 0;
+      max-width: 360px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+    .conv-empty .ce-title { font-size: 17px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
+    .msg-footer .translate-msg { margin-left: 2px; }
+    @media (max-width: 860px) {
+      .session-sidebar { flex-basis: 184px; width: 184px; }
+      .zh-pane.sidebar-collapsed .session-sidebar { margin-left: -184px; }
+      .conv-head-actions .ch-btn { padding: 0 6px; }
+    }
+
     /* ============ Settings Modal ============ */
     .modal-mask {
       position: fixed;
@@ -942,56 +1185,87 @@
     <div id="splitter" class="splitter" title="拖拽调整分屏比例"></div>
 
     <section id="zhPane" class="zh-pane">
-      <main id="chatScroll">
-        <div id="chatList" class="chat-container">
-          <div id="emptyState" class="empty-state">
-            <img src="/icon.svg" alt="Claude ZH" />
-            <h1>Claude 中文镜像</h1>
-            <p class="subtitle">纯美区 WSL 隔离 · 后台无感操作 · 全自动中英闭环</p>
-            <div class="hint-cards">
-              <div class="hint-card">
-                <div class="hc-title">✍️ 中文发消息</div>
-                <div class="hc-desc">下方微软拼音输入回车，4 家大模型美式母语改写并后台拟人敲入发送</div>
-              </div>
-              <div class="hint-card">
-                <div class="hc-title">✨ 自动出中文</div>
-                <div class="hc-desc">Claude 回复完自动滚到底点复制，XFixes 内存直通 0.5 秒出暖白排版</div>
-              </div>
-            </div>
+      <div class="zh-shell">
+        <aside id="sessionSidebar" class="session-sidebar">
+          <div class="ss-head">
+            <div class="ss-title">Claude 会话</div>
+            <button id="sessionRefreshBtn" class="ss-icon-btn" type="button" title="刷新会话列表与 Claude 在线状态">↻</button>
           </div>
-        </div>
-      </main>
+          <div id="sessionStatus" class="ss-status" title="Claude 在线与 :99 窗口状态">
+            <span id="ssDot" class="ss-dot"></span>
+            <span id="ssStatusText">正在检测 Claude 在线状态...</span>
+          </div>
+          <button id="ssNewChatBtn" class="ss-new" type="button" title="在后台 :99 真实 Claude 窗口新建对话">＋ 新对话窗口</button>
+          <div class="ss-search"><input id="ssSearch" type="text" placeholder="搜索会话标题..." /></div>
+          <div id="sessionList" class="session-list"></div>
+          <div id="sessionFoot" class="ss-foot">正在读取账号与额度状态...</div>
+        </aside>
 
-      <footer>
-        <div class="composer">
-          <textarea id="inputBox" rows="2" placeholder="用微软拼音输入中文...（Enter 发送，Shift+Enter 换行）"></textarea>
-          <div class="composer-bar">
-            <div class="composer-left">
-              <select id="modeSelect" class="mini-select" title="输出到 Claude 的方式">
-                <option value="bg-x99" selected>⚡ 后台 :99 无感输入</option>
-                <option value="wsl-type">前台 WSLg 输入</option>
-                <option value="clipboard">仅复制英文</option>
-              </select>
-              <select id="speedSelect" class="mini-select" title="拟人打字节奏">
-                <option value="slow">慢速</option>
-                <option value="natural" selected>自然</option>
-                <option value="fast">稍快</option>
-              </select>
-              <label class="mini-toggle" title="敲完自动按回车发送">
-                <input id="autoSendChk" type="checkbox" checked />自动发送
-              </label>
-              <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
-                <input id="autoCopyChk" type="checkbox" checked />自动复制
-              </label>
-              <button id="ocrReadBtn" class="mini-toggle" type="button" title="后台静默滚动截长图（自动只裁回复正文）→ 视觉模型还原 Markdown → 翻译（失败自动 RapidOCR+LLM 整理；Alt+Shift+O）">👁️ 静默读屏</button>
-              <button id="ocrLlmBtn" class="mini-toggle" type="button" title="自动滚动截长图（只裁回复正文）→ 本地 RapidOCR 识别 + 语言模型修正并整理成 Markdown（不依赖视觉模型）">🧩 OCR整理</button>
-              <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
-              <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
+        <div class="conv-wrap">
+          <div id="convHeader" class="conv-header">
+            <button id="ssToggleBtn" class="ch-icon-btn" type="button" title="显示/隐藏会话列表">☰</button>
+            <div class="conv-head-info">
+              <div id="convTitle" class="conv-title">当前会话</div>
+              <div id="convMeta" class="conv-meta">正在连接 Claude 会话...</div>
             </div>
-            <button id="sendBtn" class="send-btn" title="美式改写并发送">↑</button>
+            <div class="conv-head-actions">
+              <button id="convRefreshBtn" class="ch-btn" type="button" title="从 Claude 重新拉取当前会话完整消息">↻ 刷新</button>
+              <button id="convTranslateAllBtn" class="ch-btn" type="button" title="将当前会话中的英文回复逐条翻译为中文">🌐 译中文</button>
+            </div>
           </div>
+
+          <main id="chatScroll">
+            <div id="chatList" class="chat-container">
+              <div id="emptyState" class="empty-state">
+                <img src="/icon.svg" alt="Claude ZH" />
+                <h1>Claude 中文镜像</h1>
+                <p class="subtitle">纯美区 WSL 隔离 · 后台无感操作 · 全自动中英闭环</p>
+                <div class="hint-cards">
+                  <div class="hint-card">
+                    <div class="hc-title">✍️ 中文发消息</div>
+                    <div class="hc-desc">下方微软拼音输入回车，4 家大模型美式母语改写并后台拟人敲入发送</div>
+                  </div>
+                  <div class="hint-card">
+                    <div class="hc-title">✨ 自动出中文</div>
+                    <div class="hc-desc">Claude 回复完自动滚到底点复制，XFixes 内存直通 0.5 秒出暖白排版</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <footer>
+            <div class="composer">
+              <textarea id="inputBox" rows="2" placeholder="用微软拼音输入中文...（Enter 发送，Shift+Enter 换行）"></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <select id="modeSelect" class="mini-select" title="输出到 Claude 的方式">
+                    <option value="bg-x99" selected>⚡ 后台 :99 无感输入</option>
+                    <option value="wsl-type">前台 WSLg 输入</option>
+                    <option value="clipboard">仅复制英文</option>
+                  </select>
+                  <select id="speedSelect" class="mini-select" title="拟人打字节奏">
+                    <option value="slow">慢速</option>
+                    <option value="natural" selected>自然</option>
+                    <option value="fast">稍快</option>
+                  </select>
+                  <label class="mini-toggle" title="敲完自动按回车发送">
+                    <input id="autoSendChk" type="checkbox" checked />自动发送
+                  </label>
+                  <label class="mini-toggle" title="回复完毕后自动滚到底并拟人点复制">
+                    <input id="autoCopyChk" type="checkbox" checked />自动复制
+                  </label>
+                  <button id="ocrReadBtn" class="mini-toggle" type="button" title="后台静默滚动截长图（自动只裁回复正文）→ 视觉模型还原 Markdown → 翻译（失败自动 RapidOCR+LLM 整理；Alt+Shift+O）">👁️ 静默读屏</button>
+                  <button id="ocrLlmBtn" class="mini-toggle" type="button" title="自动滚动截长图（只裁回复正文）→ 本地 RapidOCR 识别 + 语言模型修正并整理成 Markdown（不依赖视觉模型）">🧩 OCR整理</button>
+                  <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
+                  <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
+                </div>
+                <button id="sendBtn" class="send-btn" title="美式改写并发送">↑</button>
+              </div>
+            </div>
+          </footer>
         </div>
-      </footer>
+      </div>
     </section>
   </div>
 
@@ -1137,6 +1411,20 @@
     const emptyState = document.getElementById("emptyState");
     const inputBox = document.getElementById("inputBox");
     const sendBtn = document.getElementById("sendBtn");
+    const sessionSidebar = document.getElementById("sessionSidebar");
+    const sessionListEl = document.getElementById("sessionList");
+    const sessionStatusEl = document.getElementById("sessionStatus");
+    const ssDot = document.getElementById("ssDot");
+    const ssStatusText = document.getElementById("ssStatusText");
+    const sessionFootEl = document.getElementById("sessionFoot");
+    const sessionRefreshBtn = document.getElementById("sessionRefreshBtn");
+    const ssNewChatBtn = document.getElementById("ssNewChatBtn");
+    const ssSearchInput = document.getElementById("ssSearch");
+    const ssToggleBtn = document.getElementById("ssToggleBtn");
+    const convTitleEl = document.getElementById("convTitle");
+    const convMetaEl = document.getElementById("convMeta");
+    const convRefreshBtn = document.getElementById("convRefreshBtn");
+    const convTranslateAllBtn = document.getElementById("convTranslateAllBtn");
     const dot = document.getElementById("dot");
     const statusText = document.getElementById("statusText");
     const statusChip = document.getElementById("statusChip");
@@ -1549,9 +1837,68 @@
         .replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;">$2</a>');
     }
 
+    function blocksHaveZh(blocks) {
+      for (const b of blocks || []) {
+        if (b.zhBody || b.zhLead) return true;
+        if (b.type === "list" && (b.items || []).some((it) => it.zhBody || it.zhLead)) return true;
+      }
+      return false;
+    }
+
+    async function translateMessageObject(msg) {
+      if (!msg || !msg.rawEn) return false;
+      if (msg._zhBlocks) {
+        msg.blocks = msg._zhBlocks;
+        return true;
+      }
+      if (!msg._origBlocks) msg._origBlocks = msg.blocks;
+      const res = await fetch("/api/translate-blocks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: msg.rawEn }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok || !data.blocks) throw new Error(data.error || `translate HTTP ${res.status}`);
+      msg._zhBlocks = data.blocks;
+      msg.blocks = data.blocks;
+      return true;
+    }
+
+    function refreshMessageNode(msg) {
+      const old = msg._dom;
+      if (!old || !old.isConnected) return;
+      const nw = renderAssistantBlocks(msg);
+      old.replaceWith(nw);
+      msg._dom = nw;
+    }
+
+    async function toggleAssistantTranslation(msg, btn) {
+      if (msg._translating) return;
+      if (msg._origBlocks && blocksHaveZh(msg.blocks)) {
+        msg.blocks = msg._origBlocks;
+        refreshMessageNode(msg);
+        return;
+      }
+      msg._translating = true;
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 翻译中..."; }
+      try {
+        await translateMessageObject(msg);
+        refreshMessageNode(msg);
+      } catch (e) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "⚠️ 翻译失败，重试";
+          btn.title = e.message || "";
+        }
+      } finally {
+        msg._translating = false;
+      }
+    }
+
     function renderAssistantBlocks(msg) {
       const wrap = document.createElement("div");
       wrap.className = "msg-assistant";
+      wrap.dataset.role = "assistant";
       for (const b of msg.blocks || []) {
         if (b.type === "code") {
           const card = document.createElement("div");
@@ -1571,7 +1918,7 @@
           const list = document.createElement(b.ordered ? "ol" : "ul");
           for (const it of b.items || []) {
             const li = document.createElement("li");
-            const zhLead = it.zhLead ? `<strong>${esc(it.zhLead)}</strong> ` : "";
+            const zhLead = (it.zhLead || it.lead) ? `<strong>${esc(it.zhLead || it.lead)}</strong> ` : "";
             const enLead = it.lead ? `<strong>${esc(it.lead)}</strong> ` : "";
             li.innerHTML = `${zhLead}${formatInline(it.zhBody || it.body)}<div class="en-sub">${enLead}${formatInline(it.body)}</div>`;
             list.appendChild(li);
@@ -1583,7 +1930,7 @@
           wrap.appendChild(q);
         } else {
           const p = document.createElement("p");
-          const zhLead = b.zhLead ? `<strong>${esc(b.zhLead)}</strong> ` : "";
+          const zhLead = (b.zhLead || b.lead) ? `<strong>${esc(b.zhLead || b.lead)}</strong> ` : "";
           const enLead = b.lead ? `<strong>${esc(b.lead)}</strong> ` : "";
           p.innerHTML = `${zhLead}${formatInline(b.zhBody || b.body)}<div class="en-sub">${enLead}${formatInline(b.body)}</div>`;
           wrap.appendChild(p);
@@ -1592,33 +1939,66 @@
       const foot = document.createElement("div");
       foot.className = "msg-footer";
       const timeStr = new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      foot.innerHTML = `<span>${timeStr}</span><button class="copy-zh">复制中文</button><button class="copy-en">复制英文原文</button>`;
-      foot.querySelector(".copy-zh").onclick = (e) => {
-        const plain = (msg.blocks || []).map((b) => (b.type === "code" ? b.text : b.type === "list" ? b.items.map((i) => `- ${i.zhLead || ""} ${i.zhBody || ""}`).join("\n") : `${b.zhLead || ""} ${b.zhBody || ""}`)).join("\n\n");
+      const timeSpan = document.createElement("span");
+      timeSpan.textContent = timeStr;
+      foot.appendChild(timeSpan);
+      const hasZh = blocksHaveZh(msg.blocks);
+      const copyZhBtn = document.createElement("button");
+      copyZhBtn.className = "copy-zh";
+      copyZhBtn.textContent = hasZh ? "复制中文" : "复制正文";
+      copyZhBtn.onclick = (e) => {
+        const plain = (msg.blocks || []).map((b) => {
+          if (b.type === "code") return b.text;
+          if (b.type === "list") return (b.items || []).map((i) => `- ${i.zhLead || i.lead || ""} ${i.zhBody || i.body || ""}`).join("\n");
+          return `${b.zhLead || b.lead || ""} ${b.zhBody || b.body || ""}`;
+        }).join("\n\n");
         navigator.clipboard.writeText(plain.trim());
+        const old = e.target.textContent;
         e.target.textContent = "已复制";
-        setTimeout(() => (e.target.textContent = "复制中文"), 1200);
+        setTimeout(() => (e.target.textContent = old), 1200);
       };
-      foot.querySelector(".copy-en").onclick = (e) => {
-        navigator.clipboard.writeText(msg.rawEn || "");
-        e.target.textContent = "已复制";
-        setTimeout(() => (e.target.textContent = "复制英文原文"), 1200);
-      };
+      foot.appendChild(copyZhBtn);
+      if (msg.rawEn) {
+        const copyEnBtn = document.createElement("button");
+        copyEnBtn.className = "copy-en";
+        copyEnBtn.textContent = "复制英文原文";
+        copyEnBtn.onclick = (e) => {
+          navigator.clipboard.writeText(msg.rawEn || "");
+          e.target.textContent = "已复制";
+          setTimeout(() => (e.target.textContent = "复制英文原文"), 1200);
+        };
+        foot.appendChild(copyEnBtn);
+
+        if (msg._origBlocks || !hasZh) {
+          const tb = document.createElement("button");
+          tb.className = "translate-msg";
+          tb.type = "button";
+          tb.textContent = hasZh ? "↩ 看英文原文" : "🌐 译中文";
+          tb.title = hasZh ? "切回英文原文" : "把这条回复翻译成中文（走现有翻译引擎）";
+          tb.onclick = () => toggleAssistantTranslation(msg, tb);
+          foot.appendChild(tb);
+        }
+      }
       wrap.appendChild(foot);
+      msg._dom = wrap;
       return wrap;
     }
 
-    function appendMessage(msg) {
+    function appendMessage(msg, opts = {}) {
       if (emptyState) emptyState.style.display = "none";
       if (msg.role === "user") {
         const div = document.createElement("div");
         div.className = "msg-user";
-        div.innerHTML = `${esc(msg.zhText)}<div class="sub-en">→ ${esc(msg.enText)}</div>`;
+        div.dataset.role = "user";
+        const enBlock = msg.enText && msg.enText !== msg.zhText ? `<div class="sub-en">→ ${esc(msg.enText)}</div>` : "";
+        div.innerHTML = `${esc(msg.zhText)}${enBlock}`;
         chatList.appendChild(div);
+        msg._dom = div;
       } else {
         chatList.appendChild(renderAssistantBlocks(msg));
       }
-      chatScroll.scrollTop = chatScroll.scrollHeight;
+      if (!opts.noScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+      return msg._dom;
     }
 
     const vncBusyPill = document.getElementById("vncBusyPill");
@@ -1646,6 +2026,326 @@
     }
 
     const es = new EventSource("/api/events");
+    let sessionPollTimer = null;
+    let sessionsData = null;
+    let viewingUuid = null;
+    let currentConversationMessages = [];
+    let currentConversationInfo = null;
+    let sessionSwitching = false;
+    let sessionLoadingUuid = null;
+    let lastMissingTitleRefreshAt = 0;
+
+    function relTime(s) {
+      if (!s) return "";
+      const t = Date.parse(s);
+      if (!t) return "";
+      const diff = Date.now() - t;
+      if (diff < 60000) return "刚刚";
+      if (diff < 3600000) return Math.max(1, Math.floor(diff / 60000)) + " 分钟前";
+      if (diff < 86400000) return Math.floor(diff / 3600000) + " 小时前";
+      if (diff < 172800000) return "昨天";
+      const d = new Date(t);
+      return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function etTime(ms) {
+      try {
+        return new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: true });
+      } catch {
+        return new Date(ms).toLocaleTimeString();
+      }
+    }
+
+    function getConvByUuid(uuid) {
+      return (sessionsData?.conversations || []).find((c) => c.uuid === uuid) || null;
+    }
+
+    function renderSessionSidebar(data) {
+      const d = data || sessionsData || { conversations: [] };
+      const online = !!d.online;
+      const apiOk = d.apiOk !== undefined ? !!d.apiOk : online;
+      const desktop = d.desktop || {};
+      const services = d.services || {};
+      const quota = d.quota || {};
+      ssDot.className = "ss-dot " + (online ? (desktop.running ? "online" : "working") : "offline");
+      if (online) ssStatusText.textContent = desktop.running ? "Claude 在线 · :99 窗口运行中" : "Claude 在线 · :99 窗口未运行";
+      else ssStatusText.textContent = d.error ? `离线：${String(d.error).slice(0, 38)}` : "离线 / 无法读取会话";
+      sessionStatusEl.title = `API=${apiOk ? "ok" : "fail"} · Desktop=${desktop.running ? "running" : "down"} · VNC=${services.vnc || "?"} · SSE=${services.sse || "?"} · Mihomo=${services.mihomo || "?"}`;
+
+      const list = d.conversations || [];
+      const q = (ssSearchInput.value || "").trim().toLowerCase();
+      const filtered = q ? list.filter((c) => (c.name || "").toLowerCase().includes(q) || (c.uuid || "").toLowerCase().includes(q)) : list;
+      sessionListEl.innerHTML = "";
+      if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:11.5px;color:var(--text-muted);padding:10px 6px;line-height:1.6;";
+        empty.textContent = list.length ? "没有匹配的会话" : (online ? "暂无会话" : "无法获取会话列表，点 ↻ 重试");
+        sessionListEl.appendChild(empty);
+      } else {
+        filtered.forEach((c) => {
+          const idx = list.findIndex((x) => x.uuid === c.uuid);
+          const item = document.createElement("div");
+          item.className = "session-item" + (c.uuid === (viewingUuid || d.activeUuid) ? " active" : "");
+          item.dataset.uuid = c.uuid;
+          item.title = `${c.name}\nUUID: ${c.uuid}\n点击将同时在本机 :99 真实 Claude 窗口模拟点击切换`;
+          const row = document.createElement("div");
+          row.className = "si-row";
+          const t = document.createElement("div");
+          t.className = "si-title";
+          t.textContent = c.name || "Untitled";
+          row.appendChild(t);
+          if (c.uuid === d.activeUuid) {
+            const live = document.createElement("span");
+            live.className = "si-live";
+            live.title = "真实 Claude 当前窗口";
+            row.appendChild(live);
+          }
+          const meta = document.createElement("div");
+          meta.className = "si-meta";
+          const left = document.createElement("span");
+          left.textContent = `#${idx + 1} · ${relTime(c.updated_at || c.created_at)}`;
+          const right = document.createElement("span");
+          right.className = "si-id";
+          right.textContent = (c.uuid || "").slice(0, 8);
+          meta.appendChild(left);
+          meta.appendChild(right);
+          item.appendChild(row);
+          item.appendChild(meta);
+          item.onclick = () => { if (!sessionSwitching) selectSessionByUuid(c.uuid); };
+          sessionListEl.appendChild(item);
+        });
+      }
+
+      const lines = [];
+      if (d.account?.email) lines.push(`账号：${esc(d.account.email)}`);
+      if (quota.limited === true && quota.ends_at) lines.push(`<span class="sf-warn">免费额度受限至 ${esc(etTime(quota.ends_at))} ET</span>`);
+      else if (quota.limited === false && quota.ends_at) lines.push(`<span class="sf-ok">免费额度已恢复</span>`);
+      lines.push(`桌面：${desktop.running ? "运行中" : "未运行"} · VNC：${esc(services.vnc || "?")} · 代理：${esc(services.mihomo || "?")}`);
+      lines.push(`上次同步：${new Date(d.ts || Date.now()).toLocaleTimeString()}`);
+      sessionFootEl.innerHTML = lines.join("<br>");
+    }
+
+    function showNewChatView() {
+      viewingUuid = null;
+      currentConversationMessages = [];
+      currentConversationInfo = null;
+      convTitleEl.textContent = "新对话";
+      convMetaEl.textContent = "尚未发送消息 · 在下方输入中文开始，发送后会自动同步到会话列表";
+      chatList.innerHTML = "";
+      chatList.appendChild(emptyState);
+      emptyState.style.display = "block";
+      renderSessionSidebar(sessionsData || { conversations: [] });
+    }
+
+    function renderConversation(data, opts = {}) {
+      if (!data) return;
+      viewingUuid = data.uuid || viewingUuid;
+      const conv = getConvByUuid(viewingUuid) || {};
+      const name = data.name || conv.name || "未命名会话";
+      currentConversationInfo = {
+        uuid: viewingUuid,
+        name,
+        updated_at: data.updated_at || conv.updated_at,
+        created_at: data.created_at || conv.created_at,
+        model: data.model || conv.model,
+      };
+      const msgs = Array.isArray(data.messages) ? data.messages : [];
+      currentConversationMessages = msgs;
+      convTitleEl.textContent = name;
+      const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+      convMetaEl.textContent = `${msgs.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+      chatList.innerHTML = "";
+      chatList.appendChild(emptyState);
+      emptyState.style.display = "none";
+      if (!msgs.length) {
+        const ce = document.createElement("div");
+        ce.className = "conv-empty";
+        ce.innerHTML = `<div class="ce-title">这个会话还没有消息</div><div>可以点右上角「↻ 刷新」重新从 Claude 拉取，或在下方输入新消息。</div>`;
+        chatList.appendChild(ce);
+      } else {
+        for (const m of msgs) appendMessage(m, { noScroll: true });
+      }
+      chatScroll.scrollTop = opts.scrollBottom === false ? 0 : chatScroll.scrollHeight;
+      renderSessionSidebar(sessionsData || { conversations: [] });
+    }
+
+    async function loadConversation(uuid, opts = {}) {
+      if (!uuid || sessionLoadingUuid === uuid) return;
+      sessionLoadingUuid = uuid;
+      const conv = getConvByUuid(uuid);
+      if (opts.markLoading !== false) {
+        convTitleEl.textContent = conv?.name || "加载会话中...";
+        convMetaEl.textContent = "正在从 Claude 读取完整历史消息...";
+      }
+      try {
+        const r = await fetch(`/api/sessions/${uuid}/messages${opts.force ? "?refresh=1" : ""}`, { cache: "no-store" });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        renderConversation(data, { scrollBottom: opts.scrollBottom });
+      } catch (e) {
+        if (opts.soft) return;
+        convMetaEl.textContent = `读取会话历史失败：${e.message}`;
+      } finally {
+        if (sessionLoadingUuid === uuid) sessionLoadingUuid = null;
+      }
+    }
+
+    async function selectSessionByUuid(uuid) {
+      if (!uuid || sessionSwitching) return;
+      sessionSwitching = true;
+      const item = sessionListEl.querySelector(`.session-item[data-uuid="${uuid}"]`);
+      if (item) item.classList.add("switching");
+      const conv = getConvByUuid(uuid);
+      convTitleEl.textContent = conv?.name || "切换会话中...";
+      convMetaEl.textContent = "正在本机 :99 真实 Claude 窗口模拟鼠标点击侧栏...";
+      try {
+        const r = await fetch("/api/sessions/select", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uuid, source: "ui" }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        if (sessionsData) {
+          sessionsData.activeUuid = d.uuid;
+          sessionsData.activeTitle = d.title;
+          const c = (sessionsData.conversations || []).find((x) => x.uuid === d.uuid);
+          if (c) c.name = d.title || c.name;
+        }
+        if (Array.isArray(d.messages)) {
+          renderConversation(
+            { uuid: d.uuid, name: d.title, messages: d.messages, updated_at: d.conversation?.updated_at, created_at: d.conversation?.created_at, model: d.conversation?.model },
+            { scrollBottom: true }
+          );
+        } else {
+          await loadConversation(d.uuid, { force: true, scrollBottom: true });
+        }
+        const how = d.method === "search" ? "Ctrl+K 搜索" : `鼠标点击侧栏(${d.method || "click"})`;
+        convMetaEl.textContent = `${currentConversationMessages.length} 条消息 · 已通过${how}切换真实 :99 窗口`;
+        setTimeout(() => fetchSessionsLocal(), 900);
+      } catch (e) {
+        convMetaEl.textContent = `切换真实 Claude 会话失败：${e.message}`;
+        renderSessionSidebar(sessionsData || { conversations: [] });
+      } finally {
+        sessionSwitching = false;
+        const it = sessionListEl.querySelector(`.session-item[data-uuid="${uuid}"]`);
+        if (it) it.classList.remove("switching");
+      }
+    }
+
+    async function fetchSessions(force = false, opts = {}) {
+      try {
+        const r = await fetch(`/api/sessions${force ? "?refresh=1" : ""}`, { cache: "no-store", signal: AbortSignal.timeout(30000) });
+        const d = await r.json().catch(() => ({}));
+        if (!d || typeof d !== "object") throw new Error(`HTTP ${r.status}`);
+        const prevActive = sessionsData?.activeUuid || null;
+        sessionsData = d;
+        renderSessionSidebar(d);
+        if (!d.ok) {
+          if (!opts.silent) convMetaEl.textContent = `Claude 离线：${d.error || "无法读取会话状态"}`;
+          return d;
+        }
+        if (sessionSwitching || sessionLoadingUuid) return d;
+        if (!opts.preserveView) {
+          if (d.activeUuid && d.activeUuid !== viewingUuid) {
+            await loadConversation(d.activeUuid, { force: force, scrollBottom: true, soft: true });
+          } else if (!d.activeUuid && viewingUuid && (prevActive !== null || force)) {
+            showNewChatView();
+          }
+        }
+        if (viewingUuid && currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
+          const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+        }
+        return d;
+      } catch (e) {
+        if (!opts.silent) convMetaEl.textContent = `会话状态刷新失败：${e.message}`;
+        return sessionsData || { ok: false, online: false, error: e.message, conversations: [] };
+      }
+    }
+
+    async function fetchSessionsLocal() {
+      try {
+        const r = await fetch("/api/sessions?local=1", { cache: "no-store", signal: AbortSignal.timeout(12000) });
+        const d = await r.json().catch(() => ({}));
+        if (!d || typeof d !== "object") return;
+        const prevActive = sessionsData?.activeUuid || null;
+        sessionsData = {
+          ...(sessionsData || {}),
+          ...d,
+          conversations: (d.conversations && d.conversations.length) ? d.conversations : (sessionsData?.conversations || []),
+        };
+        renderSessionSidebar(sessionsData);
+        if (!d.ok || sessionSwitching || sessionLoadingUuid) return;
+        if (d.activeUuid && d.activeUuid !== viewingUuid) {
+          await loadConversation(d.activeUuid, { force: false, scrollBottom: true, soft: true });
+        } else if (!d.activeUuid && viewingUuid && prevActive !== null) {
+          showNewChatView();
+        } else if (!d.activeUuid && d.activeTitle && !/^(new chat|new conversation|new session|claude)$/i.test(d.activeTitle)) {
+          // Real window title is not in the cached conversation list (e.g. just-created chat):
+          // do one throttled list refresh so the sidebar picks up the new conversation.
+          if (Date.now() - lastMissingTitleRefreshAt > 25000) {
+            lastMissingTitleRefreshAt = Date.now();
+            fetchSessions(false, { silent: true });
+          }
+        }
+        if (viewingUuid && currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
+          const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+        }
+      } catch {}
+    }
+
+    async function translateAllConversation() {
+      if (convTranslateAllBtn.disabled) return;
+      convTranslateAllBtn.disabled = true;
+      const old = convTranslateAllBtn.textContent;
+      const targets = currentConversationMessages.filter((m) => m.role === "assistant" && m.rawEn && !blocksHaveZh(m.blocks) && !m._zhBlocks);
+      let done = 0;
+      try {
+        for (const m of targets) {
+          convTranslateAllBtn.textContent = `⏳ 翻译 ${done + 1}/${targets.length}...`;
+          await translateMessageObject(m);
+          refreshMessageNode(m);
+          done++;
+        }
+        convTranslateAllBtn.textContent = targets.length ? `✅ 已译 ${done} 条` : "✅ 已是中文";
+      } catch (e) {
+        convTranslateAllBtn.textContent = `⚠️ 翻译中断 ${done}/${targets.length}`;
+        convTranslateAllBtn.title = e.message || "";
+      } finally {
+        setTimeout(() => {
+          convTranslateAllBtn.disabled = false;
+          convTranslateAllBtn.textContent = old;
+        }, targets.length ? 1500 : 600);
+      }
+    }
+
+    if (localStorage.getItem("claude_zh_sidebar_collapsed") === "1") zhPane.classList.add("sidebar-collapsed");
+    ssToggleBtn.onclick = () => {
+      const collapsed = zhPane.classList.toggle("sidebar-collapsed");
+      localStorage.setItem("claude_zh_sidebar_collapsed", collapsed ? "1" : "0");
+    };
+    sessionRefreshBtn.onclick = async () => {
+      sessionRefreshBtn.disabled = true;
+      await fetchSessions(true);
+      if (viewingUuid) await loadConversation(viewingUuid, { force: true, scrollBottom: false });
+      sessionRefreshBtn.disabled = false;
+    };
+    ssSearchInput.addEventListener("input", () => renderSessionSidebar(sessionsData || { conversations: [] }));
+    convRefreshBtn.onclick = async () => {
+      convRefreshBtn.disabled = true;
+      convRefreshBtn.textContent = "⏳ 刷新中";
+      try {
+        if (viewingUuid) await loadConversation(viewingUuid, { force: true });
+        else await fetchSessions(true);
+      } finally {
+        convRefreshBtn.disabled = false;
+        convRefreshBtn.textContent = "↻ 刷新";
+      }
+    };
+    convTranslateAllBtn.onclick = translateAllConversation;
+
     es.addEventListener("init", (e) => {
       const data = JSON.parse(e.data);
       updateStatus(data.status);
@@ -1660,15 +2360,55 @@
         applySavedPrefs(data.uiState);
       }
       chatList.innerHTML = "";
-      if (!data.conversation || data.conversation.length === 0) {
-        chatList.appendChild(emptyState);
-        emptyState.style.display = "block";
-      } else {
-        for (const m of data.conversation) appendMessage(m);
-      }
+      chatList.appendChild(emptyState);
+      emptyState.style.display = "block";
+      convTitleEl.textContent = "Claude 会话";
+      convMetaEl.textContent = "正在读取会话列表与在线状态...";
+      const legacyConversation = Array.isArray(data.conversation) ? data.conversation : [];
+      fetchSessions(false, { preserveView: true }).then((d) => {
+        if (d && d.ok) {
+          if (d.activeUuid) loadConversation(d.activeUuid, { force: false, scrollBottom: true });
+          else showNewChatView();
+        } else {
+          chatList.innerHTML = "";
+          chatList.appendChild(emptyState);
+          emptyState.style.display = legacyConversation.length ? "none" : "block";
+          for (const m of legacyConversation) appendMessage(m, { noScroll: true });
+          if (legacyConversation.length) {
+            convTitleEl.textContent = "本地翻译记录（离线回退）";
+            convMetaEl.textContent = `Claude 离线：${d?.error || "无法读取会话状态"}`;
+          } else {
+            convTitleEl.textContent = "Claude 离线";
+            convMetaEl.textContent = d?.error || "无法读取会话状态";
+          }
+        }
+        if (!sessionPollTimer) {
+          sessionPollTimer = setInterval(() => {
+            if (!document.hidden && !sessionSwitching) fetchSessionsLocal();
+          }, 7000);
+        }
+      });
     });
     es.addEventListener("status", (e) => updateStatus(JSON.parse(e.data)));
-    es.addEventListener("message", (e) => appendMessage(JSON.parse(e.data)));
+    es.addEventListener("message", (e) => {
+      const msg = JSON.parse(e.data);
+      if (Array.isArray(currentConversationMessages)) {
+        currentConversationMessages.push(msg);
+        if (viewingUuid && currentConversationInfo) {
+          const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+          convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+        }
+      }
+      appendMessage(msg);
+    });
+    es.addEventListener("session_active", (e) => {
+      const d = JSON.parse(e.data);
+      if (sessionsData) {
+        sessionsData.activeUuid = d.uuid || null;
+        sessionsData.activeTitle = d.title || null;
+        renderSessionSidebar(sessionsData);
+      }
+    });
     es.addEventListener("clear", () => {
       chatList.innerHTML = "";
       chatList.appendChild(emptyState);
@@ -1749,14 +2489,28 @@
       }
     };
 
-    newChatBtn.onclick = async () => {
-      newChatBtn.textContent = "⏳ 新建中...";
+    async function startNewChatFromUi(button, normalLabel) {
+      if (button) button.disabled = true;
+      if (button) button.textContent = "⏳ 新建中...";
       try {
-        await fetch("/api/x99-new-chat", { method: "POST" });
+        const r = await fetch("/api/x99-new-chat", { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        showNewChatView();
+        setTimeout(() => fetchSessionsLocal(), 900);
+      } catch (e) {
+        convMetaEl.textContent = `新建对话失败：${e.message}`;
       } finally {
-        setTimeout(() => (newChatBtn.textContent = "🆕 新对话"), 900);
+        if (button) {
+          setTimeout(() => {
+            button.disabled = false;
+            button.textContent = normalLabel;
+          }, 700);
+        }
       }
-    };
+    }
+    newChatBtn.onclick = () => startNewChatFromUi(newChatBtn, "🆕 新对话");
+    ssNewChatBtn.onclick = () => startNewChatFromUi(ssNewChatBtn, "＋ 新对话窗口");
     inputBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();

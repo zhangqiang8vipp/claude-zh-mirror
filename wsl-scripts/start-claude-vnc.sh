@@ -8,6 +8,9 @@ export DISPLAY=":99"
 export XDG_RUNTIME_DIR="/run/user/1000"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"
 
+# Enable Linux AT-SPI accessibility tree (read-only mirror, no OCR / no extra API calls)
+gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
+
 # Stop any existing DISPLAY=:0 claude-desktop or old :99 VNC
 pkill -x claude-desktop 2>/dev/null || true
 pkill -f "Xvnc :99" 2>/dev/null || true
@@ -59,6 +62,6 @@ while true; do
   if ! pgrep -f "websockify.*6080" >/dev/null 2>&1; then
     websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
   fi
-  /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret >/tmp/claude-desktop99.log 2>&1 || true
+  /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret --force-renderer-accessibility >/tmp/claude-desktop99.log 2>&1 || true
   sleep 1.2
 done

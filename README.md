@@ -83,6 +83,10 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
   - `/usr/local/bin/x99-human-type.js`
   - `/usr/local/bin/x99-clip-watch.js`
   - `/usr/local/bin/x99-auto-copy.py`
+  - `/usr/local/bin/x99-grab-chat.py`（长截图 + 只裁最新回复正文）
+  - `/usr/local/bin/x99-session.py`（:99 真实窗口模拟点击侧栏 / Ctrl+K 搜索切换会话、Ctrl+N 新对话）
+  - `/usr/local/bin/x99-a11y.py`（WSL 内通过 Linux AT-SPI 无障碍树读取真实窗口的会话列表与完整消息，零额外 claude.ai 请求、不依赖 OCR/剪贴板）
+  - `/usr/local/bin/claude-web-api.py`（仅用其 `local` 子命令读取桌面/服务/免费额度本地状态；已不再用其 snapshot/messages 调 claude.ai 接口）
 
 ---
 
@@ -181,12 +185,27 @@ git diff | claude-us "Summarize risks in this diff"
 
 # 测试规则级局部翻译拼接与 API 节省率（不发送）
 claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
+
+# 查看 Claude 在线状态 / 桌面 / 服务 / 额度与当前会话
+claude-us --status
+
+# 列出 Claude 会话（* 为真实 :99 窗口当前会话），支持标题、uuid 前缀、#序号
+claude-us --list-sessions
+
+# 仅切换真实 Claude Desktop 窗口到指定会话（模拟人点击 :99 侧栏；不在前 5 条时走 Ctrl+K 搜索）
+claude-us --select "U.S. domestic"
+claude-us --select 5
+
+# 指定会话再提问（-s/--session，不能与 -n 同用）
+claude-us -s "C++20 routing solver" "Continue from section 3 only"
 ```
 
 ### 2. OpenAI 兼容 HTTP 接口（`http://127.0.0.1:18765/v1`）
 
 - 支持 `GET /v1/models` 与 `POST /v1/chat/completions`（流式与非流式均支持）。
 - 模型名填 `claude-desktop-us`（复用上下文）或 `claude-desktop-us-new`（自动 `Ctrl+N` 新开对话）。
+- 可选 `session` 字段（uuid / 标题子串 / `#序号` / 数字序号）：请求前先切换真实 :99 Claude 窗口到该会话，例如 `{"model":"claude-desktop-us","session":"U.S. domestic","messages":[...]}`；与 `new_chat:true` 互斥。
+- 会话与在线状态接口：`GET /api/sessions`、`POST /api/sessions/select`、`GET /api/sessions/:uuid/messages`、`POST /api/translate-blocks`。
 
 ### 3. 标准 MCP Server 配置（[cli/mcp-server.js](./cli/mcp-server.js)）
 
@@ -319,3 +338,54 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
 - 模型随 `rapidocr` 包内置在 `.venv\Lib\site-packages\rapidocr\models`，运行时不联网。
 - 旧的 Windows.Media.Ocr（`ocr-bin/win-ocr.exe`）只在 `.venv` 缺失时最后兜底。
 - 返回 JSON 里的 `engine` 字段会标明实际走的路径，例如 `vision:codex/gpt-6.2-sol`、`rapid+llm:groq/qwen/qwen3.8-27b`、`rapidocr`。
+
+---
+
+## 十、右侧复刻 Claude 会话列表 / 历史切换 / 在线状态
+
+右侧不再是单条翻译流水，而是一个带 Claude 风格会话侧栏的「会话窗口」：所有会话列表与历史消息都从本机 Claude Desktop 的 claude.ai 登录态直接读取（不是 OCR 猜的），点击侧栏条目会同时在真实 `:99` Claude Desktop 上模拟人点击切换，保证两侧看到的是同一个会话。
+
+### 1. 数据来源（`wsl-scripts/x99-a11y.py`，本地 AT-SPI 读取）
+
+- 官方 Claude Desktop 封禁 `--remote-debugging-port`、`--ssl-key-log-file` 并会删除 `SSLKEYLOGFILE`（见第五节避坑），所以不再额外调 claude.ai 接口，也不做 MITM/OCR，而是让 `:99` 的 Electron 开启 Chromium 无障碍树，在 WSL 内通过 Linux AT-SPI 直接读取已渲染 UI 的文本（会话侧栏 Recents 链接 + 主对话 `article[Message N of M]` 内的段落/标题/列表/代码块）。
+- 开启方式（已写入 `wsl-scripts/start-claude-vnc.sh`）：`gsettings set org.gnome.desktop.interface toolkit-accessibility true` + `claude-desktop --force-renderer-accessibility`。WSL 需安装 `python3-gi gir1.2-atspi-2.0 libatk-adaptor`（`at-spi2-core` 自带）。
+- 子命令（输出单行 JSON）：
+  - `snapshot`：从无障碍树取 Recents 标题列表（uuid 为标题 SHA1 生成的稳定 `a11y-…` 本地 ID），并复用 `claude-web-api.py local` 的 `desktop / services / quota` 本地状态；
+  - `messages [--uuid ID] [--title 标题] [--wait 8]`：等待当前窗口标题匹配后提取消息（user 文本 / assistant Markdown：段落、`###` 标题、`-`/`1.` 列表、引用、代码块、表格）；只读当前 `:99` 正在显示的会话。
+- 旧 `claude-web-api.py` 的 `snapshot` / `messages` 接口不再被工作台调用，仅保留 `local` 供会话侧栏显示桌面/服务/免费额度状态（无网络请求）。`desktop`：探测 `claude-desktop` 进程、`DISPLAY=:99` 的 window（`xdotool search --class com.anthropic.Claude`）与主窗口标题（`<会话名> — Claude`）；`services`：`systemctl is-active claude-vnc / claude-clip-sse / mihomo`；`quota`：扫描 `Local Storage/leveldb`（含压缩后的 `.ldb`）里的 `message_limit_modal` 记录，算出免费额度受限截止时间。
+
+### 2. 模拟人点击切换（`wsl-scripts/x99-session.py`）
+
+- `select --uuid <uuid> --title <标题> --index <列表下标>`：
+  1. 定位 `:99` 主窗口（class `com.anthropic.Claude`，标题含 `— Claude` 或最大窗口），`windowactivate`；
+  2. 若会话在侧栏前 5 条（Recents 固定 5 条，第一条约 y=324、每条约 33.5px）：`xdotool mousemove 140 <y> click 1` 模拟鼠标点击，轮询窗口标题确认切换成功；
+  3. 不在前 5 条或点击未命中：按 `Ctrl+K` 打开 Claude 搜索框 → 拟人 `xdotool type` 标题过滤 → `Return` → 等标题变为目标会话；返回实际方法 `click` / `search` 与失败时实际标题，不静默假装成功。
+- `new`：激活主窗口后 `Ctrl+N`，等窗口标题变化。
+- `status`：列出窗口与当前标题。
+
+### 3. 右侧工作台交互（`public/index.html`）
+
+- 右侧拆为 `.session-sidebar`（约 218px，可点 ☰ 折叠并记忆到 localStorage）和 `.conv-wrap`：
+  - 会话侧栏：顶部在线状态（● 在线 / 离线 / 桌面未运行）、`＋ 新对话窗口`、搜索过滤、会话列表（`#序号 · 相对时间 · uuid 前 8 位`，当前真实窗口带橙点，当前查看项高亮）；底部账号、免费额度截止时间（ET）、桌面/VNC/代理状态、上次同步时间。
+  - 会话窗口标题栏：当前会话名、`N 条消息 · 更新于… · 已与 :99 真实窗口同步`、`↻ 刷新`（强制重新拉历史）、`🌐 译中文`（逐条翻译当前会话所有英文回复）。
+  - 消息区：历史消息直接映射到本工作台的消息组件——user 右侧暖色气泡，assistant 用现有 `parseMarkdownToBlocks` 还原成暖白 Markdown 排版；每条英文回复带 `🌐 译中文` 按钮（走现有 `translateBlocks` 翻译引擎，缓存中/英两份可切换 `↩ 看英文原文`；翻译请求失败会显示重试）。新消息仍通过现有 `/api/send` + 剪贴板 SSE 实时追加。
+  - 点击侧栏条目：`POST /api/sessions/select` → 先 `:99` 模拟点击切换 → 切换成功后用 `x99-a11y.py messages` 读取当前渲染的完整历史 → 渲染并更新高亮；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
+  - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
+
+### 4. HTTP 接口
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/sessions?refresh=1` | 在线状态 + 桌面/服务/额度 + 会话列表 + 当前会话（服务端缓存 2.5s） |
+| GET | `/api/sessions/:uuid/messages?refresh=1` | 某会话完整历史消息（assistant 附 `blocks/rawEn`；缓存 4s） |
+| POST | `/api/sessions/select` | `{uuid|query, withMessages?:true}`：在 `:99` 模拟人切换并返回会话（默认附带历史消息） |
+| POST | `/api/translate-blocks` | `{text}`：Markdown 解析 + 现有翻译链 → 返回带 `zh*` 的 blocks |
+| POST | `/api/x99-new-chat` | 真实 `:99` 窗口 `Ctrl+N`，并把右侧切到新对话视图 |
+
+### 5. CLI（`claude-us`）与状态查看
+
+- `claude-us --status`：在线、账号、桌面 `:99`、当前会话、VNC/SSE/代理服务、免费额度、会话数。
+- `claude-us --list-sessions`：列出 `* 当前` 会话（序号、uuid 前 8 位、标题、更新时间），支持 `--json`。
+- `claude-us --select <标题子串|uuid 前缀|#序号|数字>`：仅切换真实 Claude 窗口后退出。
+- `claude-us -s/--session <...> "问题"`：把 `session` 传给 `/api/agent/ask`，服务端在拟人输入之前先 `selectSessionByQuery`（与 `-n` 冲突会报错）；OpenAI `/v1/chat/completions` 同样支持 `session` 字段。
+- 实测（本机真机）：右侧点击 `U.S. domestic news briefing` → 真实 `:99` 鼠标点击切换成功、右侧显示 2 条消息；点击 `C++20 routing solver V1 optimization` 切回成功（4 条消息）；`Ctrl+K` 搜索路径在强制 `--index 9` 时兜底成功；翻译按钮将 `I'll pull the latest U.S. domestic headlines first…` 译成 `我会先调出最新的美国国内头条新闻，然后根据我找到的内容写简报。` 并可切回原文；`claude-us --list-sessions` 与 `--select 5` 均正常。

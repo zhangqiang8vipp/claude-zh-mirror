@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Read the real Claude Desktop window on :99 through Linux AT-SPI accessibility tree.
+
+Everything runs inside WSL and reads only the already-rendered UI tree:
+no extra network request to claude.ai, no OCR, no clipboard.
+
+Commands (all print one JSON object):
+  x99-a11y.py snapshot
+  x99-a11y.py messages [--uuid UUID] [--title TITLE] [--wait 8]
+"""
+import os
+import sys
+import json
+import time
+import re
+import hashlib
+import importlib.util
+
+UID = os.getuid()
+os.environ.setdefault("DISPLAY", ":99")
+os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{UID}")
+os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{UID}/bus")
+
+import gi  # noqa: E402
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi  # noqa: E402
+
+
+def _safe(fn, default=None):
+    try:
+        return fn()
+    except Exception:
+        return default
+
+
+def role_of(acc):
+    return (_safe(lambda: acc.get_role_name(), "") or "").lower()
+
+
+def name_of(acc):
+    return _safe(lambda: acc.get_name(), "") or ""
+
+
+def kids_of(acc):
+    return _safe(lambda: acc.get_child_count(), 0) or 0
+
+
+def child_at(acc, idx):
+    return _safe(lambda: acc.get_child_at_index(idx))
+
+
+def normalize_text(s):
+    return " ".join((s or "").split())
+
+
+def strip_title(title):
+    s = (title or "").strip()
+    for suffix in (" — Claude", " - Claude", " — claude", " - claude"):
+        if s.endswith(suffix):
+            return s[: -len(suffix)].strip()
+    return s
+
+
+def title_matches(expected, actual):
+    e = normalize_text(strip_title(expected))
+    a = normalize_text(strip_title(actual))
+    if not e or not a:
+        return False
+    if a == e:
+        return True
+    ae = e.rstrip("….").strip()
+    aa = a.rstrip("….").strip()
+    if aa.startswith(ae) or ae.startswith(aa):
+        return min(len(aa), len(ae)) >= max(8, int(min(len(ae), 40) * 0.6))
+    return False
+
+
+def find_claude_app(timeout=3.0):
+    deadline = time.time() + timeout
+    while True:
+        desktop = Atspi.get_desktop(0)
+        if desktop:
+            for i in range(kids_of(desktop)):
+                app = child_at(desktop, i)
+                if not app:
+                    continue
+                nm = name_of(app).lower()
+                if nm in ("claude-desktop", "claude"):
+                    return app
+        if time.time() >= deadline:
+            return None
+        time.sleep(0.25)
+
+
+def find_main_frame(app):
+    frames = []
+    for i in range(kids_of(app)):
+        fr = child_at(app, i)
+        if fr and role_of(fr) == "frame":
+            frames.append(fr)
+    # Prefer the visible Claude frame (has a non-empty name / web document)
+    for fr in frames:
+        nm = name_of(fr)
+        if "— Claude" in nm or " - Claude" in nm:
+            return fr
+    for fr in frames:
+        if name_of(fr):
+            return fr
+    return frames[0] if frames else None
+
+
+def iter_nodes(root, max_nodes=6000):
+    stack = [root]
+    seen = 0
+    while stack:
+        node = stack.pop()
+        if not node:
+            continue
+        seen += 1
+        if seen > max_nodes:
+            return
+        yield node
+        n = kids_of(node)
+        for i in range(n - 1, -1, -1):
+            c = child_at(node, i)
+            if c:
+                stack.append(c)
+
+
+def find_landmark(root, name):
+    for node in iter_nodes(root, 3000):
+        if role_of(node) == "landmark" and name_of(node) == name:
+            return node
+    return None
+
+
+def find_document_title(frame):
+    best = ""
+    for node in iter_nodes(frame, 3000):
+        if role_of(node) == "document web":
+            nm = name_of(node)
+            if nm and "claude" in nm.lower():
+                best = nm
+                break
+    return best
+
+
+def collect_sidebar_links(frame):
+    sidebar = find_landmark(frame, "Sidebar")
+    if not sidebar:
+        return []
+    links = []
+
+    def walk(node, in_item=False):
+        role = role_of(node)
+        if role == "list item":
+            in_item = True
+        if in_item and role == "link":
+            nm = normalize_text(name_of(node))
+            if nm and nm not in links:
+                links.append(nm)
+            return
+        for i in range(kids_of(node)):
+            c = child_at(node, i)
+            if c:
+                walk(c, in_item)
+
+    walk(sidebar)
+    return links
+
+
+def synth_uuid(name):
+    return "a11y-" + hashlib.sha1(name.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def get_local_status_module():
+    try:
+        spec = importlib.util.spec_from_file_location("claude_web_api", "/usr/local/bin/claude-web-api.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def cmd_snapshot():
+    app = find_claude_app(3.0)
+    if not app:
+        return {"ok": False, "online": False, "error": "claude-desktop not exposed in AT-SPI tree"}
+    frame = find_main_frame(app)
+    if not frame:
+        return {"ok": False, "online": False, "error": "Claude main frame not found"}
+    names = collect_sidebar_links(frame)
+    cwa = get_local_status_module()
+    local = cwa.cmd_local() if cwa else {"desktop": {}, "services": {}, "quota": {}}
+    convs = []
+    for nm in names:
+        convs.append({
+            "uuid": synth_uuid(nm),
+            "name": nm,
+            "created_at": None,
+            "updated_at": None,
+            "last_read_at": None,
+            "model": None,
+            "is_starred": False,
+            "is_temporary": False,
+            "project_uuid": None,
+            "current_leaf_message_uuid": None,
+        })
+    return {
+        "ok": True,
+        "online": True,
+        "localOnly": True,
+        "a11y": True,
+        "ts": int(time.time() * 1000),
+        "desktop": local.get("desktop", {}),
+        "services": local.get("services", {}),
+        "quota": local.get("quota", {}),
+        "account": None,
+        "org": None,
+        "conversations": convs,
+    }
+
+
+def leaf_text(acc):
+    role = role_of(acc)
+    if kids_of(acc) == 0:
+        t = name_of(acc)
+        if not t:
+            t = _safe(lambda: Atspi.Text.get_text(acc, 0, Atspi.Text.get_character_count(acc)), "") or ""
+        return (t or "").replace("\ufffc", "")
+    parts = []
+    for i in range(kids_of(acc)):
+        c = child_at(acc, i)
+        if c:
+            parts.append(leaf_text(c))
+    return "".join(parts)
+
+
+def code_text(acc):
+    lines = []
+
+    def walk(node):
+        if kids_of(node) == 0:
+            t = name_of(node)
+            if not t:
+                t = _safe(lambda: Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)), "") or ""
+            t = (t or "").replace("\ufffc", "")
+            if t:
+                lines.append(t)
+            return
+        for i in range(kids_of(node)):
+            c = child_at(node, i)
+            if c:
+                walk(c)
+
+    walk(acc)
+    return "\n".join(lines).strip("\n")
+
+
+def extract_articles(frame):
+    articles = []
+
+    def walk(node):
+        if role_of(node) == "article":
+            nm = name_of(node)
+            if re.match(r"^Message\s+\d+\s+of\s+\d+", nm, re.I):
+                articles.append(node)
+            return
+        for i in range(kids_of(node)):
+            c = child_at(node, i)
+            if c:
+                walk(c)
+
+    walk(frame)
+    return articles
+
+
+def extract_blocks_from_article(article):
+    blocks = []
+
+    def collect(node):
+        role = role_of(node)
+        if role == "heading":
+            nm = name_of(node)
+            if nm.startswith("You said:") or nm.startswith("Claude responded:"):
+                return
+            txt = normalize_text(leaf_text(node))
+            if txt:
+                blocks.append(("h", txt))
+            return
+        if role == "paragraph":
+            txt = leaf_text(node).strip()
+            if txt:
+                blocks.append(("p", txt))
+            return
+        if role == "list":
+            items = []
+            for i in range(kids_of(node)):
+                it = child_at(node, i)
+                if not it or role_of(it) != "list item":
+                    continue
+                txt = leaf_text(it).strip()
+                txt = re.sub(r"^[•·]\s*", "", txt).strip()
+                if txt:
+                    items.append(txt)
+            if items:
+                blocks.append(("list", items))
+            return
+        if role in ("blockquote", "quote"):
+            txt = leaf_text(node).strip()
+            if txt:
+                blocks.append(("quote", txt))
+            return
+        if role in ("code", "pre"):
+            txt = code_text(node)
+            if txt:
+                blocks.append(("code", txt))
+            return
+        if role == "table":
+            rows = []
+            for i in range(kids_of(node)):
+                ch = child_at(node, i)
+                if not ch:
+                    continue
+                r = role_of(ch)
+                if r in ("table row", "row"):
+                    cells = []
+                    for j in range(kids_of(ch)):
+                        cell = child_at(ch, j)
+                        if cell:
+                            cells.append(normalize_text(leaf_text(cell)))
+                    if any(cells):
+                        rows.append("| " + " | ".join(cells) + " |")
+            if rows:
+                blocks.append(("table", rows))
+            return
+        if role == "panel":
+            # Panels are mostly collapsed thinking/tool wrappers. Only descend if they
+            # actually contain a real content block.
+            has_content = False
+            for sub in iter_nodes(node, 400):
+                if role_of(sub) in ("paragraph", "list", "heading", "code", "table", "blockquote"):
+                    if role_of(sub) == "heading":
+                        nm = name_of(sub)
+                        if nm.startswith("You said:") or nm.startswith("Claude responded:"):
+                            continue
+                    has_content = True
+                    break
+            if not has_content:
+                return
+        for i in range(kids_of(node)):
+            c = child_at(node, i)
+            if c:
+                collect(c)
+
+    collect(article)
+    return blocks
+
+
+def blocks_to_markdown(blocks):
+    chunks = []
+    for kind, val in blocks:
+        if kind == "p":
+            chunks.append(val)
+        elif kind == "h":
+            chunks.append("### " + val)
+        elif kind == "quote":
+            chunks.append("\n".join("> " + line for line in val.splitlines()))
+        elif kind == "code":
+            chunks.append("```\n" + val + "\n```")
+        elif kind == "table":
+            chunks.append("\n".join(val))
+        elif kind == "list":
+            lines = []
+            for item in val:
+                if re.match(r"^\d+\.\s+", item):
+                    lines.append(item)
+                else:
+                    lines.append("- " + item)
+            chunks.append("\n".join(lines))
+    return "\n\n".join(chunks).strip()
+
+
+def article_is_user(article):
+    for node in iter_nodes(article, 800):
+        if role_of(node) == "heading":
+            nm = name_of(node)
+            if nm.startswith("You said:"):
+                return True
+            if nm.startswith("Claude responded:"):
+                return False
+    return None
+
+
+def extract_messages(frame, conv_uuid):
+    articles = extract_articles(frame)
+    messages = []
+    base = conv_uuid or "active"
+    for idx, art in enumerate(articles):
+        is_user = article_is_user(art)
+        blocks = extract_blocks_from_article(art)
+        md = blocks_to_markdown(blocks)
+        if is_user is None:
+            is_user = idx % 2 == 0
+        messages.append({
+            "uuid": f"{base}-m{idx}",
+            "role": "user" if is_user else "assistant",
+            "sender": "human" if is_user else "assistant",
+            "text": md,
+            "created_at": None,
+            "index": idx,
+        })
+    return messages
+
+
+def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
+    deadline = time.time() + max(1.0, wait_sec)
+    last_sig = None
+    stable_since = 0.0
+    actual_title = ""
+    while True:
+        app = find_claude_app(0.6)
+        frame = find_main_frame(app) if app else None
+        if frame:
+            doc_title = find_document_title(frame)
+            actual_title = strip_title(doc_title)
+            title_ok = (not expected_title) or title_matches(expected_title, doc_title) or title_matches(expected_title, actual_title)
+            if title_ok:
+                msgs = extract_messages(frame, conv_uuid)
+                sig = json.dumps([m["role"] + ":" + m["text"] for m in msgs], ensure_ascii=False)
+                if msgs:
+                    if sig == last_sig:
+                        if time.time() - stable_since >= 0.35:
+                            return {
+                                "ok": True,
+                                "a11y": True,
+                                "uuid": conv_uuid,
+                                "name": actual_title,
+                                "messages": msgs,
+                                "message_count": len(msgs),
+                            }
+                    else:
+                        last_sig = sig
+                        stable_since = time.time()
+                else:
+                    # Conversation may legitimately be empty (New session). Wait briefly
+                    # for content to appear, then return empty list.
+                    if time.time() > deadline - max(0.0, wait_sec - 2.0):
+                        return {
+                            "ok": True,
+                            "a11y": True,
+                            "uuid": conv_uuid,
+                            "name": actual_title,
+                            "messages": [],
+                            "message_count": 0,
+                        }
+        if time.time() >= deadline:
+            if actual_title:
+                return {
+                    "ok": False,
+                    "a11y": True,
+                    "error": f"AT-SPI 当前会话标题不匹配：期望 {expected_title!r}，实际 {actual_title!r}",
+                    "actual_title": actual_title,
+                    "uuid": conv_uuid,
+                    "messages": [],
+                }
+            return {"ok": False, "a11y": True, "error": "AT-SPI 无法读取 Claude 无障碍树", "uuid": conv_uuid, "messages": []}
+        time.sleep(0.25)
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(json.dumps({"ok": False, "error": "usage: x99-a11y.py <snapshot|messages> ..."}))
+        return 1
+    cmd = argv[1]
+
+    def arg(name, default=None):
+        if name in argv:
+            i = argv.index(name)
+            if i + 1 < len(argv):
+                return argv[i + 1]
+        return default
+
+    try:
+        if cmd == "snapshot":
+            res = cmd_snapshot()
+        elif cmd == "messages":
+            res = cmd_messages(arg("--uuid", "active"), arg("--title"), float(arg("--wait", "8")))
+        else:
+            res = {"ok": False, "error": f"unknown command: {cmd}"}
+    except Exception as e:
+        res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

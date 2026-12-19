@@ -48,6 +48,9 @@ Windows 调用方（CLI / HTTP / MCP）
 | --- | --- | --- | --- | --- |
 | **开启新话题** | `-n` 或 `--new` | `claude-desktop-us-new` | `"newChat": true` | 发送前先在 `:99` 按 `Ctrl+N` 新建会话，隔离历史上下文 |
 | **同窗口连续追问** | **不传 `-n`**（默认） | `claude-desktop-us` | `"newChat": false`（默认） | 直接复用 `:99` 当前已打开的 Claude 会话继续追问，天然保留完整上下文且不占额外历史 Token |
+| **切换到指定历史会话再提问** | `-s, --session <标题子串\|uuid前缀\|#序号\|数字>` | `"session": "..."` | `"session": "..."` | 发送前在本机 `:99` 真实 Claude 窗口模拟鼠标点击侧栏（不在前 5 条则 `Ctrl+K` 搜索）切到目标会话；不能与 `-n` / `newChat:true` 同用 |
+| **仅切换真实窗口会话** | `--select <同上>` | — | `POST /api/sessions/select` | 只切 `:99` 当前会话并退出（会自动核对窗口标题，失败明确报错） |
+| **查看会话列表 / 在线状态** | `-l, --list-sessions` / `--status` | — | `GET /api/sessions` | 列出会话与 `*` 当前会话；状态含 Claude API、桌面 `:99`、VNC/SSE/代理服务、免费额度与账号 |
 | **仅重置会话不提问** | `--reset` | — | `POST /api/agent/new-chat` | 在 `:99` 触发一次 `Ctrl+N` 并立即返回，便于批处理脚本开局清场 |
 
 ---
@@ -96,6 +99,10 @@ $res.elapsedMs         # 本次端到端总耗时（毫秒）
 > **常用 CLI 选项速查**（随时可通过 `claude-us --help`、`claude-us help`、`claude-us -?`、`claude-us /?` 查看）：
 > - `-f, --file <path>`：附带本地文件（可多次指定）
 > - `-n, --new`：先新开对话再提问
+> - `-s, --session <...>`：提问前先切到指定 Claude 会话（标题子串 / uuid 前缀 / `#序号` / 数字序号，与 `-n` 互斥）
+> - `--select <...>`：仅切换 `:99` 真实 Claude 会话后退出
+> - `-l, --list-sessions`：列出会话与在线状态后退出（`*` 表示当前窗口）
+> - `--status`：查看 Claude API / 桌面 / 服务 / 免费额度 / 当前会话状态后退出
 > - `--zh`：将回复翻译回简体中文（默认直接输出原始英文）
 > - `--json`：输出完整 JSON 响应与统计
 > - `--dry-run`：仅预览局部翻译结果与省流统计，不发送
@@ -185,9 +192,15 @@ console.log(data.choices[0].message.content);
 
 | 端点 | 方法 | 请求体参数 | 返回 JSON 主要字段 |
 | --- | --- | --- | --- |
-| `/api/agent/ask` | `POST` | `prompt`（必填）、`newChat`（bool）、`returnZh`（bool）、`preferFreeMt`（bool，默认 `true`）、`speed`（`"slow"` \| `"natural"` \| `"fast"`，默认 `"fast"`）、`timeoutMs`（`15000`~`300000`，默认 `180000`）、`syncUi`（bool，默认 `true`） | `ok`, `reply`, `replyEn`, `replyZh`（仅 `returnZh=true` 时返回）, `promptEn`, `stats`, `queueWaitMs`, `elapsedMs` |
+| `/api/agent/ask` | `POST` | `prompt`（必填）、`newChat`（bool）、`session`（可选：标题子串 / uuid / `#序号`，发送前先切换 `:99` 真实会话，与 `newChat` 互斥）、`returnZh`（bool）、`preferFreeMt`（bool，默认 `true`）、`speed`（`"slow"` \| `"natural"` \| `"fast"`，默认 `"fast"`）、`timeoutMs`（`15000`~`300000`，默认 `180000`）、`syncUi`（bool，默认 `true`） | `ok`, `reply`, `replyEn`, `replyZh`（仅 `returnZh=true` 时返回）, `promptEn`, `stats`, `queueWaitMs`, `elapsedMs` |
 | `/api/agent/new-chat` | `POST` | 无需请求体 | `{ "ok": true }` |
 | `/api/agent/translate-preview` | `POST` | `prompt`、`preferFreeMt`（默认 `true`） | `{ "ok": true, "promptEn": "...", "stats": { ... } }` |
+| `/api/sessions` | `GET` | `?refresh=1` 强制刷新（默认缓存 2.5s） | `online`, `account`, `desktop`, `services`, `quota`, `activeUuid`, `activeTitle`, `conversations[]` |
+| `/api/sessions/:uuid/messages` | `GET` | `?refresh=1` 强制刷新（默认缓存 4s） | `messages[]`（assistant 附 `blocks`、`rawEn`） |
+| `/api/sessions/select` | `POST` | `uuid` 或 `query`（标题/uuid/`#序号`），`withMessages`（bool，默认 `true`） | `ok`, `uuid`, `title`, `method`（`click`/`search`）, `messages[]` |
+| `/api/translate-blocks` | `POST` | `text`（Markdown 原文） | `{ "ok": true, "blocks": [...] }`（含 `zhLead/zhBody`） |
+
+> 会话列表/历史现在由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 为 `null`，只读当前 `:99` 正在显示的会话历史。
 
 ---
 

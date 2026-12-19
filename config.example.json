@@ -1,46 +1,69 @@
 {
+  "engine": "hybrid",
   "llmProviders": [
     {
       "name": "groq",
       "baseUrl": "https://api.groq.com/openai/v1",
       "apiKey": "YOUR_GROQ_API_KEY",
       "models": [
-        { "id": "qwen/qwen3-32b", "extra": { "reasoning_effort": "none" } },
-        { "id": "openai/gpt-oss-120b", "extra": { "reasoning_effort": "low" } }
+        { "id": "qwen/qwen3.8-27b", "reasoningEffort": "none" },
+        { "id": "openai/gpt-oss-120b", "reasoningEffort": "low" }
       ]
     },
     {
-      "name": "local-gateway",
+      "name": "codearts",
       "baseUrl": "http://127.0.0.1:3425/v1",
       "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
       "models": [
-        { "id": "your-fast-model-1" },
-        { "id": "your-fast-model-2" }
+        { "id": "codearts/glm-5.3-flash", "reasoningEffort": "none" },
+        { "id": "codearts/deepseek-v4.1-flash-1017", "reasoningEffort": "none" }
+      ]
+    },
+    {
+      "name": "opencode-zen-free",
+      "baseUrl": "http://127.0.0.1:3425/v1",
+      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "models": [
+        { "id": "opencode-zen-free/deepseek-v4.1-flash-free", "reasoningEffort": "none" },
+        { "id": "opencode-zen-free/hy4-flash-free", "reasoningEffort": "none" }
+      ]
+    },
+    {
+      "name": "marvis",
+      "baseUrl": "http://127.0.0.1:3425/v1",
+      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "models": [
+        { "id": "marvis/deepseek-v4-1-flash-261017", "reasoningEffort": "none" },
+        { "id": "marvis/hy3", "reasoningEffort": "none" }
       ]
     }
   ],
   "ocr": {
     "vision": {
       "enabled": true,
-      "baseUrl": "http://127.0.0.1:3425/v1",
-      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "baseUrl": "",
+      "apiKey": "",
       "models": [
-        { "id": "codex/gpt-6.2-sol", "timeoutMs": 45000 },
-        { "id": "auto/glm-5.4", "timeoutMs": 45000 }
+        "codex/gpt-6.2-sol",
+        "auto/glm-5.4"
       ]
     },
     "llmFormat": {
       "enabled": true,
-      "models": ["your-fast-text-model-1", "your-fast-text-model-2"]
+      "models": [
+        "codearts/glm-5.3-flash",
+        "opencode-zen-free/deepseek-v4.1-flash-free",
+        "marvis/deepseek-v4-1-flash-261017"
+      ]
     }
   },
   "mt": {
     "niutrans": {
-      "apiKey": "YOUR_NIUTRANS_API_KEY"
+      "apiKey": ""
     },
     "baidu": {
-      "appId": "YOUR_BAIDU_APP_ID",
-      "secretKey": "YOUR_BAIDU_SECRET_KEY"
+      "appId": "",
+      "secretKey": ""
     },
     "microsoft": {
       "key": "",
@@ -55,5 +78,26 @@
       "accessKeyId": "",
       "secretAccessKey": ""
     }
+  },
+  "uiState": {
+    "winX": 160,
+    "winY": 80,
+    "winW": 1480,
+    "winH": 860,
+    "winMax": false,
+    "mode": "bg-x99",
+    "speed": "natural",
+    "autoSend": true,
+    "autoCopy": false,
+    "bilingual": false,
+    "vncScaleMode": "scale",
+    "vpPref": "auto",
+    "isSwapped": true,
+    "splitH": 50,
+    "splitV": 44,
+    "zhFont": 16.5,
+    "replyMode": "off",
+    "theme": "system",
+    "prefVersion": 2
   }
 }

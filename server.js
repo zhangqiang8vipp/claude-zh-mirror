@@ -225,8 +225,65 @@ function saveHistory(list) {
   try { writeJsonAtomic(HISTORY_PATH, list.slice(-50)); } catch {}
 }
 
+// ---------- Optimal out-of-the-box defaults (single source of truth) ----------
+// config.json 缺失字段时自动补齐；前端 localStorage 首次启动也按这套默认值工作。
+const DEFAULT_UI_STATE = {
+  winX: 160,
+  winY: 80,
+  winW: 1480,
+  winH: 860,
+  winMax: false,
+  mode: "bg-x99",        // 后台 WSL :99 输入，不抢焦点、不碰 Windows 剪贴板
+  speed: "natural",      // 打字节奏自然，兼顾速度与稳定性
+  autoSend: true,
+  autoCopy: false,       // 默认关闭旧式剪贴板抓取，回复走 SSE 自动同步
+  bilingual: false,
+  vncScaleMode: "scale",
+  vpPref: "auto",
+  isSwapped: true,       // 中文镜像在左、原生 Claude 在右
+  splitH: 50,
+  splitV: 44,
+  zhFont: 16.5,
+  replyMode: "off",      // 默认纯 SSE，不启用任何 :99 回复抓取引擎
+  theme: "system",       // 跟随系统明暗主题
+  prefVersion: 2,
+};
+const DEFAULT_CONFIG = {
+  engine: "hybrid",
+  llmProviders: [],
+  ocr: {
+    vision: { enabled: true, baseUrl: "", apiKey: "", models: ["codex/gpt-6.2-sol", "auto/glm-5.4"] },
+    llmFormat: { enabled: true, models: [] },
+  },
+  mt: {
+    niutrans: { apiKey: "" },
+    baidu: { appId: "", secretKey: "" },
+    microsoft: { key: "", region: "eastasia" },
+    tencent: { secretId: "", secretKey: "", region: "ap-beijing" },
+    volcengine: { accessKeyId: "", secretAccessKey: "" },
+  },
+  uiState: DEFAULT_UI_STATE,
+};
+function mergeConfigDefaults(value, defaults) {
+  if (Array.isArray(defaults)) return Array.isArray(value) ? value : defaults;
+  if (defaults && typeof defaults === "object") {
+    const src = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const out = {};
+    for (const k of new Set([...Object.keys(defaults), ...Object.keys(src)])) {
+      out[k] = Object.prototype.hasOwnProperty.call(defaults, k)
+        ? mergeConfigDefaults(src[k], defaults[k])
+        : src[k];
+    }
+    return out;
+  }
+  return value === undefined || value === null ? defaults : value;
+}
+
 function loadConfig() {
-  try { return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, "")); } catch { return { engine: "google-batch", llm: {} }; }
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, ""));
+    return mergeConfigDefaults(raw, DEFAULT_CONFIG);
+  } catch { return mergeConfigDefaults({}, DEFAULT_CONFIG); }
 }
 
 // ---------- Claude Session Mirror (claude.ai API + real :99 sidebar click control) ----------
@@ -3379,7 +3436,7 @@ const server = http.createServer(async (req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       try {
-        const next = JSON.parse(body || "{}");
+        const next = mergeConfigDefaults(JSON.parse(body || "{}"), DEFAULT_CONFIG);
         writeJsonAtomic(CONFIG_PATH, next);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));

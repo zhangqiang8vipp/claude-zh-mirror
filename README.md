@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.1**（前端支持 Claude 官方明色 / 暗色 / 跟随系统三种主题，顶栏可切换并自动记忆；浅色主题含独立代码高亮配色）。
+> 当前版本：**v1.9.2**（前端支持 Claude 官方明色 / 暗色 / 跟随系统三种主题，顶栏可切换并自动记忆；浅色主题含独立代码高亮配色；服务端与 `config.example.json` 统一内置最优默认参数，缺省字段自动补齐）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -331,8 +331,9 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 | 路径三：纯 RapidOCR | 回复方式选「🔤 纯OCR·Rapid」= `rapid` | 截图 → 本地 RapidOCR 段落重建，不调用语言模型 | 约 4.5 s，纯文本段落 |
 | 外部 API 兜底 | `?engine=auto` | 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 仅在直接调用接口且未指定明确引擎时使用 |
 
-- 配置（`config.json`，`config.example.json` 有模板）：
-  - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider。
+- 配置（`config.json`，`config.example.json` 有完整最优默认模板）：
+  - 默认 UI：`mode=bg-x99`、`speed=natural`、`autoSend=true`、`autoCopy=false`、`replyMode=off`（纯 SSE）、`isSwapped=true`（镜像在左、Claude 在右）、`theme=system`（跟随系统）、`splitH=50`、`splitV=44`、`zhFont=16.5`、`vpPref=auto`。`server.js` 启动时会把缺失字段按这套默认值补齐，前端首次启动也使用同一套默认值。
+  - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider，默认模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`。
   - `ocr.llmFormat.enabled / models`：路径二用的文本模型列表（优先按 `models` 里写的 id 匹配 `llmProviders` 的模型，且会跳过返回太短/被安全策略过滤的结果）。
 - 截屏（`wsl-scripts/x99-grab-chat.py`，源文件在仓库，`/api/env-init` 会部署到 WSL `/usr/local/bin/`）：
   - **长截图**：先滚轮滚到对话最底部，若回复超过一屏则每次上滚约 480px（4 格滚轮，实测 1 格 = 120px；和 816px 视口保留约 330px 重叠）逐帧截图，用行亮度轮廓粗筛 + 像素级 2D 差精排对齐拼接（底部输入框渐隐遮罩/额度横幅等固定叠加层不参与比对），沿正文向上直到遇到折叠思考条 / 用户消息气泡等上边界（最多 8 屏，裁后约 4000px 高）；截完自动滚回最底部并恢复鼠标位置。已用侧栏 `C++20 routing solver V1 optimization` 历史长回复实测：3 帧 × 480px 拼接，正文 1504×703 → 放大后 1054×2256，接缝无重复/缺行。

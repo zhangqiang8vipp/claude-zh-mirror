@@ -63,7 +63,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 ### 工作流闭环（全程只打中文按回车，手不离键盘）
 1. 你在右侧 **`Claude ZH`** 暖白窗口底部用**微软拼音打中文**按 `Enter`；
 2. **中 → 英（发给 Claude）**：优先 **4 家大模型渠道按“家”轮询**（一家挂了直接跳下一家，不在同一家内死磕）+ **美式母语工程师提示词** + **代码层概率控制的自然微瑕疵**（绝不拼错代码/路径/命令），全部失败自动降级免费机翻；
-3. **后台无感拟人敲入**：WSL `/usr/local/bin/x99-human-type.js` 在隔离屏 `DISPLAY=:99` 内生成**三次贝塞尔曲线**划入输入框点击 → 按**美式盲打快慢波段 + 高频双字母加速 + 偶尔邻键退格自纠**敲完并回车发送（**Windows 物理鼠键纹丝不动**）；
+3. **后台无感拟人敲入**：WSL 常驻服务 `x99-control.py`（`127.0.0.1:18767`）用 `libX11 + libXtst(XTEST)` 直接在隔离屏 `DISPLAY=:99` 注入输入（不再每次 `wsl.exe` 冷启动 + `xdotool` 子进程逐键）：鼠标按 **Fitts 定律**估算移动时间（`MT=a+b·log2(D/W+1)`）+ **Sigma-Lognormal 非对称速度曲线**（峰值约 35% 行程）+ 弧线/带限手抖 + 概率性过冲/欠冲校正，点击带悬停与 45–84ms 按压驻留；键盘按 **对数正态击键间隔（IKI）** + 高频双字母加速 + 同手惩罚/异手连打 + 大小写/符号修正 + 主动/被动节奏波段 + 偶发邻键退格自纠（键程驻留计入 IKI）；失败自动回退旧 `x99-human-type.js`（**Windows 物理鼠键纹丝不动**）；
 4. **自动检测回复完结 + 拟人点复制**：`/usr/local/bin/x99-auto-copy.py` 纯内存 `libX11` 截帧监测到 Claude 停止吐字 2.2 秒后，用 `numpy` 多尺度匹配定位最新回复左下角复制按钮（实测命中率 `1.000`），贝塞尔鼠标划过去点一下复制再划回输入框；
 5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.js` 通过 X11 `TIMESTAMP` 检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先免费国内直连机翻**（小牛 20万/天 475ms → 百度 100万/月 473ms → 微软 F0 → Google 免费通道 → MyMemory → 大模型池兜底）→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
 
@@ -80,11 +80,13 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
   - `/etc/mihomo/config.yaml`
   - `/usr/local/bin/start-claude-vnc.sh`
   - `/usr/local/bin/claude-desktop`
-  - `/usr/local/bin/x99-human-type.js`
+  - `/usr/local/bin/x99-human-type.js`（旧版一次性格键脚本，作为 daemon 不可用时的回退）
+  - `/usr/local/bin/x99_human_core.py`（研究型拟人输入核心：Fitts 定律 + Sigma-Lognormal 轨迹 + 校正子运动 + 对数正态击键动力学，直接 XTEST 注入）
+  - `/usr/local/bin/x99-control.py`（常驻 `127.0.0.1:18767` 控制服务：`/health` `/status` `/select` `/new` `/type`，免 wsl.exe 冷启动）
   - `/usr/local/bin/x99-clip-watch.js`
   - `/usr/local/bin/x99-auto-copy.py`
   - `/usr/local/bin/x99-grab-chat.py`（长截图 + 只裁最新回复正文）
-  - `/usr/local/bin/x99-session.py`（:99 真实窗口模拟点击侧栏 / Ctrl+K 搜索切换会话、Ctrl+N 新对话）
+  - `/usr/local/bin/x99-session.py`（CLI 包装，复用 `x99_human_core.py` 的拟人点击/搜索切换）
   - `/usr/local/bin/x99-a11y.py`（WSL 内通过 Linux AT-SPI 无障碍树读取真实窗口的会话列表与完整消息，零额外 claude.ai 请求、不依赖 OCR/剪贴板）
   - `/usr/local/bin/claude-web-api.py`（仅用其 `local` 子命令读取桌面/服务/免费额度本地状态；已不再用其 snapshot/messages 调 claude.ai 接口）
 
@@ -354,14 +356,14 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
   - `messages [--uuid ID] [--title 标题] [--wait 8]`：等待当前窗口标题匹配后提取消息（user 文本 / assistant Markdown：段落、`###` 标题、`-`/`1.` 列表、引用、代码块、表格）；只读当前 `:99` 正在显示的会话。
 - 旧 `claude-web-api.py` 的 `snapshot` / `messages` 接口不再被工作台调用，仅保留 `local` 供会话侧栏显示桌面/服务/免费额度状态（无网络请求）。`desktop`：探测 `claude-desktop` 进程、`DISPLAY=:99` 的 window（`xdotool search --class com.anthropic.Claude`）与主窗口标题（`<会话名> — Claude`）；`services`：`systemctl is-active claude-vnc / claude-clip-sse / mihomo`；`quota`：扫描 `Local Storage/leveldb`（含压缩后的 `.ldb`）里的 `message_limit_modal` 记录，算出免费额度受限截止时间。
 
-### 2. 模拟人点击切换（`wsl-scripts/x99-session.py`）
+### 2. 模拟人点击切换（常驻服务 `x99-control.py` + `x99_human_core.py`）
 
-- `select --uuid <uuid> --title <标题> --index <列表下标>`：
-  1. 定位 `:99` 主窗口（class `com.anthropic.Claude`，标题含 `— Claude` 或最大窗口），`windowactivate`；
-  2. 若会话在侧栏前 5 条（Recents 固定 5 条，第一条约 y=324、每条约 33.5px）：`xdotool mousemove 140 <y> click 1` 模拟鼠标点击，轮询窗口标题确认切换成功；
-  3. 不在前 5 条或点击未命中：按 `Ctrl+K` 打开 Claude 搜索框 → 拟人 `xdotool type` 标题过滤 → `Return` → 等标题变为目标会话；返回实际方法 `click` / `search` 与失败时实际标题，不静默假装成功。
-- `new`：激活主窗口后 `Ctrl+N`，等窗口标题变化。
-- `status`：列出窗口与当前标题。
+- WSL systemd 常驻 `claude-x99-control.service`，监听 `127.0.0.1:18767`，Windows 工作台与 `agent-bridge.js` 优先通过 HTTP 调用（fallback 才 `wsl.exe` 调一次性脚本）：
+  - `POST /select {"title","index","uuid"}`：定位并激活 `:99` 主窗口（主窗口 id 缓存复用），先 `Escape` 关弹层；前 5 条 Recents 用**拟人鼠标**点击（Fitts 定律算时长 + Sigma-Lognormal 速度曲线 + 弧线/手抖 + 目标容差内不做多余校正 + 悬停/按压驻留），轮询窗口标题（35ms）确认；未命中/不在前 5 条则 `Ctrl+K` → 同套拟人键盘输入标题 → `Return` → 等标题匹配；返回 `click` / `search` 或明确失败。
+  - `POST /new`：激活主窗口 → `Escape` → `Ctrl+N` → 等标题变化。
+  - `POST /type {"text","baseDelay","autoSend","clickInput"}`：先拟人移动点击输入框，再按段落/代码块选择敲入或剪贴板粘贴；敲入采用对数正态 IKI（均值随 slow/natural/fast 档位）、高频双字母加速、同手/异手、Shift/符号、停顿、偶发邻键自纠；XTEST 直接注入，避免每字符起 `xdotool` 子进程。
+  - `GET /health` / `GET /status`：守护进程健康与当前窗口状态。
+- 旧 CLI `x99-session.py status|new|select` 保留，内部复用 `x99_human_core.py`；`x99-human-type.js` 仅作 daemon 不可用回退。
 
 ### 3. 右侧工作台交互（`public/index.html`）
 

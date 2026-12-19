@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { execFile, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
+const { controlHealth, controlSelect, controlNew, controlType, isControlUnavailable } = require("./x99-control-client");
 
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -718,20 +719,40 @@ function waitForWindowSwitchIdle() {
 }
 
 async function performWindowSwitch(conv, index, opts = {}) {
-  const r = await runWslCapture(
-    WSL_X99_SESSION_SCRIPT,
-    ["select", "--uuid", conv.uuid, "--title", conv.name, "--index", String(index)],
-    18000
-  );
-  const parsed = parseLastJsonLine(r.out);
-  if (!parsed || !parsed.ok) {
+  let parsed = null;
+  try {
+    parsed = await controlSelect({ title: conv.name, index, uuid: conv.uuid });
+  } catch (e) {
+    if (!isControlUnavailable(e)) throw e;
+  }
+  if (!parsed) {
+    // Fallback when the persistent WSL daemon is not deployed/running yet.
+    const r = await runWslCapture(
+      WSL_X99_SESSION_SCRIPT,
+      ["select", "--uuid", conv.uuid, "--title", conv.name, "--index", String(index)],
+      18000
+    );
+    parsed = parseLastJsonLine(r.out);
+    if (!parsed || !parsed.ok) {
+      return {
+        ok: false,
+        uuid: conv.uuid,
+        title: conv.name,
+        error: parsed?.error || r.err || "模拟点击 Claude 侧栏失败",
+        expected: conv.name,
+        actual: parsed?.actual || null,
+        conversation: conv,
+      };
+    }
+  }
+  if (!parsed.ok) {
     return {
       ok: false,
       uuid: conv.uuid,
       title: conv.name,
-      error: parsed?.error || r.err || "模拟点击 Claude 侧栏失败",
+      error: parsed.error || "模拟点击 Claude 侧栏失败",
       expected: conv.name,
-      actual: parsed?.actual || null,
+      actual: parsed.actual || null,
       conversation: conv,
     };
   }
@@ -1547,25 +1568,35 @@ function markSelfX99Clip(text, ttlMs = 18000) {
 }
 
 // ---------- Background Xvnc :99 Human-Like Typing (100% Isolated, NEVER Steals Windows Focus!) ----------
-function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
-  return new Promise((resolve, reject) => {
-    // Whitelist code blocks & long pasted chunks before launching x99-human-type.js so XFixes does not echo-translate them
-    markSelfX99Clip(enText, 90000);
-    const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
-    for (const part of parts) {
-      const t = part.trim();
-      if (!t) continue;
-      if (t.startsWith("```") || t.length > 320 || t.split("\n").length >= 7) {
-        markSelfX99Clip(t, 90000);
-      }
+async function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
+  // Whitelist code blocks & long pasted chunks so XFixes does not echo-translate them
+  markSelfX99Clip(enText, 90000);
+  const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
+  for (const part of parts) {
+    const t = part.trim();
+    if (!t) continue;
+    if (t.startsWith("```") || t.length > 320 || t.split("\n").length >= 7) {
+      markSelfX99Clip(t, 90000);
     }
+  }
 
-    const delayMap = { slow: "65", natural: "38", fast: "20" };
-    const baseDelay = delayMap[speedMode] || "38";
-    const b64 = Buffer.from(enText, "utf8").toString("base64");
-    const sendFlag = autoSend ? "1" : "0";
+  const delayMap = { slow: "65", natural: "38", fast: "20" };
+  const baseDelay = delayMap[speedMode] || "38";
+  const b64 = Buffer.from(enText, "utf8").toString("base64");
+  const sendFlag = autoSend ? "1" : "0";
 
-    console.log(`[type-x99] Background typing ${enText.length} chars into DISPLAY=:99 (delay=${baseDelay}ms, autoSend=${autoSend})`);
+  console.log(`[type-x99] Background typing ${enText.length} chars into DISPLAY=:99 (delay=${baseDelay}ms, autoSend=${autoSend})`);
+  try {
+    const res = await controlType({ text: enText, baseDelay: Number(baseDelay), autoSend, clickInput: true });
+    if (!res || !res.ok) throw new Error(res?.error || "x99-control 输入失败");
+    console.log(`[type-x99] DONE (daemon ${res.duration_ms ?? "?"}ms)`);
+    return;
+  } catch (e) {
+    if (!isControlUnavailable(e)) throw new Error(e.message || "x99-control 输入失败");
+  }
+
+  // Fallback: one-shot WSL JS script if the persistent daemon is unavailable.
+  return new Promise((resolve, reject) => {
     execFile(
       "wsl.exe",
       ["-d", "claude", "--", "/usr/local/bin/x99-human-type.js", b64, baseDelay, sendFlag],
@@ -1575,7 +1606,7 @@ function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
           console.error(`[type-x99] FAILED:`, (stderr || err.message || "").trim());
           return reject(new Error((stderr || err.message || "").trim()));
         }
-        console.log(`[type-x99] DONE`);
+        console.log(`[type-x99] DONE (fallback)`);
         resolve();
       }
     );
@@ -2046,7 +2077,7 @@ const server = http.createServer(async (req, res) => {
       'echo "KILLSWITCH=$(ip rule show 2>/dev/null | grep -q \'32000:.*unreachable\' && echo ok || echo missing)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
-      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
+      'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99_human_core.py ] && [ -x /usr/local/bin/x99-control.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
       'echo "NOVNC_PATCH=$(grep -q hwcursor2 /usr/share/novnc/core/rfb.js 2>/dev/null && [ -f /usr/share/novnc/vnc_clean.html ] && echo ok || echo missing)"',
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
     ].join("; ");
@@ -2352,8 +2383,16 @@ const server = http.createServer(async (req, res) => {
     req.on("end", async () => {
       try {
         await waitForWindowSwitchIdle();
-        const r = await runWslCapture(WSL_X99_SESSION_SCRIPT, ["new"], 12000);
-        const parsed = parseLastJsonLine(r.out);
+        let parsed = null;
+        try {
+          parsed = await controlNew();
+        } catch (e) {
+          if (!isControlUnavailable(e)) throw e;
+        }
+        if (!parsed) {
+          const r = await runWslCapture(WSL_X99_SESSION_SCRIPT, ["new"], 12000);
+          parsed = parseLastJsonLine(r.out);
+        }
         activeSessionUuid = null;
         if (sessionSnapshotCache) {
           sessionSnapshotCache.desktop = { ...(sessionSnapshotCache.desktop || {}), active_title: parsed?.title || "New chat — Claude" };
@@ -2576,6 +2615,8 @@ const server = http.createServer(async (req, res) => {
       "x99-human-type.js",
       "x99-auto-copy.py",
       "x99-grab-chat.py",
+      "x99_human_core.py",
+      "x99-control.py",
       "x99-session.py",
       "x99-a11y.py",
       "claude-web-api.py",
@@ -2607,7 +2648,7 @@ const server = http.createServer(async (req, res) => {
     initSteps.push(
       "sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true",
       "sudo systemctl daemon-reload",
-      "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse",
+      "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control",
       "echo INIT_DONE"
     );
     const initCmd = initSteps.join(" && ");
@@ -2624,6 +2665,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/api/vnc-ready") {
     let vncOk = false;
     let sseOk = false;
+    let controlOk = false;
     try {
       const r1 = await fetch("http://127.0.0.1:6080/vnc_clean.html", { signal: AbortSignal.timeout(1200) });
       vncOk = r1.ok;
@@ -2632,12 +2674,15 @@ const server = http.createServer(async (req, res) => {
       const r2 = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
       sseOk = r2.ok;
     } catch {}
+    try {
+      controlOk = await controlHealth(1200);
+    } catch {}
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ vncOk, sseOk }));
+    return res.end(JSON.stringify({ vncOk, sseOk, controlOk }));
   }
 
   if (req.method === "POST" && url.pathname === "/api/vnc-restart") {
-    execFile("wsl.exe", ["-d", "claude", "-u", "root", "--", "systemctl", "restart", "claude-vnc", "claude-clip-sse"], { windowsHide: true, timeout: 25000 }, () => {});
+    execFile("wsl.exe", ["-d", "claude", "-u", "root", "--", "systemctl", "restart", "claude-vnc", "claude-clip-sse", "claude-x99-control"], { windowsHide: true, timeout: 25000 }, () => {});
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
   }

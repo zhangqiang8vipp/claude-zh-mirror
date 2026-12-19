@@ -1,0 +1,772 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Human-like input engine for the isolated :99 Claude Desktop.
+
+Research-grounded models used here:
+- Fitts' law for pointing movement time: MT = a + b * log2(D / W + 1)
+- Minimum-jerk / sigma-lognormal velocity profiles with asymmetric peak (~35% MT),
+  curved approach path, band-limited tremor, and optional corrective sub-movement
+  (Muller et al. 2017 overshoot/undershoot statistics).
+- Keystroke dynamics: log-normal inter-key intervals (IKI), digraph/bigram speedup,
+  same-hand penalty, key-hold dwell, burst states and rare self-corrected typos
+  (Monaco / POHMM keystroke-dynamics literature).
+All input is injected through XTEST directly on DISPLAY=:99 (no Windows cursor/keys).
+"""
+import json
+import math
+import os
+import random
+import subprocess
+import time
+import urllib.request
+import ctypes
+from ctypes import c_int, c_uint, c_ulong, c_ubyte, c_void_p, c_char_p, POINTER, byref
+
+DISPLAY = ":99"
+ENV99 = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
+SIDEBAR_X = 140
+RECENTS_Y0 = 324
+RECENTS_DY = 33.5
+RECENTS_VISIBLE = 5
+SCREEN_W, SCREEN_H = 1280, 960
+
+# ---------- X11 / XTEST direct bindings ----------
+x11 = ctypes.CDLL("libX11.so.6")
+xtst = ctypes.CDLL("libXtst.so.6")
+x11.XOpenDisplay.argtypes = [c_char_p]
+x11.XOpenDisplay.restype = c_void_p
+x11.XDefaultRootWindow.argtypes = [c_void_p]
+x11.XDefaultRootWindow.restype = c_ulong
+x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+x11.XKeysymToKeycode.restype = c_ubyte
+x11.XkbKeycodeToKeysym.argtypes = [c_void_p, c_uint, c_int, c_int]
+x11.XkbKeycodeToKeysym.restype = c_ulong
+x11.XFlush.argtypes = [c_void_p]
+x11.XSync.argtypes = [c_void_p, c_int]
+x11.XCloseDisplay.argtypes = [c_void_p]
+x11.XCloseDisplay.restype = c_int
+x11.XQueryPointer.argtypes = [
+    c_void_p, c_ulong, POINTER(c_ulong), POINTER(c_ulong),
+    POINTER(c_int), POINTER(c_int), POINTER(c_int), POINTER(c_int), POINTER(c_uint),
+]
+x11.XQueryPointer.restype = c_int
+xtst.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
+xtst.XTestFakeMotionEvent.restype = c_int
+xtst.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+xtst.XTestFakeButtonEvent.restype = c_int
+xtst.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
+xtst.XTestFakeKeyEvent.restype = c_int
+
+
+class InputError(RuntimeError):
+    pass
+
+
+class X99Input:
+    """Thread-unsafe direct XTEST input helper; caller must hold ACTION_LOCK."""
+
+    def __init__(self):
+        self._closed = False
+        self.dpy = x11.XOpenDisplay(DISPLAY.encode())
+        if not self.dpy:
+            raise InputError("cannot open DISPLAY=:99")
+        self.root = x11.XDefaultRootWindow(self.dpy)
+        self._keymap = {}
+        self._init_keymap()
+        self.k_shift = int(x11.XKeysymToKeycode(self.dpy, 0xFFE1))
+        self.k_ctrl = int(x11.XKeysymToKeycode(self.dpy, 0xFFE3))
+        self.k_return = int(x11.XKeysymToKeycode(self.dpy, 0xFF0D))
+        self.k_backspace = int(x11.XKeysymToKeycode(self.dpy, 0xFF08))
+        self.k_escape = int(x11.XKeysymToKeycode(self.dpy, 0xFF1B))
+
+    def _init_keymap(self):
+        # Build printable ASCII -> (keycode, needs_shift) from the active X keymap.
+        for code in range(8, 256):
+            for shift in (0, 1):
+                try:
+                    ks = int(x11.XkbKeycodeToKeysym(self.dpy, code, 0, shift))
+                except Exception:
+                    ks = 0
+                if 32 <= ks <= 126:
+                    ch = chr(ks)
+                    if ch not in self._keymap:
+                        self._keymap[ch] = (code, bool(shift))
+
+    def flush(self):
+        x11.XFlush(self.dpy)
+
+    def sync(self):
+        x11.XFlush(self.dpy)
+        x11.XSync(self.dpy, 0)
+
+    def close(self):
+        if getattr(self, "dpy", None) and not getattr(self, "_closed", False):
+            self._closed = True
+            try:
+                x11.XCloseDisplay(self.dpy)
+            except Exception:
+                pass
+            self.dpy = None
+
+    def __del__(self):
+        self.close()
+
+    def pointer(self):
+        rr, cr = c_ulong(), c_ulong()
+        rx, ry, wx, wy = c_int(), c_int(), c_int(), c_int()
+        mask = c_uint()
+        if not x11.XQueryPointer(self.dpy, self.root, byref(rr), byref(cr), byref(rx), byref(ry), byref(wx), byref(wy), byref(mask)):
+            return 640, 480
+        return int(rx.value), int(ry.value)
+
+    def move(self, x, y):
+        x = max(0, min(SCREEN_W - 1, int(round(x))))
+        y = max(0, min(SCREEN_H - 1, int(round(y))))
+        xtst.XTestFakeMotionEvent(self.dpy, 0, x, y, 0)
+        self.flush()
+
+    def mouse_down(self):
+        xtst.XTestFakeButtonEvent(self.dpy, 1, 1, 0)
+        self.flush()
+
+    def mouse_up(self):
+        xtst.XTestFakeButtonEvent(self.dpy, 1, 0, 0)
+        self.flush()
+
+    def keycode_for_char(self, ch):
+        if ch == "\n":
+            return self.k_return, True  # Shift+Return inserts newline in Claude composer
+        if ch == " ":
+            return self._keymap.get(" ", (int(x11.XKeysymToKeycode(self.dpy, 0x20)), False))
+        return self._keymap.get(ch)
+
+    def key_down(self, code):
+        xtst.XTestFakeKeyEvent(self.dpy, int(code), 1, 0)
+
+    def key_up(self, code):
+        xtst.XTestFakeKeyEvent(self.dpy, int(code), 0, 0)
+
+    def tap_code(self, code, hold_ms=55):
+        self.key_down(code)
+        self.flush()
+        sleep_ms(hold_ms)
+        self.key_up(code)
+        self.flush()
+
+    def tap_char(self, ch, hold_ms=55):
+        entry = self.keycode_for_char(ch)
+        if not entry:
+            return False
+        code, shift = entry
+        if shift:
+            self.key_down(self.k_shift)
+        self.key_down(code)
+        self.flush()
+        sleep_ms(hold_ms)
+        self.key_up(code)
+        if shift:
+            self.key_up(self.k_shift)
+        self.flush()
+        return True
+
+    def chord(self, modifier_code, key_code, hold_ms=48):
+        self.key_down(modifier_code)
+        self.key_down(key_code)
+        self.flush()
+        sleep_ms(hold_ms)
+        self.key_up(key_code)
+        self.key_up(modifier_code)
+        self.flush()
+
+    def ctrl_key(self, code, hold_ms=44):
+        self.chord(self.k_ctrl, code, hold_ms)
+
+
+ACTION_LOCK = None  # optional external lock (daemon creates its own)
+
+
+def _lock_ctx():
+    import contextlib
+    if ACTION_LOCK is None:
+        return contextlib.nullcontext()
+    return ACTION_LOCK
+
+
+def sleep_ms(ms):
+    if ms > 0:
+        time.sleep(ms / 1000.0)
+
+
+def rand_int(a, b):
+    return random.randint(int(a), int(b))
+
+
+def rand_float(a, b):
+    return random.uniform(a, b)
+
+
+def lognormal_sample(median_ms, sigma=0.30, lo=8.0, hi=2500.0):
+    mu = math.log(max(1.0, median_ms))
+    v = math.exp(mu + sigma * random.gauss(0.0, 1.0))
+    return max(lo, min(hi, v))
+
+
+# ---------- Window helpers (xdotool only for window manager queries) ----------
+def xdo(*args):
+    return subprocess.run(
+        ["xdotool", *[str(a) for a in args]],
+        env=ENV99,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def get_name(wid):
+    r = xdo("getwindowname", wid)
+    if r.returncode != 0:
+        return ""
+    return (r.stdout or "").strip()
+
+
+def get_geom(wid):
+    r = xdo("getwindowgeometry", "--shell", wid)
+    g = {}
+    for line in (r.stdout or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            g[k.strip()] = v.strip()
+    try:
+        return int(g.get("X", 0)), int(g.get("Y", 0)), int(g.get("WIDTH", 0)), int(g.get("HEIGHT", 0))
+    except Exception:
+        return 0, 0, 0, 0
+
+
+def list_windows():
+    ids = []
+    for cls in ("com.anthropic.Claude", "Claude-desktop"):
+        r = xdo("search", "--class", cls)
+        if r.returncode == 0:
+            for s in (r.stdout or "").split():
+                if s and s not in ids:
+                    ids.append(s)
+    out = []
+    for wid in ids:
+        name = get_name(wid)
+        x, y, w, h = get_geom(wid)
+        out.append({"id": wid, "name": name, "x": x, "y": y, "width": w, "height": h})
+    return out
+
+
+_MAIN_CACHE = {"win": None}
+
+
+def find_main():
+    # Fast path: persistent daemon reuses the known main window id (one cheap name query).
+    cached = _MAIN_CACHE.get("win")
+    if cached and cached.get("id"):
+        nm = get_name(cached["id"])
+        if nm and ("— Claude" in nm or cached.get("width", 0) >= 900):
+            w = dict(cached)
+            w["name"] = nm
+            _MAIN_CACHE["win"] = w
+            return w, [w]
+        _MAIN_CACHE["win"] = None
+    wins = list_windows()
+    mains = [w for w in wins if "— Claude" in w["name"]]
+    if not mains:
+        mains = [w for w in wins if w["width"] >= 900 and w["height"] >= 600]
+    if not mains:
+        return None, wins
+    mains.sort(key=lambda w: w["width"] * w["height"], reverse=True)
+    _MAIN_CACHE["win"] = mains[0]
+    return mains[0], wins
+
+
+def strip_title(name):
+    s = (name or "").strip()
+    for suf in (" — Claude", " - Claude", " — claude"):
+        if s.endswith(suf):
+            s = s[: -len(suf)].strip()
+            break
+    return s
+
+
+def norm(s):
+    return " ".join((s or "").strip().split())
+
+
+def title_matches(expected, actual_name):
+    e = norm(expected)
+    a = norm(strip_title(actual_name))
+    if not e or not a:
+        return False
+    if a == e:
+        return True
+    ae = e.rstrip("….").strip()
+    aa = a.rstrip("….").strip()
+    if aa.startswith(ae) or ae.startswith(aa):
+        min_len = min(len(aa), len(ae))
+        return min_len >= max(8, int(min(len(ae), 40) * 0.6))
+    return False
+
+
+def activate(wid):
+    r = xdo("windowactivate", wid)
+    sleep_ms(rand_int(22, 38))
+    xdo("windowfocus", wid)
+    sleep_ms(rand_int(12, 22))
+    return r.returncode == 0
+
+
+def wait_title(expected, timeout=2.6):
+    deadline = time.time() + timeout
+    main, _ = find_main()
+    while time.time() < deadline:
+        if main:
+            name = get_name(main["id"])
+            if not name:
+                main, _ = find_main()
+                name = main["name"] if main else ""
+            if expected is None or title_matches(expected, name):
+                return True, name
+        else:
+            main, _ = find_main()
+        sleep_ms(35)
+    main, _ = find_main()
+    return False, (get_name(main["id"]) if main else "")
+
+
+# ---------- Human pointing model (Fitts + sigma-lognormal + tremor + corrections) ----------
+def _sigma_lognormal_progress(t, peak_at=0.35, sigma=0.30):
+    """Normalized CDF of a log-normal velocity primitive, peak near `peak_at`."""
+    if t <= 0.0:
+        return 0.0
+    if t >= 1.0:
+        return 1.0
+    mu = math.log(peak_at) + sigma * sigma
+    z = (math.log(t) - mu) / (sigma * math.sqrt(2.0))
+    cdf = 0.5 * (1.0 + math.erf(z))
+    # normalize so progress(1)=1 even if tail is clipped at t=1
+    z1 = (math.log(1.0) - mu) / (sigma * math.sqrt(2.0))
+    cdf1 = 0.5 * (1.0 + math.erf(z1))
+    return max(0.0, min(1.0, cdf / max(1e-6, cdf1)))
+
+
+def _fitts_mt_ms(distance, target_width=30.0):
+    d = max(1.0, float(distance))
+    w = max(8.0, float(target_width))
+    idx = math.log2(d / w + 1.0)
+    # Empirical Fitts constants for mouse pointing (seconds): a~0.06, b~0.09
+    mt = rand_float(0.056, 0.076) + rand_float(0.076, 0.098) * idx
+    return max(105.0, min(760.0, mt * 1000.0))
+
+
+def _tremor(t, phase1, phase2, amp1, amp2):
+    # Band-limited low-frequency hand tremor (~1.5-6 Hz) + tiny smooth drift.
+    return amp1 * math.sin(2.0 * math.pi * 2.1 * t + phase1) + amp2 * math.sin(2.0 * math.pi * 5.3 * t + phase2)
+
+
+def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_at=0.35, sigma=0.30):
+    t0 = time.perf_counter()
+    dur = max(0.06, duration_ms / 1000.0)
+    dx, dy = tx - sx, ty - sy
+    dist = math.hypot(dx, dy)
+    if dist < 0.5:
+        return
+    nx, ny = -dy / dist, dx / dist
+    ph1, ph2 = rand_float(0, 6.28), rand_float(0, 6.28)
+    last_x, last_y = sx, sy
+    last_send = t0 - 1.0
+    while True:
+        el = time.perf_counter() - t0
+        if el >= dur:
+            break
+        t = el / dur
+        p = _sigma_lognormal_progress(t, peak_at=peak_at, sigma=sigma)
+        # curved approach + decaying tremor near arrival
+        bow = math.sin(math.pi * p) * bend
+        trem_scale = max(0.0, 1.0 - p) ** 0.7
+        tr = _tremor(el, ph1, ph2, tremor_amp, tremor_amp * 0.45) * trem_scale
+        x = sx + dx * p + nx * (bow + tr)
+        y = sy + dy * p + ny * (bow + tr)
+        # 60-95 Hz mouse sampling with occasional event coalescing
+        if (x - last_x) ** 2 + (y - last_y) ** 2 >= 0.0004:
+            inp.move(x, y)
+            last_x, last_y = x, y
+        # enforce realistic ~70Hz report cadence (10-15 ms)
+        target_next = t0 + ((el // 0.012) + 1.0) * 0.012
+        sleep_s = target_next - time.perf_counter()
+        if sleep_s > 0:
+            time.sleep(sleep_s)
+    inp.move(tx, ty)
+    inp.sync()
+
+
+def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, hover_ms=None, button_dwell_ms=None):
+    """Move like a human (Fitts + sigma-lognormal + possible correction) and click."""
+    sx, sy = inp.pointer()
+    dist = math.hypot(tx - sx, ty - sy)
+    already = dist < 5.0
+    if already:
+        # micro-adjust before click, like hand settling
+        jx = tx + rand_float(-0.8, 0.8)
+        jy = ty + rand_float(-0.8, 0.8)
+        inp.move(jx, jy)
+        sleep_ms(rand_int(28, 70))
+        tx, ty = jx, jy
+    else:
+        mt = _fitts_mt_ms(dist, target_width)
+        # If very short distance, humans just refine with a quick small movement.
+        if dist < 28:
+            mt = min(mt, rand_float(130, 230))
+        bend = rand_float(-0.10, 0.10) * min(dist, 420) + rand_float(-4, 4)
+        bend = max(-38.0, min(38.0, bend))
+        tremor_amp = rand_float(0.35, 1.15)
+
+        # Müller et al. (2017): most pointing ends with a small corrective submovement;
+        # only generate one when the primary endpoint actually misses the target tolerance.
+        do_correct = dist > 110 and random.random() < 0.35
+        if do_correct:
+            overshoot = random.random() < 0.42
+            factor = rand_float(1.035, 1.10) if overshoot else rand_float(0.90, 0.955)
+            ix = sx + (tx - sx) * factor
+            iy = sy + (ty - sy) * factor
+            err = math.hypot(tx - ix, ty - iy)
+            if err > max(8.0, target_width * 0.32):
+                primary = mt * rand_float(0.72, 0.84)
+                _move_submovement(inp, sx, sy, ix, iy, primary, bend, tremor_amp, sigma=rand_float(0.27, 0.34))
+                sleep_ms(rand_int(24, 64))
+                corr_mt = max(90.0, min(230.0, 105.0 + err * 0.55 + _fitts_mt_ms(err, 18.0) * 0.22))
+                _move_submovement(inp, ix, iy, tx, ty, corr_mt, rand_float(-3, 3), tremor_amp * 0.35, peak_at=0.30, sigma=0.24)
+            else:
+                _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.27, 0.35))
+        else:
+            _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.27, 0.35))
+
+        # hand settling after arrival
+        sleep_ms(rand_int(20, 46))
+
+    hover = hover_ms if hover_ms is not None else rand_int(45, 100)
+    sleep_ms(hover)
+    dwell = button_dwell_ms if button_dwell_ms is not None else rand_int(45, 84)
+    inp.mouse_down()
+    sleep_ms(dwell)
+    inp.mouse_up()
+    return {"from": [sx, sy], "to": [round(tx, 1), round(ty, 1)], "dist": round(dist, 1), "already": already}
+
+
+def click_input_box(inp):
+    sx, sy = inp.pointer()
+    in_box = 420 <= sx <= 870 and 868 <= sy <= 922
+    if in_box:
+        # Already in composer: just settle and click in place without drifting away.
+        tx = sx + rand_float(-2.5, 2.5)
+        ty = sy + rand_float(-1.5, 1.5)
+    else:
+        tx = rand_int(470, 810)
+        ty = rand_int(883, 907)
+    return human_move_and_click(inp, tx, ty, target_width=180.0, hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95))
+
+
+# ---------- Typing model (lognormal IKI, bigram/hand factors, bursts, typos) ----------
+FAST_BIGRAMS = {
+    "th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te", "of", "ed", "is", "it",
+    "al", "ar", "st", "to", "nt", "ng", "se", "ha", "ou", "io", "le", "ve", "co", "me", "de", "hi", "ri", "ro",
+    "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll", "be", "ma", "si", "om", "ur", "ca", "el", "ta", "la", "ns",
+}
+NEIGHBORS = {
+    "a": "sqw", "b": "vgn", "c": "xdfv", "d": "sfe", "e": "wrd", "f": "dgr", "g": "fht", "h": "gjy",
+    "i": "uko", "j": "hku", "k": "jli", "l": "ko", "m": "njk", "n": "bmh", "o": "ilp", "p": "ol",
+    "r": "etf", "s": "awd", "t": "ryg", "u": "yij", "v": "cfgb", "w": "qes", "y": "tuh",
+}
+LEFT_KEYS = set("qwertasdfgzxcvb")
+RIGHT_KEYS = set("yuiophjklmn")
+
+
+def _same_hand(a, b):
+    a, b = a.lower(), b.lower()
+    if a in LEFT_KEYS and b in LEFT_KEYS:
+        return True
+    if a in RIGHT_KEYS and b in RIGHT_KEYS:
+        return True
+    return False
+
+
+def calc_iki_ms(prev, curr, base_ms, burst_pressure):
+    """Return inter-key-down interval in ms modelled as log-normal around context."""
+    factor = burst_pressure
+    if prev:
+        pair = (prev + curr).lower()
+        if prev.lower() == curr.lower():
+            factor *= 0.64
+        elif pair in FAST_BIGRAMS:
+            factor *= 0.72
+        elif curr != " " and _same_hand(prev, curr):
+            factor *= 1.07
+        elif curr != " " and prev != " ":
+            factor *= 0.95  # alternating hands roll faster
+    if curr.isupper():
+        factor *= 1.34
+    elif curr.isdigit():
+        factor *= 1.42
+    elif not curr.isalpha() and curr != " " and curr != "\n":
+        factor *= 1.38
+
+    med = max(12.0, base_ms * factor)
+    ms = lognormal_sample(med, sigma=0.34, lo=max(9.0, med * 0.45), hi=med * 3.4)
+    if curr == " ":
+        p = random.random()
+        if p < 0.04:
+            ms += rand_int(180, 420)
+        elif p < 0.22:
+            ms += rand_int(45, 130)
+    elif curr in ".?!":
+        ms += rand_int(110, 260)
+    elif curr in ",;:":
+        ms += rand_int(50, 140)
+    elif curr == "\n":
+        ms += rand_int(60, 160)
+    elif random.random() < 0.006:
+        ms += rand_int(120, 320)  # rare mid-word cognitive pause
+    return ms
+
+
+def _split_segments(text):
+    parts = text.replace("\r\n", "\n").split("```")
+    segs = []
+    # re-join fenced blocks: split('```') alternates outside, inside...
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
+            seg = "```" + part + "```"
+            if part or segs:
+                segs.append((True, seg))
+        else:
+            if part:
+                is_long = len(part) > 320 or part.count("\n") >= 6
+                segs.append((is_long, part))
+    return segs
+
+
+def _set_clipboard(text):
+    try:
+        data = json.dumps({"text": text, "autoPaste": False}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:18766/set-clipboard",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            if resp.status == 200:
+                return True
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            ["xclip", "-selection", "clipboard", "-i"],
+            input=text.encode("utf-8"),
+            env=ENV99,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _fallback_type_char(ch):
+    try:
+        subprocess.run(
+            ["xdotool", "type", "--delay", "0", "--clearmodifiers", "--", ch],
+            env=ENV99, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def type_segment(inp, text, base_ms, allow_self_correct=True):
+    state = {"did_typo": False}
+    burst = 1.0
+    burst_left = rand_int(5, 13)
+
+    def type_one_char(ch, prev_char):
+        nonlocal burst, burst_left
+        if burst_left <= 0:
+            # active/passive micro-state alternation (POHMM-inspired bursts)
+            burst = rand_float(0.72, 1.30)
+            burst_left = rand_int(5, 14)
+        burst_left -= 1
+        iki = calc_iki_ms(prev_char, ch, base_ms, burst)
+        # Key-hold dwell is part of the press-to-press interval; cap it so fast typing
+        # still respects the target IKI instead of being dwell-bound.
+        dwell_cap = max(18.0, min(78.0, iki * 0.62))
+        dwell = lognormal_sample(44.0, sigma=0.22, lo=16.0, hi=dwell_cap)
+
+        # Rare near-key typo then self-correction (kept to at most one per message).
+        if (
+            allow_self_correct and not state["did_typo"] and len(text) >= 28
+            and ch.islower() and ch in NEIGHBORS and random.random() < 0.0035
+        ):
+            wrong = random.choice(NEIGHBORS[ch])
+            ok_w = inp.tap_char(wrong, hold_ms=lognormal_sample(54.0, 0.22, 28, 105))
+            if not ok_w:
+                _fallback_type_char(wrong)
+            sleep_ms(rand_int(75, 170))
+            inp.tap_code(inp.k_backspace, hold_ms=lognormal_sample(48.0, 0.2, 28, 90))
+            sleep_ms(rand_int(45, 95))
+            state["did_typo"] = True
+            iki += rand_int(20, 45)
+
+        ok = inp.tap_char(ch, hold_ms=dwell)
+        if not ok:
+            _fallback_type_char(ch)
+        # key-down to next key-down interval includes dwell; remaining flight time sleeps
+        flight = max(4.0, iki - dwell)
+        sleep_ms(flight)
+        return ch
+
+    prev = ""
+    for ch in text:
+        prev = type_one_char(ch, prev)
+
+
+def human_type(text, base_ms=38.0, auto_send=True, click_input=True, allow_typos=True):
+    base_ms = max(12.0, float(base_ms or 38.0))
+    inp = X99Input()
+    try:
+        # Focus the real Claude window on :99 (does not affect Windows focus).
+        try:
+            main, _ = find_main()
+            if main:
+                activate(main["id"])
+        except Exception:
+            pass
+        if click_input:
+            click_input_box(inp)
+            sleep_ms(rand_int(45, 110))
+
+        segments = _split_segments(text)
+        allow_correct = allow_typos and len(text) >= 28 and "```" not in text and random.random() < 0.24
+        for is_paste, seg_text in segments:
+            if is_paste:
+                lead = len(seg_text) - len(seg_text.lstrip("\n"))
+                trail = len(seg_text) - len(seg_text.rstrip("\n"))
+                core = seg_text.strip()
+                for _ in range(lead):
+                    inp.tap_char("\n", hold_ms=lognormal_sample(55.0, 0.22, 30, 100))
+                    sleep_ms(rand_int(55, 120))
+                if core:
+                    _set_clipboard(core)
+                    sleep_ms(rand_int(85, 190))
+                    v_entry = inp.keycode_for_char("v")
+                    inp.chord(inp.k_ctrl, v_entry[0] if v_entry else 0x37, hold_ms=42)
+                    sleep_ms(rand_int(150, 310))
+                for _ in range(trail):
+                    inp.tap_char("\n", hold_ms=lognormal_sample(55.0, 0.22, 30, 100))
+                    sleep_ms(rand_int(55, 120))
+                continue
+
+            lines = seg_text.split("\n")
+            for i, line in enumerate(lines):
+                if i > 0:
+                    inp.tap_char("\n", hold_ms=lognormal_sample(55.0, 0.22, 30, 100))
+                    sleep_ms(rand_int(70, 150))
+                if line:
+                    type_segment(inp, line, base_ms, allow_self_correct=allow_correct)
+
+        if auto_send:
+            sleep_ms(lognormal_sample(360.0, sigma=0.32, lo=170.0, hi=850.0))
+            inp.tap_code(inp.k_return, hold_ms=lognormal_sample(56.0, 0.22, 32, 105))
+        inp.sync()
+        return {"ok": True, "chars": len(text), "base_ms": base_ms}
+    finally:
+        inp.close()
+
+
+# ---------- Session operations (select/new/status) ----------
+def status_payload():
+    main_win, wins = find_main()
+    return {
+        "ok": True,
+        "main": main_win,
+        "active_title": get_name(main_win["id"]) if main_win else None,
+        "windows": wins,
+    }
+
+
+def do_new():
+    main, wins = find_main()
+    if not main:
+        return {"ok": False, "error": "Claude main window not found", "windows": wins}
+    inp = X99Input()
+    old = get_name(main["id"])
+    activate(main["id"])
+    inp.tap_code(inp.k_escape, hold_ms=rand_int(38, 55))
+    sleep_ms(rand_int(60, 100))
+    # Ctrl+N
+    n_code = inp.keycode_for_char("n")[0] if inp.keycode_for_char("n") else 0x39
+    inp.chord(inp.k_ctrl, n_code, hold_ms=rand_int(42, 60))
+    deadline = time.time() + 2.6
+    now = old
+    while time.time() < deadline:
+        sleep_ms(110)
+        main2, _ = find_main()
+        now = get_name(main2["id"]) if main2 else ""
+        if now and now != old:
+            sleep_ms(rand_int(220, 340))
+            return {"ok": True, "title": now, "conversation": strip_title(now), "old_title": old}
+    return {"ok": True, "title": now, "conversation": strip_title(now), "old_title": old, "note": "title unchanged"}
+
+
+def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):
+    with _lock_ctx():
+        main, wins = find_main()
+        if not main:
+            return {"ok": False, "error": "Claude main window not found", "windows": wins}
+        wid = main["id"]
+        activate(wid)
+        inp = X99Input()
+        # close any open modal (search dialog / upgrade popup)
+        inp.tap_code(inp.k_escape, hold_ms=rand_int(30, 42))
+        sleep_ms(rand_int(38, 66))
+
+        method = None
+        if index is not None and 0 <= index < visible:
+            y = int(round(RECENTS_Y0 + index * RECENTS_DY)) + random.choice([-4, -2, 0, 2, 4])
+            x = SIDEBAR_X + rand_int(-24, 24)
+            human_move_and_click(inp, x, y, target_width=30.0)
+            sleep_ms(rand_int(45, 85))
+            ok, now = wait_title(title, 2.6)
+            if ok:
+                return {"ok": True, "method": "click", "title": now, "conversation": strip_title(now), "x": x, "y": y}
+            method = "click-miss"
+
+        # fallback: Ctrl+K command/search dialog -> type title -> Enter
+        if title:
+            activate(wid)
+            inp.tap_code(inp.k_escape, hold_ms=rand_int(38, 55))
+            sleep_ms(rand_int(60, 100))
+            k_code = inp.keycode_for_char("k")[0] if inp.keycode_for_char("k") else 0x2D
+            inp.chord(inp.k_ctrl, k_code, hold_ms=rand_int(40, 58))
+            sleep_ms(rand_int(520, 760))
+            q = title[:48]
+            human_type(q, base_ms=rand_float(34, 46), auto_send=False, click_input=False, allow_typos=False)
+            sleep_ms(rand_int(420, 700))
+            inp.tap_code(inp.k_return, hold_ms=lognormal_sample(55.0, 0.22, 30, 100))
+            sleep_ms(rand_int(420, 650))
+            ok, now = wait_title(title, 2.6)
+            if ok:
+                return {"ok": True, "method": "search", "title": now, "conversation": strip_title(now), "query": q}
+            return {
+                "ok": False,
+                "error": "conversation title did not match after click/search",
+                "fallback_from": method,
+                "expected": title,
+                "actual": now,
+                "actual_conversation": strip_title(now),
+            }
+
+        return {"ok": False, "error": "conversation not found", "actual": get_name(wid)}

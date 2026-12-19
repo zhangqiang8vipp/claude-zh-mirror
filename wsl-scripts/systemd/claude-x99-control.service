@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude :99 Persistent Human-Like Control Daemon (18767)
+After=claude-vnc.service
+Wants=claude-vnc.service
+
+[Service]
+Type=simple
+User=claude
+Group=claude
+Environment=DISPLAY=:99
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/bin/x99-control.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

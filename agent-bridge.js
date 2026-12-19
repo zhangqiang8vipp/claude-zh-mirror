@@ -4,6 +4,7 @@
  */
 const { execFile, spawn } = require("child_process");
 const { smartPartialToEnglish } = require("./partial-translate");
+const { controlNew, isControlUnavailable } = require("./x99-control-client");
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -37,7 +38,14 @@ async function readX99ClipboardDirect() {
   return "";
 }
 
-function triggerNewChatOnX99() {
+async function triggerNewChatOnX99() {
+  try {
+    const d = await controlNew();
+    if (d && d.ok) {
+      await new Promise((r) => setTimeout(r, 300));
+      return;
+    }
+  } catch {}
   return new Promise((resolve) => {
     execFile(
       "wsl.exe",

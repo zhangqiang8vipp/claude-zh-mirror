@@ -1705,6 +1705,162 @@
     .modal ::-webkit-scrollbar { width: 6px; }
     .modal ::-webkit-scrollbar-thumb { background: var(--th-border-strong); border-radius: 99px; }
 
+    /* ============ UI Cleanup: compact header, overflow menus, quieter composer ============ */
+    [hidden] { display: none !important; }
+    header { position: relative; z-index: 40; }
+    .brand { flex: 1 1 auto; }
+    .status-chip { max-width: min(36vw, 340px); }
+    .controls { gap: 6px; }
+    .icon-btn.icon-only { width: 30px; padding: 0; justify-content: center; font-size: 14px; }
+    .icon-btn.icon-only:hover { background: var(--th-hover); }
+    .env-btn { position: relative; }
+    .env-btn .env-btn-icon { font-size: 13px; line-height: 1; }
+    .env-btn .env-badge-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; box-shadow: 0 0 0 1.5px var(--th-surface-2); }
+    .theme-group { padding: 2px; }
+    #themeSelect { min-width: 82px; height: 25px; }
+    .menu-wrap { position: relative; display: inline-flex; align-items: center; }
+    .menu-wrap > summary { list-style: none; cursor: pointer; user-select: none; }
+    .menu-wrap > summary::-webkit-details-marker { display: none; }
+    .menu-popover {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      z-index: 80;
+      width: 214px;
+      padding: 6px;
+      border: 1px solid var(--th-border-strong);
+      border-radius: 12px;
+      background: var(--th-modal-bg);
+      box-shadow: var(--th-modal-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .menu-popover .menu-item {
+      width: 100%;
+      height: 32px !important;
+      padding: 0 9px !important;
+      border: 0 !important;
+      border-radius: 8px !important;
+      background: transparent !important;
+      color: var(--th-text) !important;
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 8px;
+      font-family: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .menu-popover .menu-item:hover { background: var(--th-hover) !important; color: var(--th-text-strong) !important; }
+    .menu-popover .menu-item.menu-danger { color: var(--th-danger-text) !important; }
+    .menu-popover .menu-item.menu-danger:hover { background: var(--th-danger-bg) !important; }
+    .menu-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 32px;
+      padding: 0 8px;
+      font-size: 12px;
+      color: var(--th-muted);
+      white-space: nowrap;
+    }
+    .menu-select {
+      height: 26px;
+      max-width: 118px;
+      padding: 0 5px;
+      border: 1px solid var(--th-border);
+      border-radius: 7px;
+      background: var(--th-surface-2);
+      color: var(--th-text);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+      cursor: pointer;
+    }
+    .menu-select:hover { background: var(--th-hover); border-color: var(--th-border-strong); }
+    .menu-sep { height: 1px; margin: 4px 2px; background: var(--th-border); }
+    .vnc-actions .vnc-icon-btn,
+    .vnc-actions .menu-wrap > summary {
+      width: 26px;
+      height: 24px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--th-border);
+      border-radius: 7px;
+      background: var(--th-surface);
+      color: var(--th-text);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .vnc-actions .vnc-icon-btn:hover,
+    .vnc-actions .menu-wrap > summary:hover { background: var(--th-hover); border-color: var(--th-border-strong); color: var(--th-text-strong); }
+    .vnc-menu-popover { width: 210px; }
+    .vnc-menu-popover .menu-pill {
+      height: 25px !important;
+      padding: 0 8px !important;
+      border: 1px solid var(--th-border) !important;
+      border-radius: 7px !important;
+      background: var(--th-surface-2) !important;
+      color: var(--th-text) !important;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .vnc-menu-popover .menu-pill:hover { background: var(--th-hover) !important; border-color: var(--th-border-strong) !important; }
+    .zoom-group { display: inline-flex; align-items: center; gap: 3px; }
+    .vnc-actions .zoom-btn {
+      width: 24px !important;
+      height: 24px !important;
+      padding: 0 !important;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--th-border) !important;
+      border-radius: 6px !important;
+      background: var(--th-surface-2) !important;
+      color: var(--th-text) !important;
+      cursor: pointer;
+    }
+    .vnc-actions .zoom-btn.zoom-reset { width: 38px !important; font-size: 11px; }
+    .vnc-actions .zoom-btn:hover { background: var(--th-hover) !important; border-color: var(--th-border-strong) !important; }
+    .reading-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 1px;
+      padding: 2px;
+      border: 1px solid var(--th-border);
+      border-radius: 9px;
+      background: var(--th-surface-2);
+    }
+    .reading-group .ch-btn { height: 23px; padding: 0 6px; font-size: 11px; border-radius: 6px; }
+    .reading-group .ch-btn.active { background: var(--th-active); color: var(--th-text-strong); }
+    .conv-head-actions { gap: 4px; }
+    .conv-head-actions > .ch-btn { height: 27px; padding: 0 8px; }
+    .composer-bar { min-height: 32px; }
+    .composer-left .mini-toggle { height: 26px; background: transparent; border-color: transparent; color: var(--th-soft); padding: 0 7px; font-size: 11.5px; }
+    .composer-left .mini-toggle:hover { background: var(--th-hover); color: var(--th-text); }
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 0;
+      font-size: 13px;
+      color: var(--th-text);
+    }
+    .setting-row .mini-select { min-width: 188px; max-width: 62%; height: 30px; }
+    .setting-check { display: inline-flex; align-items: center; gap: 6px; color: var(--th-muted); font-size: 12.5px; cursor: pointer; }
+    .setting-check input { accent-color: var(--accent); cursor: pointer; }
+    #replyFetchRow { border-top: 1px solid var(--th-border); margin-top: 4px; padding-top: 10px; }
+    body.vp-narrow .icon-btn.icon-only { padding: 0; width: 28px; }
+    body.vp-narrow .reading-group { display: none; }
+
     /* ============ Responsive Viewport Modes (Wide / Tall / Narrow) ============ */
     /* 高屏 / 竖屏模式：上下分栏，收紧上下留白，空状态居中紧凑 */
     body.vp-tall main { padding: 18px 20px 14px; }
@@ -1761,33 +1917,37 @@
     </div>
 
     <div class="controls">
-      <div class="seg-group">
-        <select id="vpModeSelect" class="seg-select" title="窗口形态：自动识别或手动锁定 宽屏 / 高屏 / 窄屏">
-          <option value="auto">🖥️ 自动</option>
-          <option value="wide">⬛ 宽屏</option>
-          <option value="tall">📱 高屏</option>
-          <option value="narrow">▫️ 窄屏</option>
-        </select>
-        <button id="vncToggleBtn" class="seg-btn active" title="显示/隐藏后台 :99 Claude Desktop 画面">👁️<span class="hide-narrow"> 后台屏</span></button>
-        <button id="swapBtn" class="seg-btn" title="宽屏左右互换 / 高屏上下互换">⇄<span class="hide-narrow"> 互换</span></button>
+      <div class="seg-group" role="group" aria-label="窗口布局">
+        <button id="vncToggleBtn" class="seg-btn active" type="button" title="显示/隐藏后台 :99 Claude Desktop 画面">👁<span class="hide-narrow"> 后台屏</span></button>
+        <button id="swapBtn" class="seg-btn" type="button" title="宽屏左右互换 / 高屏上下互换">⇄<span class="hide-narrow"> 互换</span></button>
       </div>
-      <div class="seg-group">
-        <button id="fontDownBtn" class="seg-btn" title="缩小阅读字号">A-</button>
-        <button id="fontUpBtn" class="seg-btn" title="放大阅读字号">A+</button>
-        <button id="bilingualBtn" class="seg-btn" title="切换中英双语对照">中英</button>
-      </div>
-      <div class="seg-group">
-        <select id="themeSelect" class="seg-select" title="界面主题：跟随系统 / 浅色 / 深色">
+      <div class="seg-group theme-group">
+        <select id="themeSelect" class="seg-select" title="界面主题：跟随系统 / 浅色 / 深色" aria-label="界面主题">
           <option value="system">跟随系统</option>
           <option value="light">浅色</option>
           <option value="dark">深色</option>
         </select>
       </div>
-      <button id="forceClipBtn" class="icon-btn" title="强制翻译当前剪贴板（全局快捷键 Alt+R）">📋<span class="hide-narrow"> 强翻</span></button>
-      <button id="clearHistBtn" class="icon-btn" title="清空右侧中文翻译记录">🗑️</button>
-      <button id="envCheckBtn" class="icon-btn" title="环境自检与一键自动初始化"><span id="envDot" class="env-badge-dot"></span><span class="hide-narrow"> 环境</span></button>
-      <button id="settingsBtn" class="icon-btn" title="监听开关与翻译引擎密钥">⚙️<span class="hide-narrow"> 设置</span></button>
-      <button id="powerBtn" class="icon-btn" title="关闭选项：后台运行或彻底关闭 (Alt+Shift+W)">⏻</button>
+      <button id="envCheckBtn" class="icon-btn icon-only env-btn" type="button" title="环境自检与一键自动初始化" aria-label="环境自检"><span class="env-btn-icon" aria-hidden="true">🩺</span><span id="envDot" class="env-badge-dot"></span></button>
+      <button id="settingsBtn" class="icon-btn icon-only" type="button" title="设置与翻译密钥" aria-label="打开设置">⚙</button>
+      <details class="menu-wrap" id="topMoreMenu">
+        <summary class="icon-btn icon-only" title="更多操作" aria-label="更多操作">⋯</summary>
+        <div class="menu-popover">
+          <div class="menu-row">
+            <span>窗口形态</span>
+            <select id="vpModeSelect" class="menu-select" title="窗口形态：自动识别或手动锁定 宽屏 / 高屏 / 窄屏">
+              <option value="auto">🖥️ 自动</option>
+              <option value="wide">⬛ 宽屏</option>
+              <option value="tall">📱 高屏</option>
+              <option value="narrow">▫️ 窄屏</option>
+            </select>
+          </div>
+          <div class="menu-sep"></div>
+          <button id="forceClipBtn" class="menu-item" type="button" title="强制翻译当前剪贴板（全局快捷键 Alt+R）">📋 强制翻译剪贴板</button>
+          <button id="clearHistBtn" class="menu-item" type="button" title="清空右侧中文翻译记录">🗑️ 清空翻译记录</button>
+        </div>
+      </details>
+      <button id="powerBtn" class="icon-btn icon-only" type="button" title="关闭选项：后台运行或彻底关闭 (Alt+Shift+W)" aria-label="关闭选项">⏻</button>
     </div>
   </header>
 
@@ -1796,14 +1956,28 @@
       <div class="vnc-bar">
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
-          <button id="pasteToX99Btn" title="将 Windows 当前剪贴板单向粘入 :99 (Alt+Shift+P)">📋 粘入</button>
-          <button id="x99ZoomOutBtn" title="缩小 Claude 内部内容">−</button>
-          <button id="x99ZoomResetBtn" title="重置为 100%">100%</button>
-          <button id="x99ZoomInBtn" title="放大 Claude 内部内容">+</button>
-          <button id="vncScaleBtn" title="切换自适应 / 1:1 原图">自适应</button>
-          <button id="vncExpandBtn" title="全屏/还原后台屏">⛶</button>
-          <button id="reloadVncBtn" title="重新连接">↻</button>
-          <button id="restartVncBtn" title="重启 :99 虚拟屏与 Claude Desktop">重启</button>
+          <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="全屏/还原后台屏" aria-label="全屏或还原后台屏">⛶</button>
+          <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
+          <details class="menu-wrap">
+            <summary class="vnc-icon-btn" title="更多后台屏操作" aria-label="更多后台屏操作">⋯</summary>
+            <div class="menu-popover vnc-menu-popover">
+              <button id="pasteToX99Btn" class="menu-item" type="button" title="将 Windows 当前剪贴板单向粘入 :99 (Alt+Shift+P)">📋 粘入 Windows 剪贴板</button>
+              <div class="menu-row">
+                <span>画面适配</span>
+                <button id="vncScaleBtn" class="menu-pill" type="button" title="切换自适应 / 1:1 原图">自适应</button>
+              </div>
+              <div class="menu-row">
+                <span>内部缩放</span>
+                <span class="zoom-group">
+                  <button id="x99ZoomOutBtn" class="zoom-btn" type="button" title="缩小 Claude 内部内容">−</button>
+                  <button id="x99ZoomResetBtn" class="zoom-btn zoom-reset" type="button" title="重置为 100%">100%</button>
+                  <button id="x99ZoomInBtn" class="zoom-btn" type="button" title="放大 Claude 内部内容">+</button>
+                </span>
+              </div>
+              <div class="menu-sep"></div>
+              <button id="restartVncBtn" class="menu-item menu-danger" type="button" title="重启 :99 虚拟屏与 Claude Desktop">🔄 重启后台虚拟屏</button>
+            </div>
+          </details>
         </div>
       </div>
       <div class="vnc-stage">
@@ -1846,7 +2020,12 @@
               <div id="convMeta" class="conv-meta">正在连接 Claude 会话...</div>
             </div>
             <div class="conv-head-actions">
-              <button id="convRefreshBtn" class="ch-btn" type="button" title="从 Claude 重新拉取当前会话完整消息">↻ 刷新</button>
+              <div class="reading-group" role="group" aria-label="阅读设置">
+                <button id="fontDownBtn" class="ch-btn" type="button" title="缩小阅读字号">A-</button>
+                <button id="fontUpBtn" class="ch-btn" type="button" title="放大阅读字号">A+</button>
+                <button id="bilingualBtn" class="ch-btn" type="button" title="切换中英双语对照">中英</button>
+              </div>
+              <button id="convRefreshBtn" class="ch-icon-btn" type="button" title="从 Claude 重新拉取当前会话完整消息" aria-label="刷新当前会话">↻</button>
               <button id="convTranslateAllBtn" class="ch-btn" type="button" title="将当前会话中的英文回复逐条翻译为中文">🌐 译中文</button>
             </div>
           </div>
@@ -1864,7 +2043,7 @@
                   </div>
                   <div class="hint-card">
                     <div class="hc-title">✨ 自动出中文</div>
-                    <div class="hc-desc">Claude 回复完自动滚到底点复制，XFixes 内存直通 0.5 秒出暖白排版</div>
+                    <div class="hc-desc">回复由 SSE 自动同步到右侧，实时翻译并保留 Markdown 与代码块排版</div>
                   </div>
                 </div>
               </div>
@@ -1879,31 +2058,9 @@
               <textarea id="inputBox" rows="2" placeholder="用微软拼音输入中文...（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="composer-bar">
                 <div class="composer-left">
-                  <select id="modeSelect" class="mini-select" title="输出到 Claude 的方式">
-                    <option value="bg-x99" selected>⚡ 后台 :99 无感输入</option>
-                    <option value="wsl-type">前台 WSLg 输入</option>
-                    <option value="clipboard">仅复制英文</option>
-                  </select>
-                  <select id="speedSelect" class="mini-select" title="拟人打字节奏">
-                    <option value="slow">慢速</option>
-                    <option value="natural" selected>自然</option>
-                    <option value="fast">稍快</option>
-                  </select>
-                  <label class="mini-toggle" title="敲完自动按回车发送">
-                    <input id="autoSendChk" type="checkbox" checked />自动发送
-                  </label>
-                  <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启；默认关闭走 SSE 会话同步）">
-                    <option value="off" selected>🚫 关闭（仅用 SSE 自动同步）</option>
-                    <option value="auto-copy">📋 自动复制回传</option>
-                    <option value="vision">👁️ 静默读屏·视觉</option>
-                    <option value="rapid+llm">🧩 OCR整理·本地</option>
-                    <option value="rapid">🔤 纯OCR·Rapid</option>
-                  </select>
-                  <button id="replyFetchBtn" class="mini-toggle" type="button" title="回复获取已关闭；右侧会话由 SSE 自动同步">🚫 已关闭</button>
                   <button id="aiTopicBtn" class="mini-toggle" type="button" title="抓取今日最新 AI/科技热点，生成一句自然开场白填入输入框（自己决定发不发）">🎲 AI 热点</button>
-                  <button id="newChatBtn" class="mini-toggle" type="button" title="在后台屏 :99 中开启一个新对话窗口">🆕 新对话</button>
                 </div>
-                <button id="sendBtn" class="send-btn" title="美式改写并发送">↑</button>
+                <button id="sendBtn" class="send-btn" type="button" title="美式改写并发送">↑</button>
               </div>
             </div>
           </footer>
@@ -1917,6 +2074,44 @@
     <div class="modal">
       <h2>功能选择、监听设置与翻译密钥</h2>
       <p class="desc">互斥功能均为单选：输入方式、回复获取方式、监听模式各只能启用一种，不能同时开启。</p>
+
+      <div class="group">
+        <h3>发送与回复</h3>
+        <div class="setting-row">
+          <span>输入方式</span>
+          <select id="modeSelect" class="mini-select" title="输出到 Claude 的方式">
+            <option value="bg-x99" selected>⚡ 后台 :99 无感输入</option>
+            <option value="wsl-type">前台 WSLg 输入</option>
+            <option value="clipboard">仅复制英文</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>拟人打字节奏</span>
+          <select id="speedSelect" class="mini-select" title="拟人打字节奏">
+            <option value="slow">慢速</option>
+            <option value="natural" selected>自然（推荐）</option>
+            <option value="fast">稍快</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <span>敲完自动按回车发送</span>
+          <label class="setting-check"><input id="autoSendChk" type="checkbox" checked /> 开启</label>
+        </div>
+        <div class="setting-row">
+          <span>回复获取方式</span>
+          <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启；默认关闭走 SSE 会话同步）">
+            <option value="off" selected>🚫 关闭（仅用 SSE 自动同步）</option>
+            <option value="auto-copy">📋 自动复制回传</option>
+            <option value="vision">👁️ 静默读屏·视觉</option>
+            <option value="rapid+llm">🧩 OCR整理·本地</option>
+            <option value="rapid">🔤 纯OCR·Rapid</option>
+          </select>
+        </div>
+        <div class="switch-row" id="replyFetchRow">
+          <span>手动执行当前获取方式（默认关闭，回复由 SSE 自动同步）</span>
+          <button id="replyFetchBtn" class="mini-toggle" type="button" title="回复获取已关闭；右侧会话由 SSE 自动同步">🚫 已关闭</button>
+        </div>
+      </div>
 
       <div class="group">
         <h3>功能模式（互斥单选）</h3>
@@ -2380,6 +2575,8 @@
       replyFetchBtn.textContent = m.label;
       replyFetchBtn.title = m.title;
       replyFetchBtn.disabled = mode === "off" || x99UiBusy;
+      const row = replyFetchBtn.closest(".switch-row");
+      if (row) row.hidden = mode === "off";
     }
     function applyWatchMode(autoWatch, wslOnly) {
       watchModeSelect.value = !autoWatch ? "off" : (wslOnly ? "wsl-only" : "all");
@@ -3711,7 +3908,7 @@
         }
       }
     }
-    newChatBtn.onclick = () => startNewChatFromUi(newChatBtn, "🆕 新对话");
+    if (newChatBtn) newChatBtn.onclick = () => startNewChatFromUi(newChatBtn, "🆕 新对话");
     ssNewChatBtn.onclick = () => startNewChatFromUi(ssNewChatBtn, "＋ 新对话窗口");
     inputBox.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -4129,6 +4326,24 @@
         autoInitEnvBtn.textContent = "⚡ 一键自动初始化 / 修复";
       }
     };
+
+    // ============ Overflow menus (top more + VNC more) ============
+    const menuDetails = Array.from(document.querySelectorAll("details.menu-wrap"));
+    menuDetails.forEach((d) => {
+      d.addEventListener("toggle", () => {
+        if (!d.open) return;
+        menuDetails.forEach((other) => { if (other !== d) other.open = false; });
+      });
+      d.addEventListener("click", (e) => {
+        if (e.target.closest(".menu-item") && !e.target.closest("button:disabled")) d.open = false;
+      });
+    });
+    document.addEventListener("click", (e) => {
+      menuDetails.forEach((d) => { if (d.open && !d.contains(e.target)) d.open = false; });
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") menuDetails.forEach((d) => (d.open = false));
+    });
 
     // Silent background check 2s after startup so top badge dot stays accurate
     setTimeout(() => runEnvCheck(false), 2000);

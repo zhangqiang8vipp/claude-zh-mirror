@@ -22,6 +22,27 @@
       font-style: italic;
       font-display: swap;
     }
+    @font-face {
+      font-family: "Anthropic Sans";
+      src: url("/vendor/fonts/anthropic-sans.woff2") format("woff2");
+      font-weight: 300 800;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Anthropic Sans";
+      src: url("/vendor/fonts/anthropic-sans-italic.woff2") format("woff2");
+      font-weight: 300 800;
+      font-style: italic;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Anthropic Serif";
+      src: url("/vendor/fonts/anthropic-serif.woff2") format("woff2");
+      font-weight: 300 800;
+      font-style: normal;
+      font-display: swap;
+    }
     :root {
       --bg: #EDE3D4;
       --bg-deep: #E4D7C4;
@@ -1284,6 +1305,230 @@
       .env-list { grid-template-columns: 1fr; }
     }
 
+    /* ============ Claude Official Dark Theme ============ */
+    :root {
+      --bg: #191919;
+      --bg-deep: #141414;
+      --surface: #262625;
+      --surface-soft: #2b2a28;
+      --user-bg: #2c2b29;
+      --border: #3a3936;
+      --border-subtle: #2d2c2a;
+      --text: #f2f0e9;
+      --text-muted: #a7a297;
+      --accent: #d97757;
+      --accent-hover: #e08a6b;
+      --accent-soft: rgba(217, 119, 87, 0.14);
+      --code-bg: #1c1c1b;
+      --code-text: #f1efe7;
+      --paper-glow: #191919;
+    }
+    body {
+      font-family: "Anthropic Sans", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", sans-serif;
+      background: #191919;
+      color: var(--text);
+    }
+    header {
+      height: 46px;
+      padding: 0 14px;
+      border-bottom: 1px solid #2b2a28;
+      background: #191919;
+      backdrop-filter: none;
+      box-shadow: none;
+    }
+    .brand { gap: 8px; }
+    .brand-logo { width: 24px; height: 24px; border-radius: 6px; box-shadow: none; }
+    .brand-title {
+      font-family: "Anthropic Serif", "Anthropic Sans", serif;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: #f4f1ea;
+    }
+    .status-chip { background: transparent; color: #99948b; font-size: 11px; padding: 2px 4px; }
+    .seg-group { background: #232220; border: 1px solid #33312e; border-radius: 9px; padding: 2px; }
+    .seg-btn { color: #b3aea4; border-radius: 7px; height: 25px; }
+    .seg-btn:hover { color: #f2f0e9; background: #33312e; }
+    .seg-btn.active { background: #3d3b37; color: #fff; box-shadow: none; }
+    .seg-select { color: #dedad2; border-radius: 7px; height: 25px; }
+    .seg-select:hover { background: #33312e; }
+    .icon-btn { background: #232220; border: 1px solid #35332f; color: #d8d4cb; border-radius: 8px; height: 28px; }
+    .icon-btn:hover { background: #34322f; border-color: #4a4742; color: #fff; }
+    .workspace { background: #191919; }
+    .vnc-pane { background: #151514; }
+    .vnc-bar { background: #1d1d1c; color: #a29d93; border-bottom: 1px solid #2d2c2a; height: 34px; }
+    .vnc-label { color: #e3dfd7; }
+    .vnc-actions button { background: #292826; border: 1px solid #3a3835; color: #d8d4cb; border-radius: 7px; }
+    .vnc-actions button:hover { background: #373531; border-color: #4a4742; color: #fff; }
+    .vnc-stage { background: #161615; padding: 6px; }
+    .vnc-frame { border: 1px solid #2d2c2a; border-radius: 8px; background: #191919; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35); }
+    .vnc-loader { background: rgba(25, 25, 25, 0.96); border: 1px solid #302e2b; border-radius: 8px; color: #f0ede6; }
+    .splitter { background: #272624; }
+    .zh-pane { background: #191919; background-image: none; }
+    main { background: #191919; padding: 24px 24px 16px; }
+    main::-webkit-scrollbar { width: 6px; }
+    main::-webkit-scrollbar-thumb { background: #3c3936; border: none; }
+    main::-webkit-scrollbar-thumb:hover { background: #4c4844; }
+    .chat-container { max-width: 760px; gap: 22px; }
+    .empty-state img { box-shadow: none; }
+    .empty-state h1 { font-family: "Anthropic Serif", Georgia, serif; color: #f4f1ea; font-weight: 500; }
+    .empty-state .subtitle { color: #99948b; }
+    .hint-card { background: #222220; border: 1px solid #33312e; box-shadow: none; }
+    .hint-card .hc-title { color: #ece8e0; }
+    .hint-card .hc-desc { color: #9d988f; }
+    .msg-user {
+      background: #2c2b29;
+      border: 1px solid #3b3936;
+      color: #f1eee7;
+      border-radius: 16px 16px 4px 16px;
+      padding: 10px 15px;
+      box-shadow: none;
+      font-size: 15px;
+      line-height: 1.62;
+    }
+    .msg-user .sub-en { border-top: 1px solid rgba(255, 255, 255, 0.09); color: #a39e94; }
+    .msg-assistant {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 0 2px;
+      color: #ece9e2;
+      line-height: 1.76;
+      backdrop-filter: none;
+    }
+    .msg-assistant.streaming { border: none; box-shadow: none; }
+    .msg-assistant h1, .msg-assistant h2, .msg-assistant h3 { color: #f5f2ea; }
+    .msg-assistant strong { color: #fff; }
+    .msg-assistant blockquote { border-left-color: #4d4a44; color: #b3aea5; }
+    .msg-assistant code.inline {
+      font-family: "Anthropic Mono", "SF Mono", ui-monospace, Consolas, monospace;
+      background: #2b2a28;
+      border: 1px solid #3a3835;
+      color: #e7c1a7;
+    }
+    .code-card { background: #1c1c1b; border: 1px solid #33312e; border-radius: 10px; box-shadow: none; }
+    .code-head { background: #232220; border-bottom: 1px solid #33312e; color: #a7a298; }
+    .code-head span::before { display: none; }
+    .code-copy { color: #b3aea5; }
+    .code-copy:hover { background: rgba(255, 255, 255, 0.07); border-color: #3e3c38; color: #fff; }
+    .code-card pre { color: #f0ede5; padding: 13px 15px 15px; scrollbar-color: #4c4741 #1c1c1b; }
+    .code-card pre::-webkit-scrollbar-track { background: #1c1c1b; }
+    .code-card pre::-webkit-scrollbar-thumb { background: #4b4640; border-color: #1c1c1b; }
+    .code-card pre::-webkit-scrollbar-thumb:hover { background: #625b53; }
+    .msg-footer { color: #8b877f; }
+    .msg-footer button { color: #8f8a82; }
+    .msg-footer button:hover { background: #2a2927; color: #ece9e2; }
+    .stream-status { color: #8f8a82; }
+    footer { background: linear-gradient(to top, #191919 78%, rgba(25, 25, 25, 0)); padding: 8px 20px 16px; }
+    .composer {
+      max-width: 760px;
+      background: #2f2f2d;
+      border: 1px solid #46433f;
+      border-radius: 16px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+      backdrop-filter: none;
+      padding: 12px 12px 10px 14px;
+    }
+    .composer:focus-within { border-color: #5b574f; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 6px 20px rgba(0, 0, 0, 0.25); }
+    textarea { color: #f3f1ea; }
+    textarea::placeholder { color: #8f8b83; }
+    .mini-select, .mini-toggle { background: #262624; border: 1px solid #3c3a36; color: #b7b2a8; border-radius: 8px; }
+    .mini-select:hover, .mini-toggle:hover { background: #3a3835; border-color: #4a4742; color: #f4f1ea; }
+    .send-btn { width: 32px; height: 32px; border-radius: 50%; background: #d97757; color: #fff; box-shadow: none; }
+    .send-btn:hover { background: #e08a6b; transform: none; }
+    .scroll-bottom-btn { background: #2e2d2b; border-color: #484540; color: #ece9e2; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+    .scroll-bottom-btn:hover { background: #3a3835; border-color: #5a554e; }
+    .scroll-bottom-btn.has-new { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 6px 18px rgba(217, 119, 87, 0.32); }
+    .scroll-bottom-btn.has-new:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .session-sidebar { background: #1f1f1e; border-right: 1px solid #2d2c2a; padding: 12px 8px 10px; gap: 8px; }
+    .ss-head { padding: 2px 4px 4px; }
+    .ss-title {
+      font-family: "Anthropic Serif", "Anthropic Sans", serif;
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      text-transform: none;
+      color: #f3f0e9;
+    }
+    .ss-icon-btn { color: #969188; border-radius: 8px; }
+    .ss-icon-btn:hover { background: #2d2c2a; color: #f2f0e9; }
+    .ss-status { background: transparent; border: none; border-radius: 6px; padding: 4px 8px; color: #8f8b83; }
+    .ss-dot.online { background: #6bbf8f; box-shadow: none; }
+    .ss-new {
+      justify-content: flex-start;
+      padding: 0 11px;
+      height: 34px;
+      border: 1px solid #3c3a37;
+      border-radius: 10px;
+      background: transparent;
+      color: #ece8e0;
+      font-size: 13px;
+      font-weight: 500;
+      gap: 7px;
+    }
+    .ss-new:hover { background: #2b2a28; border-color: #4a4742; color: #fff; box-shadow: none; }
+    .ss-search input {
+      height: 32px;
+      border-radius: 10px;
+      border: 1px solid #363431;
+      background: #262624;
+      color: #e6e2da;
+      padding: 0 10px;
+      font-size: 12.5px;
+    }
+    .ss-search input::placeholder { color: #858179; }
+    .ss-search input:focus { border-color: #55514b; background: #2a2927; box-shadow: none; }
+    .session-list::-webkit-scrollbar-thumb { background: #3a3835; }
+    .session-item { padding: 8px 9px 7px; margin-bottom: 2px; border-radius: 10px; }
+    .session-item:hover { background: #2a2927; }
+    .session-item.active { background: #3a3835; border-color: transparent; box-shadow: none; }
+    .session-item .si-title { font-size: 13px; color: #e4e0d8; font-weight: 500; line-height: 1.4; }
+    .session-item.active .si-title { color: #fff; font-weight: 600; }
+    .session-item .si-meta { color: #8e8a82; font-size: 10.5px; }
+    .session-item .si-meta .si-id { font-family: "Anthropic Mono", Consolas, monospace; }
+    .ss-foot { border-top: 1px solid #2e2d2a; color: #86827a; padding: 8px 5px 2px; }
+    .ss-foot .sf-warn { color: #e0a27e; }
+    .ss-foot .sf-ok { color: #74b994; }
+    .session-resizer::after { background: #2d2c2a; }
+    .conv-header { background: #191919; border-bottom: 1px solid #292826; padding: 10px 14px; backdrop-filter: none; }
+    .ch-icon-btn, .ch-btn { background: transparent; border: 1px solid transparent; color: #a7a297; border-radius: 8px; }
+    .ch-icon-btn:hover, .ch-btn:hover { background: #2b2a28; color: #f2f0e9; }
+    .conv-title { color: #f2f0e9; font-size: 14px; font-weight: 600; }
+    .conv-meta { color: #918d85; }
+    .conv-empty { color: #969188; }
+    .conv-empty .ce-title { color: #ece9e2; }
+    .modal-mask { background: rgba(0, 0, 0, 0.56); }
+    .modal { background: #242423; border: 1px solid #3a3835; border-radius: 16px; color: var(--text); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+    .modal .desc { color: #9e9990; }
+    .group { background: #2b2a28; border: 1px solid #393734; border-radius: 12px; }
+    .group h3 { color: #eeeae2; }
+    .switch-row { color: #d8d4cc; }
+    .hk-reset { color: #e09a7e; }
+    .hk-reset:hover { background: rgba(217, 119, 87, 0.14); }
+    .hk-row { border-bottom-color: #393734; }
+    .hk-btn { background: #1f1f1e; border-color: #3e3b38; color: #e8e4dc; font-family: "Anthropic Mono", Consolas, monospace; }
+    .hk-btn.recording { border-color: var(--accent); background: rgba(217, 119, 87, 0.16); color: #f0ad92; }
+    .hk-tip { color: #8f8a82; }
+    .field label { color: #a29d94; }
+    .field input { background: #1d1d1c; border-color: #3d3a37; color: #ece9e2; font-family: "Anthropic Mono", Consolas, monospace; }
+    .field input:focus { border-color: var(--accent); }
+    .btn-danger { background: rgba(207, 92, 84, 0.14); color: #ee958d; border-color: rgba(207, 92, 84, 0.35); }
+    .btn-danger:hover { background: rgba(207, 92, 84, 0.24); border-color: #d67e75; }
+    .close-choice { background: #2b2a28; border-color: #3a3835; }
+    .close-choice:hover { background: #33312e; border-color: var(--accent); }
+    .close-choice.danger:hover { background: #352827; border-color: #d87a70; }
+    .close-choice .cc-title { color: #f0ede6; }
+    .close-choice.danger .cc-title { color: #e88c82; }
+    .close-choice .cc-desc { color: #a19c93; }
+    .env-summary { background: #2b2a28; border-color: #393734; color: #eeeae2; }
+    .env-item { background: #2b2a28; border-color: #393734; }
+    .env-item:hover { border-color: #4a4641; }
+    .env-item .ei-name { color: #ece9e2; }
+    .env-item .ei-detail { color: #9e9990; }
+    .modal ::-webkit-scrollbar { width: 6px; }
+    .modal ::-webkit-scrollbar-thumb { background: #3f3c38; border-radius: 99px; }
+
     /* ============ Responsive Viewport Modes (Wide / Tall / Narrow) ============ */
     /* 高屏 / 竖屏模式：上下分栏，收紧上下留白，空状态居中紧凑 */
     body.vp-tall main { padding: 18px 20px 14px; }
@@ -1395,7 +1640,7 @@
       <div class="zh-shell">
         <aside id="sessionSidebar" class="session-sidebar">
           <div class="ss-head">
-            <div class="ss-title">Claude 会话</div>
+            <div class="ss-title">Claude</div>
             <button id="sessionRefreshBtn" class="ss-icon-btn" type="button" title="刷新会话列表与 Claude 在线状态">↻</button>
           </div>
           <div id="sessionStatus" class="ss-status" title="Claude 在线与 :99 窗口状态">

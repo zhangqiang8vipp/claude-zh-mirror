@@ -2703,7 +2703,14 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "highlight.min.js")));
   }
 
-  if (req.method === "GET" && (url.pathname === "/vendor/fonts/anthropic-mono.woff2" || url.pathname === "/vendor/fonts/anthropic-mono-italic.woff2")) {
+  const vendorFonts = new Set([
+    "anthropic-mono.woff2",
+    "anthropic-mono-italic.woff2",
+    "anthropic-sans.woff2",
+    "anthropic-sans-italic.woff2",
+    "anthropic-serif.woff2",
+  ]);
+  if (req.method === "GET" && url.pathname.startsWith("/vendor/fonts/") && vendorFonts.has(path.basename(url.pathname))) {
     const fontFile = path.basename(url.pathname);
     res.writeHead(200, { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=86400" });
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "fonts", fontFile)));

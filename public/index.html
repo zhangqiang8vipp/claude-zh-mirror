@@ -2345,6 +2345,10 @@
       return (sessionsData?.conversations || []).find((c) => c.uuid === uuid) || null;
     }
 
+    function convDisplayName(conv) {
+      return conv?.nameZh || conv?.name || "";
+    }
+
     function renderSessionSidebar(data) {
       const d = data || sessionsData || { conversations: [] };
       const online = !!d.online;
@@ -2359,7 +2363,7 @@
 
       const list = d.conversations || [];
       const q = (ssSearchInput.value || "").trim().toLowerCase();
-      const filtered = q ? list.filter((c) => (c.name || "").toLowerCase().includes(q) || (c.uuid || "").toLowerCase().includes(q)) : list;
+      const filtered = q ? list.filter((c) => `${c.nameZh || ""} ${c.name || ""}`.toLowerCase().includes(q) || (c.uuid || "").toLowerCase().includes(q)) : list;
       sessionListEl.innerHTML = "";
       if (!filtered.length) {
         const empty = document.createElement("div");
@@ -2372,12 +2376,15 @@
           const item = document.createElement("div");
           item.className = "session-item" + (c.uuid === (viewingUuid || d.activeUuid) ? " active" : "");
           item.dataset.uuid = c.uuid;
-          item.title = `${c.name}\nUUID: ${c.uuid}\n点击将同时在本机 :99 真实 Claude 窗口模拟点击切换`;
+          const shownName = c.nameZh || c.name || "Untitled";
+          item.title = c.nameZh
+            ? `${c.nameZh}\n原名: ${c.name}\nUUID: ${c.uuid}\n点击将同时在本机 :99 真实 Claude 窗口模拟点击切换`
+            : `${c.name}\nUUID: ${c.uuid}\n点击将同时在本机 :99 真实 Claude 窗口模拟点击切换`;
           const row = document.createElement("div");
           row.className = "si-row";
           const t = document.createElement("div");
           t.className = "si-title";
-          t.textContent = c.name || "Untitled";
+          t.textContent = shownName;
           row.appendChild(t);
           if (c.uuid === d.activeUuid) {
             const live = document.createElement("span");
@@ -2430,17 +2437,20 @@
       if (!data) return;
       viewingUuid = data.uuid || viewingUuid;
       const conv = getConvByUuid(viewingUuid) || {};
-      const name = data.name || conv.name || "未命名会话";
+      const rawName = data.name || conv.name || "未命名会话";
+      const zhName = data.nameZh || conv.nameZh || "";
       currentConversationInfo = {
         uuid: viewingUuid,
-        name,
+        name: rawName,
+        nameZh: zhName,
         updated_at: data.updated_at || conv.updated_at,
         created_at: data.created_at || conv.created_at,
         model: data.model || conv.model,
       };
       const msgs = Array.isArray(data.messages) ? data.messages : [];
       currentConversationMessages = msgs;
-      convTitleEl.textContent = name;
+      convTitleEl.textContent = zhName || rawName;
+      convTitleEl.title = zhName ? `${zhName}\n原名: ${rawName}` : rawName;
       const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
       convMetaEl.textContent = `${msgs.length} 条消息${updated} · 已与 :99 真实窗口同步`;
       chatList.innerHTML = "";
@@ -2471,7 +2481,7 @@
       sessionLoadingUuid = uuid;
       const conv = getConvByUuid(uuid);
       if (opts.markLoading !== false) {
-        convTitleEl.textContent = conv?.name || "加载会话中...";
+        convTitleEl.textContent = convDisplayName(conv) || "加载会话中...";
         convMetaEl.textContent = "正在从 Claude 读取完整历史消息...";
       }
       try {
@@ -2493,7 +2503,7 @@
       const item = sessionListEl.querySelector(`.session-item[data-uuid="${uuid}"]`);
       if (item) item.classList.add("switching");
       const conv = getConvByUuid(uuid);
-      convTitleEl.textContent = conv?.name || "切换会话中...";
+      convTitleEl.textContent = convDisplayName(conv) || "切换会话中...";
       convMetaEl.textContent = "正在本机 :99 真实 Claude 窗口模拟鼠标点击侧栏...";
       try {
         const r = await x99ActionFetch("/api/sessions/select", {
@@ -2508,11 +2518,14 @@
           sessionsData.activeUuid = d.uuid;
           sessionsData.activeTitle = d.title;
           const c = (sessionsData.conversations || []).find((x) => x.uuid === d.uuid);
-          if (c) c.name = d.title || c.name;
+          if (c) {
+            c.name = d.title || c.name;
+            if (d.nameZh) c.nameZh = d.nameZh;
+          }
         }
         if (Array.isArray(d.messages)) {
           renderConversation(
-            { uuid: d.uuid, name: d.title, messages: d.messages, updated_at: d.conversation?.updated_at, created_at: d.conversation?.created_at, model: d.conversation?.model },
+            { uuid: d.uuid, name: d.title, nameZh: d.nameZh || conv?.nameZh || "", messages: d.messages, updated_at: d.conversation?.updated_at, created_at: d.conversation?.created_at, model: d.conversation?.model },
             { scrollBottom: true }
           );
         } else {
@@ -2548,6 +2561,12 @@
           return d;
         }
         if (sessionSwitching || sessionLoadingUuid) return d;
+        const viewingRemoved = !!(viewingUuid && Array.isArray(d.conversations) && !d.conversations.some((c) => c.uuid === viewingUuid));
+        if (viewingRemoved) {
+          if (d.activeUuid) await loadConversation(d.activeUuid, { force: force, scrollBottom: true, soft: true });
+          else showNewChatView();
+          return d;
+        }
         if (!opts.preserveView) {
           if (d.activeUuid && d.activeUuid !== viewingUuid) {
             await loadConversation(d.activeUuid, { force: force, scrollBottom: true, soft: true });
@@ -2572,13 +2591,26 @@
         const d = await r.json().catch(() => ({}));
         if (!d || typeof d !== "object") return;
         const prevActive = sessionsData?.activeUuid || null;
+        const incomingConvs = (d.ok && Array.isArray(d.conversations))
+          ? d.conversations
+          : ((d.conversations && d.conversations.length) ? d.conversations : (sessionsData?.conversations || []));
         sessionsData = {
           ...(sessionsData || {}),
           ...d,
-          conversations: (d.conversations && d.conversations.length) ? d.conversations : (sessionsData?.conversations || []),
+          conversations: incomingConvs,
         };
         renderSessionSidebar(sessionsData);
         if (!d.ok || sessionSwitching || sessionLoadingUuid) return;
+        // Claude 中删除了当前会话：同步移除并切到当前真实会话/新对话
+        const viewingRemoved = !!(viewingUuid && Array.isArray(d.conversations) && !d.conversations.some((c) => c.uuid === viewingUuid));
+        if (viewingRemoved) {
+          if (d.activeUuid && d.activeUuid !== viewingUuid) {
+            await loadConversation(d.activeUuid, { force: false, scrollBottom: true, soft: true });
+          } else {
+            showNewChatView();
+          }
+          return;
+        }
         if (d.activeUuid && d.activeUuid !== viewingUuid) {
           await loadConversation(d.activeUuid, { force: false, scrollBottom: true, soft: true });
         } else if (!d.activeUuid && viewingUuid && prevActive !== null) {
@@ -2734,6 +2766,31 @@
         convMetaEl.textContent = `真实 :99 窗口切换失败：${d.error || "未知错误"}（当前显示本地缓存）`;
       }
     });
+    es.addEventListener("session_titles_updated", (e) => {
+      let d;
+      try { d = JSON.parse(e.data); } catch { return; }
+      if (!d || !d.ok || !Array.isArray(d.updates) || !d.updates.length) return;
+      if (sessionsData && Array.isArray(sessionsData.conversations)) {
+        for (const up of d.updates) {
+          const c = sessionsData.conversations.find((x) => x.uuid === up.uuid);
+          if (!c) continue;
+          if (up.name) c.name = up.name;
+          if (up.nameZh) c.nameZh = up.nameZh;
+        }
+        renderSessionSidebar(sessionsData);
+      }
+      if (currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
+        const up = d.updates.find((x) => x.uuid === viewingUuid);
+        const c = getConvByUuid(viewingUuid);
+        if (up?.name) currentConversationInfo.name = up.name;
+        const zh = up?.nameZh || c?.nameZh || "";
+        if (zh) {
+          currentConversationInfo.nameZh = zh;
+          convTitleEl.textContent = zh;
+          convTitleEl.title = `${zh}\n原名: ${currentConversationInfo.name || c?.name || ""}`;
+        }
+      }
+    });
     es.addEventListener("session_history_updated", (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
@@ -2742,6 +2799,14 @@
       const prevTop = chatScroll.scrollTop;
       const syncMeta = () => {
         if (d.name && currentConversationInfo) currentConversationInfo.name = d.name;
+        if (d.nameZh && currentConversationInfo) currentConversationInfo.nameZh = d.nameZh;
+        if (currentConversationInfo) {
+          const zh = currentConversationInfo.nameZh || "";
+          if (zh) {
+            convTitleEl.textContent = zh;
+            convTitleEl.title = `${zh}\n原名: ${currentConversationInfo.name || ""}`;
+          }
+        }
         if (d.updated_at && currentConversationInfo) currentConversationInfo.updated_at = d.updated_at;
         const updated = currentConversationInfo?.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
         convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;

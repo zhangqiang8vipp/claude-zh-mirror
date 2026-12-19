@@ -368,13 +368,21 @@ const titleTranslationCache = new Map(); // sha256(rawTitle) -> { rawTitle, zhTi
 const autoTranslatingTitleHashes = new Set();
 const outgoingUserMessageMap = new Map(); // normalized English sent text -> { zhText, enText }
 
+// 用户英文消息匹配键：AT-SPI 读取 Claude 界面时会丢撇号/空格/连字符
+// （It’s → Its、I’m → Im、Dec 12‑18 → Dec1218），且标点可能全半角不同；
+// 统一只保留字母数字与中文，避免中文原文映射丢失。
+function normalizeOutgoingUserKey(s) {
+  return normalizeComparable(s)
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+}
+
 function rememberOutgoingUserMessage(msg, persist = true) {
   if (!msg || msg.role !== "user") return;
   const zh = String(msg.zhText || "").trim();
   const en = String(msg.enText || "").trim();
   if (!zh || !en) return;
-  const key = normalizeComparable(en);
-  if (!key || normalizeComparable(zh) === key) return;
+  const key = normalizeOutgoingUserKey(en);
+  if (!key || normalizeOutgoingUserKey(zh) === key) return;
   const prev = outgoingUserMessageMap.get(key);
   if (prev && prev.zhText === zh && prev.enText === en) return;
   outgoingUserMessageMap.set(key, { zhText: zh, enText: en });
@@ -384,7 +392,7 @@ function rememberOutgoingUserMessage(msg, persist = true) {
 }
 
 function findOutgoingUserTranslation(rawText) {
-  const key = normalizeComparable(rawText);
+  const key = normalizeOutgoingUserKey(rawText);
   if (!key) return null;
   return outgoingUserMessageMap.get(key) || null;
 }
@@ -651,7 +659,7 @@ function loadSessionCache() {
         const orows = sessionCacheDb.prepare("SELECT en_key, zh_text, en_text FROM outgoing_user_messages").all();
         for (const row of orows) {
           if (row?.en_key && row?.zh_text && row?.en_text) {
-            outgoingUserMessageMap.set(row.en_key, { zhText: row.zh_text, enText: row.en_text });
+            outgoingUserMessageMap.set(normalizeOutgoingUserKey(row.en_text), { zhText: row.zh_text, enText: row.en_text });
           }
         }
       } catch {}
@@ -3380,7 +3388,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/env-init") {
-    setStatus("generating", "正在一键自动初始化与修复 WSL 后台环境...");
+    setStatus("generating", "正在一键初始化 / 修复 WSL 后台环境...");
     // 工作台可整体搬迁：脚本目录在本机侧换算成 WSL 路径后逐条展开，不依赖 shell 变量与写死的盘符路径
     const scriptsWin = path.join(__dirname, "wsl-scripts");
     const scriptsDir = toWslPath(scriptsWin);
@@ -3432,7 +3440,7 @@ const server = http.createServer(async (req, res) => {
 
     execFile("wsl.exe", ["-d", "claude", "--", "bash", "-lc", initCmd], { windowsHide: true, timeout: 45000 }, (err, stdout, stderr) => {
       startClipboardWatcher();
-      setStatus(err ? "error" : "connected", err ? `自动初始化部分异常: ${(stderr || err.message).slice(0, 80)}` : "环境自动初始化完成！");
+      setStatus(err ? "error" : "connected", err ? `初始化 / 修复部分异常: ${(stderr || err.message).slice(0, 80)}` : "环境初始化 / 修复完成！");
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() }));
     });

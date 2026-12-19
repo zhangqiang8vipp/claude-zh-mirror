@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.3**（前端 UI 整理：顶栏与后台屏工具收进紧凑溢出菜单，阅读字号/双语/刷新/翻译归位到会话标题栏，输入区只保留输入与发送，移除重复的「新对话」按钮；服务端与 `config.example.json` 统一内置最优默认参数，缺省字段自动补齐）。
+> 当前版本：**v1.9.4**（CDP 调试端口统一为 **9333**：WSL 美区 Chrome 直接监听 `127.0.0.1:9333`，Windows 通过 WSL 回环直连，不再需要 socat 中转 9222；体检修复脚本可执行权限检查与初始化兜底，环境体检 9/9）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -151,7 +151,7 @@ Core Style Rules:
    - 像 `checkcc.org` 这类检测站会故意请求国内 IP 查询接口来抓分流代理；WSL 专用镜像必须 100% 全局锁死同一个美国固定 IPS（仅宿主机自己做日常分流）。
 3. **严禁在专用美区 WSL Chrome 里登录国内网站（如 QQ 邮箱、国内网盘）**
    - 收验证码请直接在 Windows 宿主机浏览器收，不要污染美区浏览器的 Cookie 和历史记录。
-4. **严禁给官方 `claude-desktop` 传 `--remote-debugging-port`，也不要用带 `9222` CDP 的 Chrome 登录 `claude.ai`**
+4. **严禁给官方 `claude-desktop` 传 `--remote-debugging-port`，也不要用带调试端口的 Chrome 登录 `claude.ai`**
    - 官方 Linux `claude-desktop` 检测到调试开关会直接拒绝启动；`claude.ai` 登录页也会拦截挂着 CDP 调试端口的 Chrome。
 5. **严禁修改官方 `.asar` 汉化包或装自签 MITM 根证书抓包改包**
    - 会破坏 TLS 指纹或客户端完整性校验，极易触发账号风控。
@@ -235,18 +235,18 @@ claude-us -s "C++20 routing solver" "Continue from section 3 only"
 
 ## 七、Windows 本机访问 WSL 美区 Chrome CDP（127.0.0.1:9333）
 
-WSL 里的 Chrome 调试端口默认 `9222`。`server.js` 在体检弹窗点击「🔧 开 9222」（以及「🔍 测纯净度」走 9222 路径）时会自动完成映射：
+WSL 里的 Chrome 调试端口统一为 `9333`（不再使用 `9222`）。`server.js` 在体检弹窗点击「🔧 开 9333」（以及「🔍 测纯净度」走 9333 路径）时会自动完成映射：
 
-1. **WSL 侧**：拉起 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:<调试端口>`，把 WSL Chrome 的调试端口转发到 WSL 的 `9333`（端口写错时会杀掉旧 socat 重启）；
+1. **WSL 侧**：Chrome 监听 `127.0.0.1:9333`；NAT 模式下由 `socat` 只在 `<WSL_IP>:9333` 上转发到 `127.0.0.1:9333`（同端口，不再出现 9222 → 9333 两套端口）；
 2. **Windows 侧**：
-   - `.wslconfig` 为 `networkingMode=mirrored`（本机当前配置）时，WSL 的 `0.0.0.0:9333` 直接出现在 Windows `127.0.0.1:9333`，**不需要 portproxy**（netsh 添加需要管理员权限，普通用户必失败）；
-   - NAT 模式下才走老方案：查 WSL IP 并写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`。
+   - `.wslconfig` 为 `networkingMode=mirrored` 时，WSL 的 `127.0.0.1:9333` 直接共享到 Windows `127.0.0.1:9333`，**不需要 socat / portproxy**；
+   - NAT 模式下自动写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`。
 
-- **9222 被 Windows 本机 Chrome 占用时的自动避让**：mirrored 模式下 WSL 与 Windows 共用 `127.0.0.1`。如果 Windows 上已有别的 Chrome（例如调试用的 `Debug9222Profile`）监听 `9222`，WSL 里就 bind 不了 9222；`server.js` 通过 `/json/version` 的 UA（`X11; Linux` / `File-Path-Style: posix`）识别应答方是不是 WSL Chrome，若不是就自动改用 `19222` 作为 WSL Chrome 调试端口，socat 同步改指 `19222`，Windows 侧入口仍是 `http://127.0.0.1:9333`。关掉那个 Windows Chrome 后，下次重启 WSL Chrome 会回到 `9222`。
+- **9333 被 Windows 本机 Chrome 占用时的自动避让**：mirrored 模式下 WSL 与 Windows 共用 `127.0.0.1`。如果 Windows 上已有别的 Chrome 监听 `9333`，WSL Chrome 会自动避让到 `19333`，socat 同步改指 `19333`，Windows 侧入口仍是 `http://127.0.0.1:9333`。关掉那个 Windows Chrome 后，下次重启 WSL Chrome 会回到 `9333`。
 - 固定用 `9333` 是因为 Windows 的 WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`，在 Windows 侧绑定这些端口会报 `WinError 10013`。
-- `server.js` 启动时也会预检一次；env-check 第 9 项和点击「🔧 开 9222」都会做幂等自检/自愈（socat 目标不对会自动重启，且带串行锁避免并发重复拉起）。
+- `server.js` 启动时也会预检一次；env-check 第 9 项和点击「🔧 开 9333」都会做幂等自检/自愈（socat 绑定地址或目标不对会自动重启，且带串行锁避免并发重复拉起）。
 
-**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（拿不到 WSL IP、或 socat 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9222」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL Chrome <端口> (<方式>) ready`。
+**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（拿不到 WSL IP、或 socat 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9333」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL Chrome 9333 (<方式>) ready`。
 
 验证方式：
 
@@ -312,7 +312,7 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 ### 3. 两条踩坑记录
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
-- 搬迁后验证：`/api/env-check` 应 9/9 通过（第 9 项 CDP 调试桥：mirrored 共享回环免 portproxy；若 9222 被 Windows 本机 Chrome 占用会提示「已自动避让到 19222」）。
+- 搬迁后验证：`/api/env-check` 应 9/9 通过（第 9 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
 
 ---
 

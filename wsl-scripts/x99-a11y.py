@@ -223,13 +223,45 @@ def cmd_snapshot():
     }
 
 
+def link_uri_of(acc):
+    try:
+        hl = acc.get_hyperlink()
+        if hl is None:
+            return ""
+        if hl.get_n_anchors() <= 0:
+            return ""
+        return (hl.get_uri(0) or "").strip()
+    except Exception:
+        return ""
+
+
+def _node_plain_text(acc):
+    t = name_of(acc)
+    if not t:
+        t = _safe(lambda: Atspi.Text.get_text(acc, 0, Atspi.Text.get_character_count(acc)), "") or ""
+    return (t or "").replace("\ufffc", "")
+
+
 def leaf_text(acc):
     role = role_of(acc)
+    if role == "link":
+        uri = link_uri_of(acc)
+        if kids_of(acc) == 0:
+            txt = _node_plain_text(acc)
+        else:
+            parts = []
+            for i in range(kids_of(acc)):
+                c = child_at(acc, i)
+                if c:
+                    parts.append(leaf_text(c))
+            txt = "".join(parts)
+        txt = (txt or "").strip()
+        if txt and uri and re.match(r"^(https?://|mailto:)", uri, re.I):
+            if not (txt.startswith("[") and "](" in txt):
+                return f"[{txt}]({uri})"
+        return txt
     if kids_of(acc) == 0:
-        t = name_of(acc)
-        if not t:
-            t = _safe(lambda: Atspi.Text.get_text(acc, 0, Atspi.Text.get_character_count(acc)), "") or ""
-        return (t or "").replace("\ufffc", "")
+        return _node_plain_text(acc)
     parts = []
     for i in range(kids_of(acc)):
         c = child_at(acc, i)

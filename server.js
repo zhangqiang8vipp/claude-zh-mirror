@@ -256,11 +256,20 @@ function normalizeComparable(s) {
 }
 
 function sessionMessagesSig(data) {
-  return JSON.stringify((data?.messages || []).map((m) => [m.role, normalizeComparable(msgComparableText(m))]));
+  return JSON.stringify((data?.messages || []).map((m) => {
+    if (m.role === "user") {
+      return ["user", normalizeComparable(m.zhText || ""), normalizeComparable(m.enText || "")];
+    }
+    return [m.role, normalizeComparable(m.rawEn || ""), !!m.streaming];
+  }));
 }
 
 function blocksHaveZhServer(blocks) {
   return (blocks || []).some((b) => b && (b.zhBody || b.zhLead || (Array.isArray(b.items) && b.items.some((it) => it && (it.zhBody || it.zhLead)))));
+}
+
+function userHasZhTranslation(m) {
+  return !!(m && m.role === "user" && m.zhText && m.enText && normalizeComparable(m.zhText) !== normalizeComparable(m.enText));
 }
 
 function mergeMessagesPreservingLocal(oldMessages, newMessages) {
@@ -272,7 +281,20 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
       return { ...m, id: o.id || m.id, blocks: o.blocks, rawEn: o.rawEn || m.rawEn, ts: o.ts || m.ts };
     }
     if (m.role === "user") {
-      return { ...m, id: o.id || m.id, zhText: o.zhText || m.zhText, enText: o.enText || m.enText, ts: o.ts || m.ts };
+      let zhText;
+      let enText;
+      if (userHasZhTranslation(m)) {
+        // Incoming snapshot carries a Chinese original (from outgoing lookup): it wins.
+        zhText = m.zhText;
+        enText = m.enText;
+      } else if (userHasZhTranslation(o)) {
+        zhText = o.zhText;
+        enText = o.enText;
+      } else {
+        zhText = m.zhText || o.zhText;
+        enText = o.enText || m.enText;
+      }
+      return { ...m, id: o.id || m.id, zhText, enText, ts: o.ts || m.ts };
     }
     return { ...m, id: o.id || m.id, ts: o.ts || m.ts };
   });
@@ -282,17 +304,48 @@ let sessionCacheDb = null;
 let sessionCacheUpsertStmt = null;
 let translationUpsertStmt = null;
 let titleTranslationUpsertStmt = null;
+let outgoingMsgUpsertStmt = null;
 const translationCache = new Map(); // sha256(rawEn) -> blocks (Chinese translations persisted across restarts)
 const autoTranslatingHashes = new Set(); // 避免同一回复被 SSE 同步与手动翻译重复提交
 const titleTranslationCache = new Map(); // sha256(rawTitle) -> { rawTitle, zhTitle }
 const autoTranslatingTitleHashes = new Set();
+const outgoingUserMessageMap = new Map(); // normalized English sent text -> { zhText, enText }
+
+function rememberOutgoingUserMessage(msg, persist = true) {
+  if (!msg || msg.role !== "user") return;
+  const zh = String(msg.zhText || "").trim();
+  const en = String(msg.enText || "").trim();
+  if (!zh || !en) return;
+  const key = normalizeComparable(en);
+  if (!key || normalizeComparable(zh) === key) return;
+  const prev = outgoingUserMessageMap.get(key);
+  if (prev && prev.zhText === zh && prev.enText === en) return;
+  outgoingUserMessageMap.set(key, { zhText: zh, enText: en });
+  if (persist && outgoingMsgUpsertStmt) {
+    try { outgoingMsgUpsertStmt.run(key, zh, en, Date.now()); } catch (e) { console.warn(`[session-cache] save outgoing msg failed: ${e.message}`); }
+  }
+}
+
+function findOutgoingUserTranslation(rawText) {
+  const key = normalizeComparable(rawText);
+  if (!key) return null;
+  return outgoingUserMessageMap.get(key) || null;
+}
+
+function applyOutgoingUserTranslation(m) {
+  if (!m || m.role !== "user") return m;
+  const raw = String(m.enText || m.zhText || "");
+  const hit = findOutgoingUserTranslation(raw);
+  if (!hit) return m;
+  return { ...m, zhText: hit.zhText, enText: hit.enText || raw };
+}
 
 function initSessionCacheDb() {
   if (sessionCacheDb) return true;
   try {
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(SESSION_CACHE_DB);
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_translations (raw_hash TEXT PRIMARY KEY, raw_en TEXT NOT NULL, blocks TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS session_title_translations (title_hash TEXT PRIMARY KEY, raw_title TEXT NOT NULL, zh_title TEXT NOT NULL, saved_at INTEGER NOT NULL)");
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_translations (raw_hash TEXT PRIMARY KEY, raw_en TEXT NOT NULL, blocks TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS session_title_translations (title_hash TEXT PRIMARY KEY, raw_title TEXT NOT NULL, zh_title TEXT NOT NULL, saved_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS outgoing_user_messages (en_key TEXT PRIMARY KEY, zh_text TEXT NOT NULL, en_text TEXT NOT NULL, saved_at INTEGER NOT NULL)");
     sessionCacheDb = db;
     sessionCacheUpsertStmt = db.prepare(
       "INSERT INTO session_history(uuid, saved_at, data) VALUES(?, ?, ?) ON CONFLICT(uuid) DO UPDATE SET saved_at=excluded.saved_at, data=excluded.data"
@@ -302,6 +355,9 @@ function initSessionCacheDb() {
     );
     titleTranslationUpsertStmt = db.prepare(
       "INSERT INTO session_title_translations(title_hash, raw_title, zh_title, saved_at) VALUES(?, ?, ?, ?) ON CONFLICT(title_hash) DO UPDATE SET raw_title=excluded.raw_title, zh_title=excluded.zh_title, saved_at=excluded.saved_at"
+    );
+    outgoingMsgUpsertStmt = db.prepare(
+      "INSERT INTO outgoing_user_messages(en_key, zh_text, en_text, saved_at) VALUES(?, ?, ?, ?) ON CONFLICT(en_key) DO UPDATE SET zh_text=excluded.zh_text, en_text=excluded.en_text, saved_at=excluded.saved_at"
     );
     return true;
   } catch (e) {
@@ -350,9 +406,35 @@ function applyTranslationToCachedSessions(rawEn, blocks) {
   }
 }
 
+function normalizeZhLinkSyntax(text) {
+  return String(text || "")
+    .replace(/［([^］]+)］\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
+    .replace(/\[([^\]]+)\]\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
+    .replace(/［([^］]+)］\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
+    .replace(/（\s*(https?:\/\/[^）\s]+)\s*）/g, "($1)");
+}
+
+function normalizeZhLinkBlocks(blocks) {
+  if (!Array.isArray(blocks)) return blocks;
+  for (const b of blocks) {
+    if (!b) continue;
+    if (b.zhBody) b.zhBody = normalizeZhLinkSyntax(b.zhBody);
+    if (b.zhLead) b.zhLead = normalizeZhLinkSyntax(b.zhLead);
+    if (b.type === "list" && Array.isArray(b.items)) {
+      for (const it of b.items) {
+        if (!it) continue;
+        if (it.zhBody) it.zhBody = normalizeZhLinkSyntax(it.zhBody);
+        if (it.zhLead) it.zhLead = normalizeZhLinkSyntax(it.zhLead);
+      }
+    }
+  }
+  return blocks;
+}
+
 function saveTranslationBlocks(rawEn, blocks) {
   const text = String(rawEn || "").trim();
   if (!text || !Array.isArray(blocks) || !blocks.length) return;
+  normalizeZhLinkBlocks(blocks);
   const hash = translationHash(text);
   translationCache.set(hash, { rawEn: text, blocks });
   if (translationUpsertStmt) {
@@ -499,7 +581,7 @@ function loadSessionCache() {
       for (const row of trows) {
         try {
           const blocks = JSON.parse(row.blocks);
-          if (Array.isArray(blocks) && blocks.length) translationCache.set(row.raw_hash, { rawEn: row.raw_en, blocks });
+          if (Array.isArray(blocks) && blocks.length) translationCache.set(row.raw_hash, { rawEn: row.raw_en, blocks: normalizeZhLinkBlocks(blocks) });
         } catch {}
       }
       const ttrows = sessionCacheDb.prepare("SELECT title_hash, raw_title, zh_title FROM session_title_translations").all();
@@ -508,6 +590,14 @@ function loadSessionCache() {
           titleTranslationCache.set(row.title_hash, { rawTitle: row.raw_title, zhTitle: row.zh_title });
         }
       }
+      try {
+        const orows = sessionCacheDb.prepare("SELECT en_key, zh_text, en_text FROM outgoing_user_messages").all();
+        for (const row of orows) {
+          if (row?.en_key && row?.zh_text && row?.en_text) {
+            outgoingUserMessageMap.set(row.en_key, { zhText: row.zh_text, enText: row.en_text });
+          }
+        }
+      } catch {}
       // Ensure historical messages already have their saved Chinese translation rendered.
       for (const [uuid, entry] of sessionMessagesCache) {
         let touched = false;
@@ -515,6 +605,11 @@ function loadSessionCache() {
           if (!m || m.role !== "assistant" || !m.rawEn) continue;
           const hit = getCachedTranslation(m.rawEn);
           if (hit && JSON.stringify(m.blocks || []) !== JSON.stringify(hit)) { m.blocks = hit; touched = true; }
+          if (Array.isArray(m.blocks) && m.blocks.length) {
+            const before = JSON.stringify(m.blocks);
+            normalizeZhLinkBlocks(m.blocks);
+            if (JSON.stringify(m.blocks) !== before) touched = true;
+          }
         }
         if (touched) persistSessionCache(uuid);
       }
@@ -540,6 +635,34 @@ function loadSessionCache() {
       if (dbOk) { try { fs.unlinkSync(SESSION_CACHE_PATH); } catch {} }
     }
   } catch {}
+  // Rebuild outgoing user-message Chinese originals from history.json + existing caches,
+  // then repair any cached user message whose Chinese original was lost (only English remained).
+  try {
+    for (const msg of loadHistory()) rememberOutgoingUserMessage(msg, true);
+    for (const [, entry] of sessionMessagesCache) {
+      for (const m of entry.data.messages || []) {
+        if (m && m.role === "user") rememberOutgoingUserMessage(m, true);
+      }
+    }
+    for (const [uuid, entry] of sessionMessagesCache) {
+      let touched = false;
+      for (const m of entry.data.messages || []) {
+        if (!m || m.role !== "user") continue;
+        const fixed = applyOutgoingUserTranslation(m);
+        if (fixed.zhText !== m.zhText || fixed.enText !== m.enText) {
+          m.zhText = fixed.zhText;
+          m.enText = fixed.enText;
+          touched = true;
+        }
+      }
+      if (touched) {
+        entry.sig = sessionMessagesSig(entry.data);
+        persistSessionCache(uuid);
+      }
+    }
+  } catch (e) {
+    console.warn(`[session-cache] restore outgoing user messages failed: ${e.message}`);
+  }
 }
 
 function persistSessionCache(uuid) {
@@ -748,6 +871,10 @@ function getOrCreateSessionMessageCache(uuid) {
 function messagesComparableEqual(a, b) {
   if (!(a && b && a.role === b.role && normalizeComparable(msgComparableText(a)) === normalizeComparable(msgComparableText(b)))) return false;
   if (!!a.streaming !== !!b.streaming) return false;
+  if (a.role === "user") {
+    if (normalizeComparable(a.zhText || "") !== normalizeComparable(b.zhText || "")) return false;
+    if (normalizeComparable(a.enText || "") !== normalizeComparable(b.enText || "")) return false;
+  }
   return true;
 }
 
@@ -772,7 +899,16 @@ function buildMessagesFromA11y(uuid, rawMessages, now = Date.now()) {
   for (const m of rawMessages || []) {
     const ts = Date.parse(m.created_at || "") || now;
     if (m.role === "user") {
-      messages.push({ id: m.uuid || `u_${ts}_${messages.length}`, role: "user", zhText: m.text || "", enText: "", ts, history: true });
+      const rawUserText = m.text || "";
+      const hit = findOutgoingUserTranslation(rawUserText);
+      messages.push({
+        id: m.uuid || `u_${ts}_${messages.length}`,
+        role: "user",
+        zhText: hit ? hit.zhText : rawUserText,
+        enText: hit ? (hit.enText || rawUserText) : "",
+        ts,
+        history: true,
+      });
     } else {
       const rawEn = m.text || "";
       messages.push({
@@ -1274,6 +1410,7 @@ function rememberLiveMessageInSession(msg) {
 }
 
 function pushConversationMessage(msg) {
+  if (msg && msg.role === "user") rememberOutgoingUserMessage(msg, true);
   conversation.push(msg);
   if (conversation.length > 50) conversation = conversation.slice(-50);
   saveHistory(conversation);
@@ -1992,7 +2129,7 @@ async function translateBlocks(blocks) {
     }
   }
   const results = await translateBatch(queue, "zh-CN");
-  refs.forEach((r, idx) => { r.obj[r.key] = results[idx] || ""; });
+  refs.forEach((r, idx) => { r.obj[r.key] = normalizeZhLinkSyntax(results[idx] || ""); });
   return blocks;
 }
 

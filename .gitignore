@@ -2,6 +2,9 @@
 config.json
 history.json
 session-cache.json
+session-cache.db
+session-cache.db-wal
+session-cache.db-shm
 
 # Compiled Windows binaries (rebuild from ClipWatch.cs / TypeClaude.cs / PinIcon.cs)
 *.exe

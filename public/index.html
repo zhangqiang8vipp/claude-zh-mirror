@@ -2126,6 +2126,7 @@
         themeMode = themeSelect.value;
         localStorage.setItem("claude_zh_theme", themeMode);
         applyTheme();
+        syncUiStateToServer();
       };
     }
     if (darkMedia.addEventListener) darkMedia.addEventListener("change", () => { if (themeMode === "system") applyTheme(); });
@@ -2133,7 +2134,7 @@
 
     // Viewport Modes (Auto / Wide / Tall / Narrow) + Swap + Independent H/V Split Memory
     let vpPref = localStorage.getItem("claude_zh_vp_pref") || "auto";
-    let isSwapped = localStorage.getItem("claude_zh_swap") === "1";
+    let isSwapped = localStorage.getItem("claude_zh_swap") !== "0"; // 默认中文镜像在左、原生 Claude 在右
     let splitH = parseFloat(localStorage.getItem("claude_zh_split_h") || "50");
     let splitV = parseFloat(localStorage.getItem("claude_zh_split_v") || "44");
     let userForcedVnc = null; // null = follow viewport default, true/false = user toggled manually
@@ -2441,6 +2442,7 @@
           splitH: Number(splitH.toFixed(1)),
           splitV: Number(splitV.toFixed(1)),
           zhFont,
+          theme: themeMode,
           ...extra,
         };
         localStorage.setItem("claude_zh_prefs", JSON.stringify(payload));
@@ -2454,6 +2456,10 @@
 
     function applySavedPrefs(p) {
       if (!p || typeof p !== "object") return;
+      if (["system", "light", "dark"].includes(p.theme) && !localStorage.getItem("claude_zh_theme")) {
+        themeMode = p.theme;
+        applyTheme();
+      }
       if (p.mode) modeSelect.value = p.mode;
       if (p.speed) speedSelect.value = p.speed;
       if (typeof p.autoSend === "boolean") autoSendChk.checked = p.autoSend;

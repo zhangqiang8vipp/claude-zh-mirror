@@ -186,6 +186,7 @@ function createAgentBridge(deps) {
 
         deps.setStatus("typing", `🤖 Agent 排队发送中（节省 ${Math.round(stats.savedRatio * 100)}% API）...`);
         await deps.typeIntoBgX99(enText, speed, true);
+        try { if (typeof deps.onSent === "function") deps.onSent({ enText, rawPrompt }); } catch {}
 
         const afterTypeClip = await readX99ClipboardDirect();
         const afterTypeNorm = afterTypeClip.replace(/\r\n/g, "\n").trim();

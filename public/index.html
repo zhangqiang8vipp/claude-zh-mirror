@@ -2941,8 +2941,9 @@
           merged._dom = old._dom;
           currentConversationMessages[idx] = merged;
         } else if (idx === currentConversationMessages.length) {
-          currentConversationMessages.push(incoming);
-          appendMessage(incoming, { noScroll: true });
+          const streamMsg = { ...incoming, streaming: true };
+          currentConversationMessages.push(streamMsg);
+          appendMessage(streamMsg, { noScroll: true });
           added = true;
         } else {
           renderConversation({ ...(currentConversationInfo || {}), uuid: viewingUuid, messages: currentConversationMessages }, { scrollBottom: false });

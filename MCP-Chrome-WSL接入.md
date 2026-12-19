@@ -15,8 +15,9 @@ npx -y chrome-devtools-mcp@latest --browser-url=http://127.0.0.1:9333
 ```text
 MCP 客户端 (Codex / Antigravity / Claude Code / 豆包)
   → http://127.0.0.1:9333  (Windows 本机)
-  → netsh portproxy 127.0.0.1:9333 → <WSL_IP>:9333
-  → WSL socat 0.0.0.0:9333 → 127.0.0.1:9222
+  → mirrored 模式：WSL 的 0.0.0.0:9333 直接共享到 Windows 回环（无需 portproxy）
+    NAT 模式：才使用 netsh portproxy 127.0.0.1:9333 → <WSL_IP>:9333
+  → WSL socat 0.0.0.0:9333 → 127.0.0.1:9222（9222 被 Windows Chrome 占用时自动避让到 19222）
   → WSL 美区 Chrome (Chrome 159, Linux, America/New_York, 出口 66.128.204.25)
 ```
 
@@ -38,9 +39,9 @@ Invoke-RestMethod -Method Post -ContentType 'application/json' `
 ```
 
 该接口会幂等完成：
-- WSL 侧 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:9222`
-- Windows 侧 `netsh interface portproxy 127.0.0.1:9333 → <当前 WSL IP>:9333`
-- 拉起 WSL 美区 Chrome（`--remote-debugging-port=9222 --user-data-dir=/home/claude/.config/chrome-cdp`）
+- WSL 侧 `socat TCP-LISTEN:9333,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:<调试端口>`
+- Windows 侧：本机 `.wslconfig` 为 `networkingMode=mirrored` 时直接共享回环，不写 portproxy；NAT 模式才补 `netsh interface portproxy 127.0.0.1:9333 → <当前 WSL IP>:9333`
+- 拉起 WSL 美区 Chrome（默认 `--remote-debugging-port=9222`，若 9222 被 Windows 本机 Chrome 占用则自动改用 `19222`；`--user-data-dir=/home/claude/.config/chrome-cdp`）
 
 3. 验证映射：
 
@@ -52,9 +53,9 @@ curl.exe -s http://127.0.0.1:9333/json/version
 
 ## 3. 各客户端接入配置
 
-### Codex（已配置）
+### Codex（本机已配置）
 
-文件：`C:\Users\Administrator\.codex\config.toml`
+文件：`%USERPROFILE%\.codex\config.toml`（当前机器：`C:\Users\zhang\.codex\config.toml`）
 
 ```toml
 [mcp_servers.chrome_wsl_9333]
@@ -63,9 +64,9 @@ args = ['/c', 'npx', '-y', 'chrome-devtools-mcp@latest', '--browser-url=http://1
 startup_timeout_sec = 60
 ```
 
-### Antigravity（已配置）
+### Antigravity（可选）
 
-文件：`C:\Users\Administrator\.gemini\antigravity\mcp_config.json`
+如果使用 Antigravity，文件为 `%USERPROFILE%\.gemini\antigravity\mcp_config.json`：
 
 ```json
 {
@@ -140,7 +141,8 @@ startup_timeout_sec = 60
 
 1. **MCP 报 `Could not connect to Chrome` / `other side closed`**
    - 先检查：`curl.exe -s http://127.0.0.1:9333/json/version`
-   - 空响应 / exit 52：通常是 WSL Chrome 9222 退出了，或 WSL IP 变了。打开 mirror-ui 点一次「🔧 开 9222」即可同时修复 Chrome、socat 与 portproxy。
+   - 空响应 / exit 52：通常是 WSL Chrome 已退出，或 socat / 映射未就绪。打开 mirror-ui 点一次「🔧 开 9222」即可同时重建 Chrome、socat 与必要时的 portproxy。
+   - 若 Windows 本机 Chrome 占用了 9222，WSL Chrome 会自动改用 19222；入口仍是 9333，无需手动改 MCP 配置。
    - 若 `curl.exe` 正常但 MCP 仍报错：重启/重载该 MCP 服务。
 2. **Chrome 过一会儿自己退出（已修复）**
    - 原因：`server.js` 里 `spawn("wsl.exe", ...)` 没保存 ChildProcess 引用，Node GC 后 stdin 管道关闭，`wsl.exe` 退出把 WSL 里的 Chrome 一起带走了。
@@ -148,4 +150,4 @@ startup_timeout_sec = 60
 3. **为什么不用 9224**
    - Windows WinNAT/Hyper-V 保留端口范围包含 9224–9323，Windows 侧 bind 会报 `WinError 10013`；9333 在范围外。
 4. **WSL 重启后怎么办**
-   - WSL IP 可能变化，socat 也会消失；打开 mirror-ui 点一次「🔧 开 9222」，会自动重建 socat 并更新 portproxy 目标地址。
+   - WSL 重启后 socat 可能消失；打开 mirror-ui 点一次「🔧 开 9222」，或等待 `server.js` 启动时自动建桥重试，会重建 socat、必要时更新 NAT 模式下的 portproxy 目标地址。

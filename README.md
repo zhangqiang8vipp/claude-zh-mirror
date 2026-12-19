@@ -67,17 +67,22 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 2. **中 → 英（发给 Claude）**：优先 **4 家大模型渠道按“家”轮询**（一家挂了直接跳下一家，不在同一家内死磕）+ **美式母语工程师提示词** + **代码层概率控制的自然微瑕疵**（绝不拼错代码/路径/命令），全部失败自动降级免费机翻；
 3. **后台无感拟人敲入**：WSL 常驻服务 `x99-control.py`（`127.0.0.1:18767`）用 `libX11 + libXtst(XTEST)` 直接在隔离屏 `DISPLAY=:99` 注入输入（不再每次 `wsl.exe` 冷启动 + `xdotool` 子进程逐键）：鼠标按 **Fitts 定律**估算移动时间（`MT=a+b·log2(D/W+1)`，并对大目标加弹道速度下限）+ **Sigma-Lognormal 非对称速度曲线**（峰值约 38% 行程，σ≈0.40）+ **单侧非对称三次贝塞尔弧线** + **按瞬时速度缩放的手抖** + 距离/目标宽度自适应过冲或轻微落偏校正 + 长距离偶发微停顿，点击带悬停与 45–84ms 按压驻留；键盘按 **对数正态击键间隔（IKI）** + 高频双字母加速 + 同手惩罚/异手连打 + 大小写/符号修正 + 主动/被动节奏波段 + 偶发自纠错误（邻键误触 / 同键双击 / 相邻字母颠倒，带发现与纠正停顿；键程驻留计入 IKI）；失败自动回退旧 `x99-human-type.js`（**Windows 物理鼠键纹丝不动**）；
 4. **自动检测回复完结 + 拟人点复制**：`/usr/local/bin/x99-auto-copy.py` 纯内存 `libX11` 截帧监测到 Claude 停止吐字 2.2 秒后，用 `numpy` 多尺度匹配定位最新回复左下角复制按钮（实测命中率 `1.000`），贝塞尔鼠标划过去点一下复制再划回输入框；
-5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.js` 通过 X11 `TIMESTAMP` 检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先免费国内直连机翻**（小牛 20万/天 475ms → 百度 100万/月 473ms → 微软 F0 → Google 免费通道 → MyMemory → 大模型池兜底）→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
+5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.py` 通过 XFixes 选区所有者事件检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先免费国内直连机翻**（小牛 20万/天 475ms → 百度 100万/月 473ms → 微软 F0 → Google 免费通道 → MyMemory → 大模型池兜底）→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
 
 ### 源码清单
 - **Windows 侧（工作台根目录，当前 `D:\ai\mirror-ui\`）**：
-  - `server.js`：纯 Node.js 22 后端（零第三方依赖），负责 4 家大模型按家轮询、免费机翻容灾链、Markdown 块级批量翻译、内存 SSE 桥接与内部缩放接口；
-  - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持 noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
-  - `ClipWatch.cs` → `clip-watch.exe`（6.6 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
-  - `TypeClaude.cs` → `type-claude.exe`（10 KB）：前台 WSLg 模式备用拟人打字器（带前台焦点安全锁）；
+  - `server.js`：纯 Node.js 22 后端（零第三方依赖），负责 4 家大模型按家轮询、免费机翻容灾链、Markdown 块级批量翻译、内存 SSE 桥接、会话缓存/翻译持久化与内部缩放接口；
+  - `agent-bridge.js` / `x99-control-client.js`：Agent 串行调度与 WSL 常驻拟人控制服务客户端（daemon 不可用时自动回退）；
+  - `partial-translate.js`：规则级局部提取与原位拼接翻译；
+  - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持右侧会话列表/历史切换、noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
+  - `desktop-shell/Program.cs` → `app/ClaudeZH.exe`：原生 WebView2 桌面壳（三屏自适应、托盘、全局快捷键、环境体检），`app/` 为构建产物不入库；
+  - `ClipWatch.cs` → `clip-watch.exe`（约 12 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
+  - `TypeClaude.cs` → `type-claude.exe`（约 10.5 KB）：前台 WSLg 模式备用拟人打字器（带前台焦点安全锁）；
+  - `ocr-tool/ocr_rapid.py` + `ocr-tool/.venv`：RapidOCR（PP-OCRv6 ONNX）离线识别与段落/长图切片重建，`.venv` 不入库；
+  - `tests/test_x99_human.py`：拟人核心与常驻服务回归测试（15 项，约 0.6 秒，不操作真实 `:99` 窗口）；
   - `public/icon.svg` / `claude-zh.ico`：暖陶色 Claude 星芒 + 右下角 `ZH` 徽标；
   - `config.json`：渠道池与翻译密钥配置（热加载）；
-  - `启动-Claude中文镜像.bat`：一键清旧进程、保活 `:99` 并拉起 Edge 无边框应用。
+  - `启动-Claude中文镜像.bat`：使用 `%~dp0` 相对路径启动原生 WebView2 桌面壳 `app\ClaudeZH.exe`。
 - **WSL 侧（`wsl -d claude`）**：
   - `/etc/mihomo/config.yaml`
   - `/usr/local/bin/start-claude-vnc.sh`
@@ -85,7 +90,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
   - `/usr/local/bin/x99-human-type.js`（旧版一次性格键脚本，作为 daemon 不可用时的回退）
   - `/usr/local/bin/x99_human_core.py`（研究型拟人输入核心：Fitts 定律 + Sigma-Lognormal 轨迹 + 校正子运动 + 对数正态击键动力学，直接 XTEST 注入）
   - `/usr/local/bin/x99-control.py`（常驻 `127.0.0.1:18767` 控制服务：`/health` `/status` `/select` `/new` `/type`，免 wsl.exe 冷启动）
-  - `/usr/local/bin/x99-clip-watch.js`
+  - `/usr/local/bin/x99-clip-watch.py`（XFixes 选区监听，经内存 SSE 推送复制内容到 Windows）
   - `/usr/local/bin/x99-auto-copy.py`
   - `/usr/local/bin/x99-grab-chat.py`（长截图 + 只裁最新回复正文）
   - `/usr/local/bin/x99-session.py`（CLI 包装，复用 `x99_human_core.py` 的拟人点击/搜索切换）
@@ -114,7 +119,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 3. 在 Windows 侧用纯 Node.js（零第三方 npm 依赖）+ 原生 HTML/CSS + 轻量 Win32 C# 搭建 Claude ZH 镜像工作台（端口 18765）：
    - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；
    - 中→英（发给 Claude）：优先多厂商大模型池按“家”轮询（一家失败直接跳下一家），使用美式工程师母语提示词 + 代码层概率控制的自然微瑕疵；通过 :99 后台贝塞尔曲线鼠标划入点击 + 美式盲打快慢节奏 + 偶尔邻键退格自纠敲入发送，不抢 Windows 前台焦点；
-   - 自动复制与英→中：发送后后台纯内存 libX11 截帧监测回复结束，用 numpy 模板匹配定位最新回复左下角复制按钮并拟人点击；:99 剪贴板通过 X11 TIMESTAMP + 纯内存 TCP SSE (127.0.0.1:18766) 推送给 Windows（零磁盘 I/O，不污染宿主机剪贴板），优先免费国内直连机翻（小牛/百度/微软/Google）并由大模型池兜底；
+   - 自动复制与英→中：发送后后台纯内存 libX11 截帧监测回复结束，用 numpy 模板匹配定位最新回复左下角复制按钮并拟人点击；:99 剪贴板通过 XFixes 选区事件 + 纯内存 TCP SSE (127.0.0.1:18766) 推送给 Windows（零磁盘 I/O，不污染宿主机剪贴板），优先免费国内直连机翻（小牛/百度/微软/Google）并由大模型池兜底；
    - 用 Win32 C# 编译 0% CPU 事件剪贴板监听器（WM_CLIPBOARDUPDATE + 前台进程过滤默认仅 WSL + 全局 Alt+R 强翻），并生成带 Claude+ZH 图标的桌面快捷方式。
 
 我的美国固定 IPS 是：<填你的 IP:端口:账号:密码>
@@ -268,9 +273,9 @@ curl http://127.0.0.1:9333/json/version
 
 本项目已同步写入：
 
-- Antigravity：`C:\Users\Administrator\.gemini\antigravity\mcp_config.json`（新增 `chrome-wsl-9333`）
-- Codex：`C:\Users\Administrator\.codex\config.toml`（新增 `[mcp_servers.chrome_wsl_9333]`）
-- Claude Code：项目根目录 `.mcp.json`（打开本项目时自动识别）
+- Codex：`%USERPROFILE%\.codex\config.toml`（当前机器为 `C:\Users\zhang\.codex\config.toml`，已配置 `[mcp_servers.chrome_wsl_9333]`）
+- Claude Code：项目根目录 `.mcp.json`（已配置，打开本项目时自动识别）
+- Antigravity（可选）：若使用，在 `%USERPROFILE%\.gemini\antigravity\mcp_config.json` 按上方 JSON 添加 `chrome-wsl-9333`
 
 配置改完后重启对应客户端 / 重载 MCP 即可出现 38 个浏览器工具（`list_pages` / `evaluate_script` / `take_screenshot` / `click` 等），操作的是 WSL 里通过 9333 映射出来的美区 Chrome。
 

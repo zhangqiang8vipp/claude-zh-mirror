@@ -343,7 +343,7 @@ def wait_title(expected, timeout=2.6):
 
 
 # ---------- Human pointing model (Fitts + sigma-lognormal + tremor + corrections) ----------
-def _sigma_lognormal_progress(t, peak_at=0.35, sigma=0.30):
+def _sigma_lognormal_progress(t, peak_at=0.38, sigma=0.40):
     """Normalized CDF of a log-normal velocity primitive, peak near `peak_at`."""
     if t <= 0.0:
         return 0.0
@@ -364,7 +364,10 @@ def _fitts_mt_ms(distance, target_width=30.0):
     idx = math.log2(d / w + 1.0)
     # Empirical Fitts constants for mouse pointing (seconds): a~0.06, b~0.09
     mt = rand_float(0.056, 0.076) + rand_float(0.076, 0.098) * idx
-    return max(105.0, min(760.0, mt * 1000.0))
+    # Large targets must not collapse MT below a plausible ballistic speed:
+    # cap average effective speed near ~1.15 px/ms (peak stays ~2.5x average).
+    speed_floor_ms = max(135.0, min(520.0, d * 0.87))
+    return max(speed_floor_ms, min(760.0, mt * 1000.0))
 
 
 def _tremor(t, phase1, phase2, amp1, amp2):
@@ -372,7 +375,7 @@ def _tremor(t, phase1, phase2, amp1, amp2):
     return amp1 * math.sin(2.0 * math.pi * 2.1 * t + phase1) + amp2 * math.sin(2.0 * math.pi * 5.3 * t + phase2)
 
 
-def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_at=0.35, sigma=0.30):
+def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_at=0.38, sigma=0.40):
     t0 = time.perf_counter()
     dur = max(0.06, duration_ms / 1000.0)
     dx, dy = tx - sx, ty - sy
@@ -380,21 +383,58 @@ def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_a
     if dist < 0.5:
         return
     nx, ny = -dy / dist, dx / dist
+
+    # ghost-cursor style one-sided, asymmetric cubic Bezier anchors: both control
+    # points stay on the same side of the chord, with randomized distances along it.
+    t1 = rand_float(0.20, 0.36)
+    t2 = rand_float(0.62, 0.80)
+    o1 = bend * rand_float(0.90, 1.30)
+    o2 = bend * rand_float(0.55, 0.95)
+    p1x, p1y = sx + dx * t1 + nx * o1, sy + dy * t1 + ny * o1
+    p2x, p2y = sx + dx * t2 + nx * o2, sy + dy * t2 + ny * o2
+
     ph1, ph2 = rand_float(0, 6.28), rand_float(0, 6.28)
     last_x, last_y = sx, sy
-    last_send = t0 - 1.0
+    prev_bx, prev_by, prev_t = sx, sy, t0
+    # Pydoll-style rare micro-hesitation on longer strokes.
+    pause_at = rand_float(0.45, 0.68) if (duration_ms > 320 and random.random() < 0.35) else None
+    pause_left = rand_float(0.018, 0.044) if pause_at is not None else 0.0
+
     while True:
-        el = time.perf_counter() - t0
+        now = time.perf_counter()
+        el = now - t0
         if el >= dur:
             break
         t = el / dur
         p = _sigma_lognormal_progress(t, peak_at=peak_at, sigma=sigma)
-        # curved approach + decaying tremor near arrival
-        bow = math.sin(math.pi * p) * bend
-        trem_scale = max(0.0, 1.0 - p) ** 0.7
+        if pause_at is not None and p >= pause_at and pause_left > 0:
+            time.sleep(pause_left)
+            t0 += pause_left
+            pause_left = 0.0
+            now = time.perf_counter()
+            el = now - t0
+            if el >= dur:
+                break
+            t = max(0.0, el / dur)
+            p = _sigma_lognormal_progress(t, peak_at=peak_at, sigma=sigma)
+            prev_t = max(t0, now)
+
+        u = 1.0 - p
+        u2, p2 = u * u, p * p
+        bx = (u2 * u * sx + 3.0 * u2 * p * p1x + 3.0 * u * p2 * p2x + p2 * p * tx)
+        by = (u2 * u * sy + 3.0 * u2 * p * p1y + 3.0 * u * p2 * p2y + p2 * p * ty)
+
+        # Physiological tremor scaled inversely with cursor speed: more visible in
+        # slow approach/correction phases, suppressed at peak ballistic velocity.
+        dt = max(0.004, now - prev_t)
+        speed = math.hypot(bx - prev_bx, by - prev_by) / dt
+        speed_factor = max(0.20, 1.0 - speed / 900.0)
+        trem_scale = (max(0.0, 1.0 - p) ** 0.7) * (0.35 + 0.65 * speed_factor)
         tr = _tremor(el, ph1, ph2, tremor_amp, tremor_amp * 0.45) * trem_scale
-        x = sx + dx * p + nx * (bow + tr)
-        y = sy + dy * p + ny * (bow + tr)
+        x = bx + nx * tr
+        y = by + ny * tr
+        prev_bx, prev_by, prev_t = bx, by, now
+
         # 60-95 Hz mouse sampling with occasional event coalescing
         if (x - last_x) ** 2 + (y - last_y) ** 2 >= 0.0004:
             inp.move(x, y)
@@ -402,8 +442,7 @@ def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_a
         # enforce realistic ~70Hz report cadence (10-15 ms)
         target_next = t0 + ((el // 0.012) + 1.0) * 0.012
         sleep_s = target_next - time.perf_counter()
-        if sleep_s > 0:
-            time.sleep(sleep_s)
+        time.sleep(sleep_s if sleep_s > 0 else 0.001)
     inp.move(tx, ty)
     inp.sync()
 
@@ -425,29 +464,40 @@ def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, ho
         # If very short distance, humans just refine with a quick small movement.
         if dist < 28:
             mt = min(mt, rand_float(130, 230))
-        bend = rand_float(-0.10, 0.10) * min(dist, 420) + rand_float(-4, 4)
-        bend = max(-38.0, min(38.0, bend))
+        bend_sign = -1.0 if random.random() < 0.5 else 1.0
+        bend = bend_sign * min(38.0, rand_float(1.2, 2.4) + rand_float(0.015, 0.10) * min(dist, 420))
         tremor_amp = rand_float(0.35, 1.15)
+        _dx, _dy = tx - sx, ty - sy
+        _len = max(1.0, math.hypot(_dx, _dy))
+        nx, ny = -_dy / _len, _dx / _len
 
-        # Müller et al. (2017): most pointing ends with a small corrective submovement;
-        # only generate one when the primary endpoint actually misses the target tolerance.
-        do_correct = dist > 110 and random.random() < 0.35
+        # Müller et al. (2017) + Pydoll/ghost-cursor: long or small-target pointing
+        # is more likely to end with a corrective submovement (overshoot or slight miss).
+        dist_pressure = min(1.0, max(0.0, (dist - 80.0) / 360.0))
+        small_target = 1.0 - min(1.0, max(0.0, target_width / 80.0))
+        p_correct = max(0.28, min(0.72, 0.26 + 0.34 * dist_pressure + 0.14 * small_target))
+        do_correct = dist > 96 and random.random() < p_correct
         if do_correct:
-            overshoot = random.random() < 0.42
-            factor = rand_float(1.035, 1.10) if overshoot else rand_float(0.90, 0.955)
+            overshoot = random.random() < 0.52
+            factor = rand_float(1.035, 1.11) if overshoot else rand_float(0.89, 0.955)
             ix = sx + (tx - sx) * factor
             iy = sy + (ty - sy) * factor
+            # slight lateral miss so the correction is a real 2D re-aim, not a 1D pull-back
+            side = -1.0 if random.random() < 0.5 else 1.0
+            lat = side * rand_float(1.5, min(6.0, max(2.0, dist * 0.010)))
+            ix += nx * lat
+            iy += ny * lat
             err = math.hypot(tx - ix, ty - iy)
             if err > max(8.0, target_width * 0.32):
-                primary = mt * rand_float(0.72, 0.84)
-                _move_submovement(inp, sx, sy, ix, iy, primary, bend, tremor_amp, sigma=rand_float(0.27, 0.34))
+                primary = mt * rand_float(0.74, 0.86)
+                _move_submovement(inp, sx, sy, ix, iy, primary, bend, tremor_amp, sigma=rand_float(0.38, 0.46))
                 sleep_ms(rand_int(24, 64))
-                corr_mt = max(90.0, min(230.0, 105.0 + err * 0.55 + _fitts_mt_ms(err, 18.0) * 0.22))
-                _move_submovement(inp, ix, iy, tx, ty, corr_mt, rand_float(-3, 3), tremor_amp * 0.35, peak_at=0.30, sigma=0.24)
+                corr_mt = max(85.0, min(235.0, 105.0 + err * 0.55 + _fitts_mt_ms(err, 18.0) * 0.22))
+                _move_submovement(inp, ix, iy, tx, ty, corr_mt, rand_float(-3, 3), tremor_amp * 0.35, peak_at=0.34, sigma=rand_float(0.34, 0.40))
             else:
-                _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.27, 0.35))
+                _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.38, 0.46))
         else:
-            _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.27, 0.35))
+            _move_submovement(inp, sx, sy, tx, ty, mt, bend, tremor_amp, sigma=rand_float(0.38, 0.46))
 
         # hand settling after arrival
         sleep_ms(rand_int(20, 46))

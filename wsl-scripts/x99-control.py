@@ -25,7 +25,7 @@ PORT = int(os.environ.get("X99_CONTROL_PORT", "18767"))
 ACTION_LOCK = threading.RLock()
 core.ACTION_LOCK = ACTION_LOCK
 STARTED_AT = time.time()
-VERSION = "human-v2"
+VERSION = "human-v3"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -58,13 +58,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
+            acquired = ACTION_LOCK.acquire(blocking=False)
+            if acquired:
+                ACTION_LOCK.release()
             return self._send(200, {
                 "ok": True,
                 "version": VERSION,
                 "pid": os.getpid(),
                 "display": core.DISPLAY,
                 "uptime_sec": round(time.time() - STARTED_AT, 1),
-                "busy": not ACTION_LOCK.acquire(blocking=False),
+                "busy": not acquired,
             })
         if self.path == "/status":
             try:

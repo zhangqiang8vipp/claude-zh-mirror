@@ -309,6 +309,64 @@ def extract_articles(frame):
     return articles
 
 
+def full_node_text(acc):
+    try:
+        cnt = Atspi.Text.get_character_count(acc)
+        if cnt and cnt > 0:
+            raw = Atspi.Text.get_text(acc, 0, cnt) or ""
+            return raw.replace("\ufffc", "")
+    except Exception:
+        pass
+    return ""
+
+
+def panel_is_code_block(panel, lname):
+    # Real Claude code blocks are panels named "<language> code" / "code block"
+    # and contain a "Copy to clipboard" button. Do not confuse notice panels
+    # such as "Claude Code is built into this app" with code blocks.
+    if lname in ("code", "code block") or lname.endswith(" code"):
+        return True
+    for sub in iter_nodes(panel, 160):
+        if role_of(sub) in ("push button", "toggle button"):
+            if "copy" in (name_of(sub) or "").lower():
+                return True
+    return False
+
+
+def extract_panel_code_text(panel):
+    # Claude renders code blocks as a panel named e.g. "markdown code" with:
+    # [push button "Copy to clipboard"], [status bar], [static "<language>"], [static <code text>]
+    direct = []
+    for i in range(kids_of(panel)):
+        c = child_at(panel, i)
+        if not c:
+            continue
+        if role_of(c) not in ("static", "text", "label"):
+            continue
+        t = full_node_text(c)
+        if not t:
+            t = name_of(c) or ""
+        t = (t or "").replace("\ufffc", "")
+        if not t.strip():
+            continue
+        direct.append({"kids": kids_of(c), "text": t.rstrip("\n")})
+    if len(direct) >= 2:
+        first = direct[0]
+        ft = first["text"].strip()
+        if first["kids"] == 0 and "\n" not in ft and len(ft) <= 24 and re.match(r"^[A-Za-z0-9_+#.\- ]+$", ft):
+            direct = direct[1:]
+    if direct:
+        return max(direct, key=lambda x: len(x["text"]))["text"]
+    best = ""
+    for n in iter_nodes(panel, 400):
+        if role_of(n) in ("static", "text", "label"):
+            t = full_node_text(n) or name_of(n) or ""
+            t = t.replace("\ufffc", "")
+            if len(t.strip()) > len(best.strip()):
+                best = t
+    return best.rstrip("\n")
+
+
 def extract_blocks_from_article(article):
     blocks = []
 
@@ -369,6 +427,12 @@ def extract_blocks_from_article(article):
                 blocks.append(("table", rows))
             return
         if role == "panel":
+            lname = normalize_text(name_of(node)).lower()
+            if panel_is_code_block(node, lname):
+                code_txt = extract_panel_code_text(node)
+                if code_txt.strip():
+                    blocks.append(("code", code_txt))
+                    return
             # Panels are mostly collapsed thinking/tool wrappers. Only descend if they
             # actually contain a real content block.
             has_content = False

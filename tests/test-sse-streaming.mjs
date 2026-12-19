@@ -242,12 +242,16 @@ async function main() {
 
       // 3) final English replacement (streaming state cleared)
       const finalEn = 'Final English content';
+      const codeBody = '---\\nname: release-notes\\n---';
       fire({
         op: 'replace', startIndex: baseIndex, message_count: baseIndex + 1,
         messages: [{
           id: 'sim_final', role: 'assistant', ts: Date.now(), history: true,
-          rawEn: finalEn,
-          blocks: [{ type: 'p', body: finalEn }],
+          rawEn: finalEn + '\\n\\n' + codeBody,
+          blocks: [
+            { type: 'p', body: finalEn },
+            { type: 'code', lang: 'markdown', text: codeBody },
+          ],
         }],
       });
       await sleep(80);
@@ -256,10 +260,12 @@ async function main() {
       out.final = {
         streamingLeft: document.querySelectorAll('#chatList .msg-assistant.streaming').length,
         text: node?.innerText || '',
+        codeText: node?.querySelector('.code-card pre')?.textContent || '',
       };
       if (out.final.streamingLeft !== 0) return { ok: false, stage: 'final-streaming-left', out };
       if (!out.final.text.includes(finalEn)) return { ok: false, stage: 'final-text', out };
       if (out.final.text.includes('Streaming chunk one')) return { ok: false, stage: 'final-stale', out };
+      if (!out.final.codeText.includes('name: release-notes')) return { ok: false, stage: 'final-code-block', out };
 
       // 4) Chinese translation arrives in place (also tests full-width markdown link fix)
       const zhBody = '最终中文译文 [最终链接]（https://example.com/final）';
@@ -270,7 +276,10 @@ async function main() {
           message: {
             id: 'sim_final', role: 'assistant', ts: Date.now(), history: true,
             rawEn: finalEn,
-            blocks: [{ type: 'p', body: finalEn, zhBody }],
+            blocks: [
+              { type: 'p', body: finalEn, zhBody },
+              { type: 'code', lang: 'markdown', text: codeBody },
+            ],
           },
         }],
       });
@@ -282,11 +291,13 @@ async function main() {
         text: node?.innerText || '',
         linkText: link?.textContent || '',
         linkHref: link?.href || '',
+        codeText: node?.querySelector('.code-card pre')?.textContent || '',
         streamingLeft: document.querySelectorAll('#chatList .msg-assistant.streaming').length,
       };
       if (out.update.streamingLeft !== 0) return { ok: false, stage: 'update-streaming-left', out };
       if (!out.update.text.includes('最终中文译文')) return { ok: false, stage: 'update-zh', out };
       if (!link) return { ok: false, stage: 'update-link', out };
+      if (!out.update.codeText.includes('name: release-notes')) return { ok: false, stage: 'update-code-block', out };
 
       // 5) bilingual user message append (Chinese on top, English below)
       fire({
@@ -316,8 +327,8 @@ async function main() {
     const o = result.out;
     console.log("PASS sim-stream-1:", `streaming=${o.chunk1.count}`, "status=Claude 正在输出");
     console.log("PASS sim-stream-2:", `streaming=${o.chunk2.count}`, `assistants=${o.chunk2.totalAssistants}`, "no duplicate");
-    console.log("PASS sim-final:", `streamingLeft=${o.final.streamingLeft}`, "English rendered");
-    console.log("PASS sim-update:", "Chinese rendered in place, link=", o.update.linkHref);
+    console.log("PASS sim-final:", `streamingLeft=${o.final.streamingLeft}`, "English + code block rendered");
+    console.log("PASS sim-update:", "Chinese rendered in place, code block kept, link=", o.update.linkHref);
     console.log("PASS sim-user:", "Chinese above English:", o.user.text.replace(/\s+/g, " ").trim());
     console.log(`ALL SSE STREAMING UI TESTS PASSED (uuid=${result.uuid}, baseIndex=${result.baseIndex})`);
   } finally {

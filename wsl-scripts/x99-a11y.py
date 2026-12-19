@@ -257,7 +257,8 @@ def leaf_text(acc):
         if panel_is_code_block(acc, lname):
             code_txt = extract_panel_code_text(acc)
             if code_txt.strip():
-                return "\n\n```\n" + code_txt + "\n```\n\n"
+                lang = panel_code_language(acc)
+                return "\n\n```" + lang + "\n" + code_txt + "\n```\n\n"
     if role == "link":
         uri = link_uri_of(acc)
         if kids_of(acc) == 0:
@@ -345,6 +346,24 @@ def panel_is_code_block(panel, lname):
             if "copy" in (name_of(sub) or "").lower():
                 return True
     return False
+
+
+def panel_code_language(panel):
+    lname = normalize_text(name_of(panel) or "")
+    low = lname.lower()
+    if low.endswith(" code"):
+        lang = lname[:-5].strip()
+        if lang and lang.lower() not in ("code", "block", "code block"):
+            return lang.lower()
+    if low in ("code", "code block"):
+        for i in range(kids_of(panel)):
+            c = child_at(panel, i)
+            if not c or role_of(c) not in ("static", "text", "label"):
+                continue
+            t = normalize_text(name_of(c) or "")
+            if t and len(t) <= 24 and "\n" not in t and re.match(r"^[A-Za-z0-9_+#.\- ]+$", t):
+                return t.lower()
+    return ""
 
 
 def extract_panel_code_text(panel):
@@ -445,7 +464,7 @@ def extract_blocks_from_article(article):
             if panel_is_code_block(node, lname):
                 code_txt = extract_panel_code_text(node)
                 if code_txt.strip():
-                    blocks.append(("code", code_txt))
+                    blocks.append(("code", {"lang": panel_code_language(node), "text": code_txt}))
                     return
             # Panels are mostly collapsed thinking/tool wrappers. Only descend if they
             # actually contain a real content block.
@@ -479,7 +498,13 @@ def blocks_to_markdown(blocks):
         elif kind == "quote":
             chunks.append("\n".join("> " + line for line in val.splitlines()))
         elif kind == "code":
-            chunks.append("```\n" + val + "\n```")
+            if isinstance(val, dict):
+                lang = str(val.get("lang") or "").strip()
+                code_body = str(val.get("text") or "")
+            else:
+                lang = ""
+                code_body = str(val or "")
+            chunks.append("```" + lang + "\n" + code_body + "\n```")
         elif kind == "table":
             chunks.append("\n".join(val))
         elif kind == "list":

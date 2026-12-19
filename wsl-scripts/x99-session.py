@@ -127,7 +127,7 @@ def wait_title(expected, timeout=3.0):
                 return True, name
         else:
             main, _ = find_main()
-        time.sleep(0.2)
+        time.sleep(0.12)
     main, _ = find_main()
     return False, (get_name(main["id"]) if main else "")
 
@@ -170,8 +170,8 @@ def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):
         xdo("mousemove", SIDEBAR_X, y)
         time.sleep(0.05)
         xdo("click", "1")
-        time.sleep(0.8)
-        ok, now = wait_title(title, 2.5)
+        time.sleep(0.12)
+        ok, now = wait_title(title, 3.0)
         if ok:
             return {"ok": True, "method": "click", "title": now, "conversation": strip_title(now), "x": SIDEBAR_X, "y": y}
         method = "click-miss"

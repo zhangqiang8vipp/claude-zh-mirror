@@ -10,6 +10,7 @@ const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "config.json");
 const HISTORY_PATH = path.join(__dirname, "history.json");
+const SESSION_CACHE_PATH = path.join(__dirname, "session-cache.json");
 const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
 // 离线高精度 OCR：RapidOCR (PP-OCRv6 ONNX) 跑在 ocr-tool/.venv 的 Python 里，段落/换行重建见 ocr_rapid.py
 const OCR_PY = path.join(__dirname, "ocr-tool", ".venv", "Scripts", "python.exe");
@@ -234,7 +235,69 @@ let sessionSnapshotCache = null;
 let sessionSnapshotAt = 0;
 let sessionSnapshotInflight = null;
 let activeSessionUuid = null;
-const sessionMessagesCache = new Map(); // uuid -> { at, data }
+const sessionMessagesCache = new Map(); // uuid -> { at, data, sig, refreshing }
+
+function msgComparableText(m) {
+  if (!m) return "";
+  return String(m.role === "user" ? (m.enText || m.zhText || "") : (m.rawEn || "")).trim();
+}
+
+function normalizeComparable(s) {
+  return String(s || "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2010-\u2015]/g, "-")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function sessionMessagesSig(data) {
+  return JSON.stringify((data?.messages || []).map((m) => [m.role, normalizeComparable(msgComparableText(m))]));
+}
+
+function blocksHaveZhServer(blocks) {
+  return (blocks || []).some((b) => b && (b.zhBody || b.zhLead || (Array.isArray(b.items) && b.items.some((it) => it && (it.zhBody || it.zhLead)))));
+}
+
+function mergeMessagesPreservingLocal(oldMessages, newMessages) {
+  const old = Array.isArray(oldMessages) ? oldMessages : [];
+  return (newMessages || []).map((m, i) => {
+    const o = old[i];
+    if (!o || o.role !== m.role || normalizeComparable(msgComparableText(o)) !== normalizeComparable(msgComparableText(m))) return m;
+    if (m.role === "assistant" && blocksHaveZhServer(o.blocks)) {
+      return { ...m, id: o.id || m.id, blocks: o.blocks, rawEn: o.rawEn || m.rawEn, ts: o.ts || m.ts };
+    }
+    if (m.role === "user") {
+      return { ...m, id: o.id || m.id, zhText: o.zhText || m.zhText, enText: o.enText || m.enText, ts: o.ts || m.ts };
+    }
+    return { ...m, id: o.id || m.id, ts: o.ts || m.ts };
+  });
+}
+
+function loadSessionCache() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(SESSION_CACHE_PATH, "utf8").replace(/^\uFEFF/, ""));
+    const entries = raw?.entries || {};
+    for (const [uuid, v] of Object.entries(entries)) {
+      if (v?.data && Array.isArray(v.data.messages)) {
+        sessionMessagesCache.set(uuid, { at: Number(v.at) || 0, data: v.data, sig: sessionMessagesSig(v.data), refreshing: null });
+      }
+    }
+  } catch {}
+}
+
+function persistSessionCache() {
+  try {
+    const entries = {};
+    for (const [uuid, v] of sessionMessagesCache) {
+      if (v?.data && Array.isArray(v.data.messages)) entries[uuid] = { at: v.at || 0, data: v.data };
+    }
+    writeJsonAtomic(SESSION_CACHE_PATH, { version: 1, savedAt: Date.now(), entries });
+  } catch {}
+}
+loadSessionCache();
 
 function runWslCapture(scriptPath, args = [], timeoutMs = 25000) {
   return new Promise((resolve) => {
@@ -396,22 +459,20 @@ function findConversationByQuery(list, query) {
 }
 
 function getOrCreateSessionMessageCache(uuid) {
-  if (!sessionMessagesCache.has(uuid)) sessionMessagesCache.set(uuid, { at: 0, data: null });
+  if (!sessionMessagesCache.has(uuid)) sessionMessagesCache.set(uuid, { at: 0, data: null, sig: "", refreshing: null });
   return sessionMessagesCache.get(uuid);
 }
 
-async function fetchSessionMessagesEnriched(uuid, force = false) {
-  const entry = getOrCreateSessionMessageCache(uuid);
-  if (!force && entry.data && Date.now() - entry.at < 4000) return entry.data;
-  const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
+async function readSessionMessagesFromA11y(uuid, conv) {
   const args = ["messages", "--uuid", uuid, "--wait", "8"];
   if (conv?.name) args.push("--title", conv.name);
   const r = await runWslCapture(WSL_A11Y_SCRIPT, args, 15000);
   const raw = parseLastJsonLine(r.out);
   if (!raw || !raw.ok) throw new Error(raw?.error || r.err || "读取会话历史消息失败");
+  const now = Date.now();
   const messages = [];
   for (const m of raw.messages || []) {
-    const ts = Date.parse(m.created_at || "") || Date.now();
+    const ts = Date.parse(m.created_at || "") || now;
     if (m.role === "user") {
       messages.push({ id: m.uuid || `u_${ts}_${messages.length}`, role: "user", zhText: m.text || "", enText: "", ts, history: true });
     } else {
@@ -426,6 +487,8 @@ async function fetchSessionMessagesEnriched(uuid, force = false) {
       });
     }
   }
+  const entry = getOrCreateSessionMessageCache(uuid);
+  const merged = mergeMessagesPreservingLocal(entry.data?.messages, messages);
   const data = {
     ok: true,
     uuid: raw.uuid || uuid,
@@ -433,13 +496,43 @@ async function fetchSessionMessagesEnriched(uuid, force = false) {
     updated_at: raw.updated_at || null,
     created_at: raw.created_at || null,
     model: raw.model || null,
-    message_count: messages.length,
-    messages,
+    message_count: merged.length,
+    messages: merged,
     source: "a11y",
   };
+  const newSig = sessionMessagesSig(data);
+  const changed = !!(entry.data && entry.sig && entry.sig !== newSig);
   entry.at = Date.now();
   entry.data = data;
-  return data;
+  entry.sig = newSig;
+  persistSessionCache();
+  return { data, changed };
+}
+
+function scheduleMessagesRefresh(uuid) {
+  const entry = getOrCreateSessionMessageCache(uuid);
+  if (entry.refreshing) return entry.refreshing;
+  const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
+  entry.refreshing = readSessionMessagesFromA11y(uuid, conv)
+    .then(({ data, changed }) => {
+      if (changed) broadcast("session_history_updated", data);
+      return data;
+    })
+    .finally(() => { entry.refreshing = null; });
+  return entry.refreshing;
+}
+
+async function fetchSessionMessagesEnriched(uuid, force = false) {
+  const entry = getOrCreateSessionMessageCache(uuid);
+  if (!force && entry.data && Array.isArray(entry.data.messages)) {
+    // Cached history is returned immediately; refresh from the rendered window only
+    // when it is stale, and push an SSE update if the canonical content changed.
+    if (!entry.refreshing && Date.now() - entry.at > 2000) {
+      scheduleMessagesRefresh(uuid).catch(() => {});
+    }
+    return entry.data;
+  }
+  return scheduleMessagesRefresh(uuid);
 }
 
 async function selectClaudeSessionByQuery(query, opts = {}) {
@@ -500,7 +593,7 @@ async function selectClaudeSessionByQuery(query, opts = {}) {
     conversation: conv,
   };
   if (wantMessages) {
-    const md = await fetchSessionMessagesEnriched(conv.uuid, true).catch((e) => ({ ok: false, error: e.message, messages: null }));
+    const md = await fetchSessionMessagesEnriched(conv.uuid, false).catch((e) => ({ ok: false, error: e.message, messages: null }));
     if (md && md.ok) out.messages = md.messages || [];
     else out.messagesError = md?.error || "读取会话历史消息失败";
   }
@@ -509,8 +602,17 @@ async function selectClaudeSessionByQuery(query, opts = {}) {
 
 function rememberLiveMessageInSession(msg) {
   if (!activeSessionUuid || !msg) return;
-  const entry = sessionMessagesCache.get(activeSessionUuid);
-  if (entry?.data?.messages) entry.data.messages.push(msg);
+  const entry = getOrCreateSessionMessageCache(activeSessionUuid);
+  if (!entry.data || !Array.isArray(entry.data.messages)) return;
+  const list = entry.data.messages;
+  const norm = normalizeComparable(msgComparableText(msg));
+  const tail = list.slice(-6);
+  if (norm && tail.some((m) => m.role === msg.role && normalizeComparable(msgComparableText(m)) === norm)) return;
+  list.push(msg);
+  entry.data.message_count = list.length;
+  entry.sig = sessionMessagesSig(entry.data);
+  entry.at = Date.now();
+  persistSessionCache();
 }
 
 function pushConversationMessage(msg) {
@@ -519,6 +621,13 @@ function pushConversationMessage(msg) {
   saveHistory(conversation);
   rememberLiveMessageInSession(msg);
   broadcast("message", msg);
+  if (activeSessionUuid && msg?.role === "assistant") {
+    // After a live reply is copied back, sync the canonical rendered history once
+    // (replaces the whole message list by index, never appends duplicates).
+    const target = activeSessionUuid;
+    const t = setTimeout(() => { scheduleMessagesRefresh(target).catch(() => {}); }, 900);
+    if (t.unref) t.unref();
+  }
 }
 
 // ---------- Zero-CPU Event-Driven Clipboard Helpers (Win32 WM_CLIPBOARDUPDATE via 5KB clip-watch.exe) ----------

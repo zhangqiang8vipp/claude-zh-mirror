@@ -543,9 +543,77 @@
 
     /* ============ Sleek Claude-Style Bottom Composer ============ */
     footer {
+      position: relative;
       padding: 8px 20px 18px;
       background: linear-gradient(to top, var(--bg) 80%, rgba(250, 249, 245, 0));
       flex-shrink: 0;
+    }
+
+    /* 悬浮在输入框正上方居中的「回到底部」按钮 */
+    .scroll-bottom-btn {
+      position: absolute;
+      left: 50%;
+      top: -30px;
+      transform: translate(-50%, 6px) scale(0.94);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-width: 38px;
+      height: 38px;
+      padding: 0 11px;
+      border: 1px solid #D8D2C4;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.96);
+      color: var(--text);
+      box-shadow: 0 6px 20px rgba(31, 30, 29, 0.14), 0 1px 3px rgba(31, 30, 29, 0.08);
+      backdrop-filter: blur(8px);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      z-index: 8;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s, background 0.16s, color 0.16s, box-shadow 0.16s;
+    }
+    .scroll-bottom-btn.show {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transform: translate(-50%, 0) scale(1);
+    }
+    .scroll-bottom-btn:hover {
+      background: #FFFFFF;
+      border-color: #CBC4B3;
+      transform: translate(-50%, -1px) scale(1.04);
+    }
+    .scroll-bottom-btn .sb-arrow {
+      font-size: 16px;
+      line-height: 1;
+      font-weight: 700;
+    }
+    .scroll-bottom-btn .sb-text {
+      display: none;
+      white-space: nowrap;
+    }
+    .scroll-bottom-btn.has-new {
+      padding: 0 13px 0 11px;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+      box-shadow: 0 8px 24px rgba(217, 119, 87, 0.35);
+    }
+    .scroll-bottom-btn.has-new:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .scroll-bottom-btn.has-new .sb-text { display: inline; }
+    .scroll-bottom-btn.has-new .sb-arrow { animation: sbBounce 1.1s ease-in-out infinite; }
+    @keyframes sbBounce {
+      0%, 100% { transform: translateY(-1px); }
+      50% { transform: translateY(2px); }
     }
 
     .composer {
@@ -1237,6 +1305,9 @@
           </main>
 
           <footer>
+            <button id="scrollBottomBtn" class="scroll-bottom-btn" type="button" title="回到底部并自动跟随" aria-label="回到底部">
+              <span class="sb-arrow">↓</span><span class="sb-text">新回复</span>
+            </button>
             <div class="composer">
               <textarea id="inputBox" rows="2" placeholder="用微软拼音输入中文...（Enter 发送，Shift+Enter 换行）"></textarea>
               <div class="composer-bar">
@@ -1413,6 +1484,7 @@
   <script>
     const chatList = document.getElementById("chatList");
     const chatScroll = document.getElementById("chatScroll");
+    const scrollBottomBtn = document.getElementById("scrollBottomBtn");
     const emptyState = document.getElementById("emptyState");
     const inputBox = document.getElementById("inputBox");
     const sendBtn = document.getElementById("sendBtn");
@@ -1953,9 +2025,12 @@
     function refreshMessageNode(msg) {
       const old = msg._dom;
       if (!old || !old.isConnected) return;
+      const shouldFollow = autoFollowBottom;
+      const prevTop = chatScroll.scrollTop;
       const nw = renderAssistantBlocks(msg);
       old.replaceWith(nw);
       msg._dom = nw;
+      restoreScrollAfterMutation(shouldFollow, prevTop, false);
     }
 
     async function toggleAssistantTranslation(msg, btn) {
@@ -2083,7 +2158,16 @@
       } else {
         chatList.appendChild(renderAssistantBlocks(msg));
       }
-      if (!opts.noScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+      if (!opts.noScroll) {
+        if (autoFollowBottom) {
+          clearProgrammaticScroll();
+          chatScroll.scrollTop = chatScroll.scrollHeight;
+          updateScrollBottomBtn();
+        } else {
+          scrollNewSinceLock = true;
+          updateScrollBottomBtn();
+        }
+      }
       return msg._dom;
     }
 
@@ -2120,6 +2204,121 @@
     let sessionSwitching = false;
     let sessionLoadingUuid = null;
     let lastMissingTitleRefreshAt = 0;
+
+    // ============ 回到底部悬浮按钮 + 自动跟随（底部跟随 / 中途锁死） ============
+    const SCROLL_BOTTOM_SLACK = 56;
+    let autoFollowBottom = true;          // 只有在底部时才自动跟随新内容
+    let scrollNewSinceLock = false;       // 锁死期间是否来了新回复
+    let scrollProgrammaticUntil = 0;      // 程序化平滑滚动期间不把中途位置当成用户上滑
+    let scrollProgrammaticTimer = null;
+
+    function isChatAtBottom() {
+      return chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight <= SCROLL_BOTTOM_SLACK;
+    }
+
+    function updateScrollBottomBtn() {
+      const hasContent = !!(viewingUuid && currentConversationMessages.length);
+      const atBottom = isChatAtBottom();
+      const show = hasContent && (!atBottom || !autoFollowBottom);
+      scrollBottomBtn.classList.toggle("show", show);
+      scrollBottomBtn.classList.toggle("has-new", show && scrollNewSinceLock);
+      scrollBottomBtn.title = scrollNewSinceLock
+        ? "有新回复 · 点击回到底部并自动跟随"
+        : "回到底部并继续自动跟随";
+    }
+
+    function setAutoFollowBottom(follow) {
+      autoFollowBottom = !!follow;
+      if (autoFollowBottom) scrollNewSinceLock = false;
+      updateScrollBottomBtn();
+    }
+
+    function clearProgrammaticScroll() {
+      scrollProgrammaticUntil = 0;
+      if (scrollProgrammaticTimer) {
+        clearTimeout(scrollProgrammaticTimer);
+        scrollProgrammaticTimer = null;
+      }
+    }
+
+    function settleScrollLockAfterProgrammatic(ms = 1500) {
+      clearProgrammaticScroll();
+      scrollProgrammaticUntil = performance.now() + ms;
+      scrollProgrammaticTimer = setTimeout(() => {
+        scrollProgrammaticUntil = 0;
+        scrollProgrammaticTimer = null;
+        const atBottom = isChatAtBottom();
+        autoFollowBottom = atBottom;
+        if (atBottom) scrollNewSinceLock = false;
+        updateScrollBottomBtn();
+      }, ms + 60);
+    }
+
+    function jumpChatToBottom() {
+      if (!isChatAtBottom()) {
+        settleScrollLockAfterProgrammatic(1500);
+        autoFollowBottom = true;
+        scrollNewSinceLock = false;
+        chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: "smooth" });
+      } else {
+        clearProgrammaticScroll();
+        autoFollowBottom = true;
+        scrollNewSinceLock = false;
+      }
+      updateScrollBottomBtn();
+    }
+
+    function restoreScrollAfterMutation(shouldFollow, prevTop, markNew = false) {
+      clearProgrammaticScroll();
+      if (shouldFollow) {
+        autoFollowBottom = true;
+        scrollNewSinceLock = false;
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+      } else {
+        autoFollowBottom = false;
+        chatScroll.scrollTop = prevTop;
+        if (markNew) scrollNewSinceLock = true;
+      }
+      updateScrollBottomBtn();
+    }
+
+    chatScroll.addEventListener("scroll", () => {
+      const atBottom = isChatAtBottom();
+      if (scrollProgrammaticUntil && performance.now() < scrollProgrammaticUntil) {
+        if (atBottom) {
+          clearProgrammaticScroll();
+          autoFollowBottom = true;
+          scrollNewSinceLock = false;
+        }
+        updateScrollBottomBtn();
+        return;
+      }
+      clearProgrammaticScroll();
+      if (atBottom) {
+        autoFollowBottom = true;
+        scrollNewSinceLock = false;
+      } else {
+        autoFollowBottom = false;
+      }
+      updateScrollBottomBtn();
+    }, { passive: true });
+
+    // 用户主动上滑/拖拽时立即打断平滑滚动并锁死当前位置
+    chatScroll.addEventListener("wheel", (e) => {
+      if (e.deltaY < 0) {
+        clearProgrammaticScroll();
+        autoFollowBottom = false;
+        updateScrollBottomBtn();
+      }
+    }, { passive: true });
+    chatScroll.addEventListener("pointerdown", () => {
+      if (scrollProgrammaticUntil) clearProgrammaticScroll();
+    }, { passive: true });
+    chatScroll.addEventListener("touchstart", () => {
+      if (scrollProgrammaticUntil) clearProgrammaticScroll();
+    }, { passive: true });
+
+    scrollBottomBtn.addEventListener("click", jumpChatToBottom);
 
     function relTime(s) {
       if (!s) return "";
@@ -2220,6 +2419,10 @@
       chatList.innerHTML = "";
       chatList.appendChild(emptyState);
       emptyState.style.display = "block";
+      clearProgrammaticScroll();
+      autoFollowBottom = true;
+      scrollNewSinceLock = false;
+      updateScrollBottomBtn();
       renderSessionSidebar(sessionsData || { conversations: [] });
     }
 
@@ -2251,7 +2454,15 @@
       } else {
         for (const m of msgs) appendMessage(m, { noScroll: true });
       }
-      chatScroll.scrollTop = opts.scrollBottom === false ? 0 : chatScroll.scrollHeight;
+      if (opts.scrollBottom === false) {
+        chatScroll.scrollTop = 0;
+      } else {
+        clearProgrammaticScroll();
+        autoFollowBottom = true;
+        scrollNewSinceLock = false;
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+        updateScrollBottomBtn();
+      }
       renderSessionSidebar(sessionsData || { conversations: [] });
     }
 
@@ -2527,7 +2738,7 @@
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
       if (!d || !d.ok || !d.uuid || d.uuid !== viewingUuid || sessionSwitching || sessionLoadingUuid) return;
-      const nearBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 120;
+      const shouldFollow = autoFollowBottom;
       const prevTop = chatScroll.scrollTop;
       const syncMeta = () => {
         if (d.name && currentConversationInfo) currentConversationInfo.name = d.name;
@@ -2553,10 +2764,10 @@
             msg._dom = nn;
           } else {
             renderConversation({ ...(currentConversationInfo || {}), uuid: viewingUuid, messages: currentConversationMessages }, { scrollBottom: false });
-            chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
           }
         }
         syncMeta();
+        restoreScrollAfterMutation(shouldFollow, prevTop, false);
         return;
       }
       // Sparse delta: usually only newly appended reply messages.
@@ -2593,11 +2804,12 @@
           }, { scrollBottom: false });
         }
         syncMeta();
-        chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
+        restoreScrollAfterMutation(shouldFollow, prevTop, (d.messages || []).length > 0);
         return;
       }
       // Backward-compatible full snapshot handler (no longer sent by current backend).
       const oldMsgs = Array.isArray(currentConversationMessages) ? currentConversationMessages : [];
+      const oldCount = oldMsgs.length;
       if (Array.isArray(d.messages)) {
         d.messages.forEach((m, i) => {
           const old = oldMsgs[i];
@@ -2612,12 +2824,16 @@
         });
       }
       renderConversation(d, { scrollBottom: false });
-      chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
+      restoreScrollAfterMutation(shouldFollow, prevTop, Array.isArray(d.messages) && d.messages.length > oldCount);
     });
     es.addEventListener("clear", () => {
       chatList.innerHTML = "";
       chatList.appendChild(emptyState);
       emptyState.style.display = "block";
+      clearProgrammaticScroll();
+      autoFollowBottom = true;
+      scrollNewSinceLock = false;
+      updateScrollBottomBtn();
     });
     document.getElementById("clearHistBtn").onclick = () => fetch("/api/clear-history", { method: "POST" });
 
@@ -2627,6 +2843,7 @@
       sendBtn.disabled = true;
       inputBox.value = "";
       inputBox.style.height = "auto";
+      setAutoFollowBottom(true);
       try {
         await x99ActionFetch("/api/send", {
           method: "POST",

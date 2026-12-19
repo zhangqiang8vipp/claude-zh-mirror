@@ -365,7 +365,7 @@ function saveTranslationBlocks(rawEn, blocks) {
 
 // ---------- 会话标题翻译（持久化到 SQLite，随会话列表一起返回 nameZh） ----------
 function titleTranslationHash(rawTitle) {
-  return translationHash("title-v2:" + String(rawTitle || "").trim());
+  return translationHash("title-v3:" + String(rawTitle || "").trim());
 }
 
 function getCachedTitleTranslation(rawTitle) {
@@ -426,20 +426,26 @@ function decorateConversationsWithTitles(list) {
 
 async function translateTitleToZh(raw) {
   const cfg = loadConfig();
-  // 标题很短，优先用 LLM 保证措辞自然（Anthropic/论文/流程等不被 MT 直译错）
+  const strictTitlePrompt = "你是 Claude 会话标题翻译器。把用户给出的英文会话标题翻译成简洁、自然、地道的简体中文。规则：1) 必须忠实原文，不得扩写或解释；2) 绝对不要添加原文没有明确写出的任何国家、地区或国籍；3) 原文没有明确国家名时，译文不得出现任何具体国家名，也不要把 domestic/local/national 等泛称改写为某个国家或“国家”二字；例如原文没有 China，就不要出现“中国”；4) 保留产品名、专有名词和常见技术缩写；5) 不要加引号，只输出一行译文。";
+  // 标题很短，优先用 LLM 保证措辞自然
   try {
-    const out = await callLLMRaw(
-      "你是 Claude 会话标题翻译器。把用户给出的英文会话标题翻译成简洁、自然、地道的简体中文。保留产品名、专有名词和常见技术缩写；不要解释，不要加引号，只输出一行译文。",
-      raw,
-      cfg,
-      0.08
-    );
+    const out = await callLLMRaw(strictTitlePrompt, raw, cfg, 0.05);
     const clean = String(out || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean)[0] || "";
-    if (clean) return clean.replace(/^[“"'‘]+|[”"'’]+$/g, "").trim();
+    const sanitized = clean.replace(/^[“"'‘]+|[”"'’]+$/g, "").trim();
+    if (sanitized && !chineseAddedCountry(raw, sanitized)) return sanitized;
+    if (sanitized) console.warn(`[geo-guard] 标题译文擅自加入国家，已拒绝: ${raw} -> ${sanitized}`);
   } catch (e) {
     console.warn(`[title-translate] LLM 标题翻译失败，回退 MT: ${e.message}`);
   }
-  return await translateText(raw, "zh-CN");
+  // 回退 MT，仍执行国家保真检查；宁可保留英文原标题，也不显示错误的“中国/美国/国家”
+  try {
+    const mt = await translateText(raw, "zh-CN");
+    const sanitized = String(mt || "").trim().replace(/^[“"'‘]+|[”"'’]+$/g, "").trim();
+    if (sanitized && !chineseAddedCountry(raw, sanitized)) return sanitized;
+  } catch (e) {
+    console.warn(`[title-translate] MT 标题翻译失败: ${e.message}`);
+  }
+  return "";
 }
 
 function scheduleTitleTranslations(conversations) {
@@ -1373,6 +1379,31 @@ function parseMarkdownToBlocks(md) {
 let llmProviderCursor = 0;
 const llmModelCursors = new Map();
 
+// ---------- 国家/地区保真守卫：原文没说具体国家，译文绝不能擅自补国家 ----------
+const EXPLICIT_COUNTRY_EN_RE = /(?<![A-Za-z])(?:China|Chinese|America|American|USA|U\.S\.|United States|Britain|British|UK|United Kingdom|France|French|Germany|German|Japan|Japanese|Korea|Korean|Russia|Russian|India|Indian|Canada|Canadian|Australia|Australian|New Zealand|Italy|Italian|Spain|Spanish|Portugal|Netherlands|Switzerland|Sweden|Norway|Finland|Denmark|Poland|Ukraine|Ukrainian|Turkey|Israel|Iran|Saudi|Egypt|South Africa|Brazil|Brazilian|Mexico|Mexican|Argentina|Chile|Europe|European|Asia|Asian|Africa|African|Taiwan|Hong Kong|Macau|Singapore|Thailand|Vietnam|Philippines|Indonesia|Malaysia)(?![A-Za-z])/i;
+const EXPLICIT_COUNTRY_ZH_RE = /(中国|中华|美国|美方|英国|法国|德国|日本|韩国|朝鲜|俄罗斯|印度|加拿大|澳大利亚|新西兰|意大利|西班牙|葡萄牙|荷兰|瑞士|瑞典|挪威|芬兰|丹麦|波兰|乌克兰|土耳其|以色列|伊朗|沙特|埃及|南非|巴西|墨西哥|阿根廷|智利|欧洲|欧盟|亚洲|非洲|美洲|澳洲|台湾|香港|澳门|新加坡|泰国|越南|菲律宾|印尼|马来西亚)/;
+
+function mentionsExplicitCountry(text) {
+  const s = String(text || "");
+  return EXPLICIT_COUNTRY_EN_RE.test(s) || EXPLICIT_COUNTRY_ZH_RE.test(s) || /(^|[^A-Za-z])US([^A-Za-z]|$)/.test(s);
+}
+
+function englishAddedCountry(source, out) {
+  return !mentionsExplicitCountry(source) && EXPLICIT_COUNTRY_EN_RE.test(String(out || ""));
+}
+
+function chineseAddedCountry(source, out) {
+  const s = String(out || "");
+  return !mentionsExplicitCountry(source) && (EXPLICIT_COUNTRY_ZH_RE.test(s) || /国家/.test(s));
+}
+
+const STRICT_GEO_EN_PROMPT = [
+  "Translate the user's Chinese message into natural English.",
+  "CRITICAL GEOGRAPHY RULE: Never add any country, region, nationality, or demonym that is not EXPLICITLY written in the source text. If the source does not name a country, the English output must NOT contain any country name.",
+  "Translate vague/relative terms faithfully without resolving them into a country: 国内 -> domestic (NEVER China/Chinese), 国外 -> overseas/abroad, 本地 -> local, 国家 -> country/government only if literally present.",
+  "Do not guess the user's location. Keep code, file paths, URLs, and product names verbatim. Output ONLY the English message."
+].join("\n");
+
 function buildLLMPrompt(targetLang, textLength = 0) {
   if (targetLang !== "en") {
     return [
@@ -1405,9 +1436,10 @@ function buildLLMPrompt(targetLang, textLength = 0) {
     "4. Use natural American contractions (I'm, don't, can't, won't, it's, let's, what's) and US spelling (optimize, behavior, color, analyze, canceled).",
     "5. Avoid both Chinglish and robotic AI-slop ('delve into', 'utilize', 'in terms of', 'it is worth noting', 'carry out', 'bring about'). Prefer plain, direct American verbs (use, fix, tweak, figure out, break down, tighten up, handle).",
     "6. Keep all code snippets, error messages, CLI flags, file paths, product names, URLs, and any [[CODE_BLOCK_N]] placeholder token verbatim.",
-    "7. Natural human typing balance:",
+    "7. CRITICAL GEOGRAPHY FIDELITY: Never add any country, region, nationality, or demonym that is not EXPLICITLY written in the Chinese input. If no country is named in the input, no country may appear in the output. Translate vague terms literally without guessing location: 国内 -> domestic (NEVER China/Chinese), 国外 -> overseas/abroad, 本地 -> local. For example, '国内今天有啥新闻没？' must become 'Any major domestic news today?' — NOT 'news out of China today?'.",
+    "8. Natural human typing balance:",
     humanSpice,
-    "8. Output ONLY the final English message. No quotes, no explanations, no extra commentary."
+    "9. Output ONLY the final English message. No quotes, no explanations, no extra commentary."
   ].join("\n");
 }
 
@@ -1440,6 +1472,9 @@ async function callSingleLLMProvider(provider, text, targetLang) {
   const data = await res.json();
   const out = (data.choices?.[0]?.message?.content || "").trim();
   if (!out) throw new Error(`${provider.name}/${m.id} empty content`);
+  if (targetLang === "en" && englishAddedCountry(text, out)) {
+    throw new Error(`${provider.name}/${m.id} geo-fidelity violation: output added an unmentioned country`);
+  }
   console.log(`[trans:${targetLang}] via LLM ${provider.name} (${m.id})`);
   return out;
 }
@@ -1768,16 +1803,36 @@ async function runMachineTranslationChain(text, targetLang, cfg) {
   throw new Error("All machine translation engines failed");
 }
 
+async function translateToEnglishWithGeoGuard(text, cfg) {
+  // 1) 正常美式改写；若模型擅自补国家则视为失败并尝试下一个 provider
+  try {
+    const out = await translateWithLLMPool(text, "en", cfg);
+    if (!englishAddedCountry(text, out)) return out;
+    console.warn(`[geo-guard] LLM 输出擅自加入原文没有的国家，已拒绝: ${out.slice(0, 100)}`);
+  } catch (e) { console.warn("[llm-pool->en failed]", e.message); }
+  // 2) 严格地理保真提示词重试一次
+  try {
+    const out = await callLLMRaw(STRICT_GEO_EN_PROMPT, text, cfg, 0.05);
+    if (out && !englishAddedCountry(text, out)) return out.trim();
+    console.warn(`[geo-guard] 严格重试仍加入国家，已拒绝: ${String(out || "").slice(0, 100)}`);
+  } catch (e) { console.warn("[geo-guard retry failed]", e.message); }
+  // 3) 机器翻译兜底，同样检查国家保真
+  try {
+    const out = await runMachineTranslationChain(text, "en", cfg);
+    if (out && !englishAddedCountry(text, out)) return out.trim();
+    console.warn(`[geo-guard] MT 输出擅自加入国家，已拒绝: ${String(out || "").slice(0, 100)}`);
+  } catch (e) { console.warn("[mt->en failed]", e.message); }
+  // 4) 宁可保留原文，也不擅自把“国内”翻成某个具体国家
+  return text;
+}
+
 async function translateText(text, targetLang = "zh-CN") {
   if (!text || !text.trim()) return text;
   const cfg = loadConfig();
 
   if (targetLang === "en") {
     // Outgoing to Claude (Zh -> En): Provider-level round-robin LLM FIRST, MT chain fallback
-    try {
-      return await translateWithLLMPool(text, "en", cfg);
-    } catch (e) { console.warn("[llm-pool->en failed]", e.message); }
-    return await runMachineTranslationChain(text, "en", cfg);
+    return await translateToEnglishWithGeoGuard(text, cfg);
   } else {
     // Incoming from Claude (En -> Zh): Free MT chain FIRST, LLM pool final fallback
     try {
@@ -1885,7 +1940,17 @@ async function rewriteOutgoingSmart(rawText, preferFreeMt = false) {
     { loadConfig, translateText, callLLMRaw, runMachineTranslationChain, setStatus },
     { preferFreeMt }
   );
+  if (englishAddedCountry(rawText, enText)) {
+    console.warn(`[geo-guard] 改写输出擅自加入国家，改用保真翻译重来: ${String(enText || "").slice(0, 100)}`);
+    return await translateToEnglishWithGeoGuard(rawText, loadConfig());
+  }
   return enText;
+}
+
+async function geoGuardEnglishOutgoing(rawText, enText) {
+  if (!englishAddedCountry(rawText, enText)) return enText;
+  console.warn(`[geo-guard] Agent 改写擅自加入国家，改用保真翻译重来: ${String(enText || "").slice(0, 100)}`);
+  return await translateToEnglishWithGeoGuard(rawText, loadConfig());
 }
 
 const recentSelfX99Clips = new Map(); // normText -> expireTs
@@ -2312,6 +2377,7 @@ const agentBridge = createAgentBridge({
   translateText,
   callLLMRaw,
   runMachineTranslationChain,
+  geoGuard: geoGuardEnglishOutgoing,
   setStatus,
   typeIntoBgX99,
   parseMarkdownToBlocks,

@@ -494,39 +494,67 @@
     }
 
     .code-card {
-      margin: 15px 0;
-      border-radius: 13px;
+      margin: 16px 0;
+      border-radius: 14px;
       overflow: hidden;
-      background: var(--code-bg);
-      color: var(--code-text);
-      border: 1px solid #38332D;
-      box-shadow: 0 8px 22px rgba(32, 26, 20, 0.16);
+      background: #1D1A17;
+      color: #F1E9DD;
+      border: 1px solid #35302A;
+      box-shadow: 0 10px 26px rgba(28, 22, 16, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.04);
     }
     .code-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
       padding: 7px 14px;
-      background: linear-gradient(180deg, #26231F, #1C1A17);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-      font-size: 12px;
-      color: #B5AA9C;
+      background: linear-gradient(180deg, #24201B, #191613);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+      font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      font-size: 11.5px;
+      letter-spacing: 0.03em;
+      color: #B7A997;
+    }
+    .code-head span::before {
+      content: "";
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin-right: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      opacity: 0.85;
+      vertical-align: 1px;
     }
     .code-copy {
       background: transparent;
-      border: none;
-      color: #D5D1C7;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: #D8CAB8;
       cursor: pointer;
-      font-size: 12px;
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 2px 8px;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
-    .code-copy:hover { color: #FFF; }
+    .code-copy:hover { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.08); color: #FFF7EC; }
     .code-card pre {
-      padding: 14px;
+      margin: 0;
+      padding: 13px 16px 15px;
       overflow-x: auto;
-      font-family: "JetBrains Mono", Consolas, monospace;
-      font-size: 13.5px;
-      line-height: 1.55;
+      font-family: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      tab-size: 4;
+      white-space: pre;
+      color: #F1E9DD;
+      scrollbar-width: thin;
+      scrollbar-color: #5C5145 #1D1A17;
     }
+    .code-card pre::-webkit-scrollbar { height: 8px; }
+    .code-card pre::-webkit-scrollbar-track { background: #1D1A17; }
+    .code-card pre::-webkit-scrollbar-thumb { background: #554B40; border-radius: 99px; border: 2px solid #1D1A17; }
+    .code-card pre::-webkit-scrollbar-thumb:hover { background: #746757; }
+    .code-card pre code { font-family: inherit; }
 
     .en-sub {
       display: none;

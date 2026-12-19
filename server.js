@@ -279,22 +279,79 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
 
 let sessionCacheDb = null;
 let sessionCacheUpsertStmt = null;
+let translationUpsertStmt = null;
+const translationCache = new Map(); // sha256(rawEn) -> blocks (Chinese translations persisted across restarts)
 
 function initSessionCacheDb() {
   if (sessionCacheDb) return true;
   try {
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(SESSION_CACHE_DB);
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL)");
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS message_translations (raw_hash TEXT PRIMARY KEY, raw_en TEXT NOT NULL, blocks TEXT NOT NULL, saved_at INTEGER NOT NULL)");
     sessionCacheDb = db;
     sessionCacheUpsertStmt = db.prepare(
       "INSERT INTO session_history(uuid, saved_at, data) VALUES(?, ?, ?) ON CONFLICT(uuid) DO UPDATE SET saved_at=excluded.saved_at, data=excluded.data"
+    );
+    translationUpsertStmt = db.prepare(
+      "INSERT INTO message_translations(raw_hash, raw_en, blocks, saved_at) VALUES(?, ?, ?, ?) ON CONFLICT(raw_hash) DO UPDATE SET raw_en=excluded.raw_en, blocks=excluded.blocks, saved_at=excluded.saved_at"
     );
     return true;
   } catch (e) {
     console.warn(`[session-cache] SQLite unavailable, using JSON fallback: ${e.message}`);
     return false;
   }
+}
+
+function translationHash(text) {
+  return crypto.createHash("sha256").update(String(text || "").trim(), "utf8").digest("hex");
+}
+
+function getCachedTranslation(text) {
+  if (!String(text || "").trim()) return null;
+  const hit = translationCache.get(translationHash(text));
+  return hit && Array.isArray(hit.blocks) ? hit.blocks : null;
+}
+
+function applyTranslationToCachedSessions(rawEn, blocks) {
+  const target = normalizeComparable(rawEn);
+  if (!target) return;
+  for (const [uuid, entry] of sessionMessagesCache) {
+    if (!entry?.data || !Array.isArray(entry.data.messages)) continue;
+    const updates = [];
+    entry.data.messages.forEach((m, index) => {
+      if (!m || m.role !== "assistant" || !m.rawEn) return;
+      if (normalizeComparable(m.rawEn) !== target) return;
+      const oldBlocks = JSON.stringify(m.blocks || []);
+      const newBlocks = JSON.stringify(blocks || []);
+      if (oldBlocks === newBlocks) return;
+      m.blocks = blocks;
+      updates.push({ index, message: m });
+    });
+    if (!updates.length) continue;
+    persistSessionCache(uuid);
+    broadcast("session_history_updated", {
+      ok: true,
+      uuid,
+      name: entry.data.name || "",
+      delta: true,
+      op: "update",
+      updates,
+      message_count: entry.data.messages.length,
+    });
+  }
+}
+
+function saveTranslationBlocks(rawEn, blocks) {
+  const text = String(rawEn || "").trim();
+  if (!text || !Array.isArray(blocks) || !blocks.length) return;
+  const hash = translationHash(text);
+  translationCache.set(hash, { rawEn: text, blocks });
+  if (translationUpsertStmt) {
+    try { translationUpsertStmt.run(hash, text, JSON.stringify(blocks), Date.now()); } catch (e) {
+      console.warn(`[session-cache] save translation failed: ${e.message}`);
+    }
+  }
+  applyTranslationToCachedSessions(text, blocks);
 }
 
 function loadSessionCache() {
@@ -309,6 +366,23 @@ function loadSessionCache() {
             sessionMessagesCache.set(row.uuid, { at: Number(row.saved_at) || 0, data, sig: sessionMessagesSig(data), refreshing: null });
           }
         } catch {}
+      }
+      const trows = sessionCacheDb.prepare("SELECT raw_hash, raw_en, blocks FROM message_translations").all();
+      for (const row of trows) {
+        try {
+          const blocks = JSON.parse(row.blocks);
+          if (Array.isArray(blocks) && blocks.length) translationCache.set(row.raw_hash, { rawEn: row.raw_en, blocks });
+        } catch {}
+      }
+      // Ensure historical messages already have their saved Chinese translation rendered.
+      for (const [uuid, entry] of sessionMessagesCache) {
+        let touched = false;
+        for (const m of entry.data.messages || []) {
+          if (!m || m.role !== "assistant" || !m.rawEn) continue;
+          const hit = getCachedTranslation(m.rawEn);
+          if (hit && JSON.stringify(m.blocks || []) !== JSON.stringify(hit)) { m.blocks = hit; touched = true; }
+        }
+        if (touched) persistSessionCache(uuid);
       }
       dbOk = true;
     }
@@ -519,6 +593,26 @@ function getOrCreateSessionMessageCache(uuid) {
   return sessionMessagesCache.get(uuid);
 }
 
+function messagesComparableEqual(a, b) {
+  return !!(a && b && a.role === b.role && normalizeComparable(msgComparableText(a)) === normalizeComparable(msgComparableText(b)));
+}
+
+function buildHistoryDelta(oldMessages, newMessages) {
+  const old = Array.isArray(oldMessages) ? oldMessages : [];
+  const nw = Array.isArray(newMessages) ? newMessages : [];
+  const min = Math.min(old.length, nw.length);
+  let firstDiff = -1;
+  for (let i = 0; i < min; i++) {
+    if (!messagesComparableEqual(old[i], nw[i])) { firstDiff = i; break; }
+  }
+  if (firstDiff === -1) {
+    if (nw.length > old.length) return { op: "append", startIndex: old.length, messages: nw.slice(old.length) };
+    if (nw.length < old.length) return { op: "replace", startIndex: nw.length, messages: [] };
+    return { op: "replace", startIndex: min, messages: [] };
+  }
+  return { op: "replace", startIndex: firstDiff, messages: nw.slice(firstDiff) };
+}
+
 async function readSessionMessagesFromA11y(uuid, conv) {
   const args = ["messages", "--uuid", uuid, "--wait", "8"];
   if (conv?.name) args.push("--title", conv.name);
@@ -536,7 +630,7 @@ async function readSessionMessagesFromA11y(uuid, conv) {
       messages.push({
         id: m.uuid || `a_${ts}_${messages.length}`,
         role: "assistant",
-        blocks: parseMarkdownToBlocks(rawEn),
+        blocks: getCachedTranslation(rawEn) || parseMarkdownToBlocks(rawEn),
         rawEn,
         ts,
         history: true,
@@ -544,6 +638,7 @@ async function readSessionMessagesFromA11y(uuid, conv) {
     }
   }
   const entry = getOrCreateSessionMessageCache(uuid);
+  const prevMessages = Array.isArray(entry.data?.messages) ? entry.data.messages.slice() : [];
   const merged = mergeMessagesPreservingLocal(entry.data?.messages, messages);
   const data = {
     ok: true,
@@ -558,11 +653,12 @@ async function readSessionMessagesFromA11y(uuid, conv) {
   };
   const newSig = sessionMessagesSig(data);
   const changed = !!(entry.data && entry.sig && entry.sig !== newSig);
+  const delta = changed ? buildHistoryDelta(prevMessages, merged) : null;
   entry.at = Date.now();
   entry.data = data;
   entry.sig = newSig;
   persistSessionCache(uuid);
-  return { data, changed };
+  return { data, changed, delta };
 }
 
 function scheduleMessagesRefresh(uuid) {
@@ -570,8 +666,23 @@ function scheduleMessagesRefresh(uuid) {
   if (entry.refreshing) return entry.refreshing;
   const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
   entry.refreshing = readSessionMessagesFromA11y(uuid, conv)
-    .then(({ data, changed }) => {
-      if (changed) broadcast("session_history_updated", data);
+    .then(({ data, changed, delta }) => {
+      if (changed && delta) {
+        // Send only the changed/new tail (usually just the latest reply), never the whole history.
+        broadcast("session_history_updated", {
+          ok: true,
+          uuid,
+          name: data.name || "",
+          updated_at: data.updated_at || null,
+          created_at: data.created_at || null,
+          model: data.model || null,
+          message_count: data.messages.length,
+          delta: true,
+          op: delta.op,
+          startIndex: delta.startIndex,
+          messages: delta.messages,
+        });
+      }
       return data;
     })
     .finally(() => { entry.refreshing = null; });
@@ -1476,8 +1587,12 @@ async function handleClipboardChange(clip, sourceProc = "unknown", force = false
   try {
     isBusy = true;
     setStatus("translating", force ? "快捷键/手动触发：正在翻译当前剪贴板..." : `检测到 WSL (${sourceProc}) 复制英文，正在极速翻译...`);
-    const blocks = parseMarkdownToBlocks(clip);
-    const translated = await translateBlocks(blocks);
+    const cachedBlocks = getCachedTranslation(clip);
+    let translated = cachedBlocks;
+    if (!translated) {
+      translated = await translateBlocks(parseMarkdownToBlocks(clip));
+      saveTranslationBlocks(clip, translated);
+    }
     const msg = {
       id: "a_" + Date.now(),
       role: "assistant",
@@ -2039,10 +2154,18 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ ok: false, error: "text 不能为空" }));
         }
-        const blocks = parseMarkdownToBlocks(text);
-        await translateBlocks(blocks);
+        let blocks = getCachedTranslation(text);
+        const fromCache = !!blocks;
+        if (!blocks) {
+          blocks = parseMarkdownToBlocks(text);
+          await translateBlocks(blocks);
+          saveTranslationBlocks(text, blocks);
+        } else {
+          // Even a cache hit may need to backfill history entries loaded before the translation existed.
+          applyTranslationToCachedSessions(text, blocks);
+        }
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: true, blocks }));
+        res.end(JSON.stringify({ ok: true, blocks, cached: fromCache }));
       } catch (e) {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ ok: false, error: e.message }));

@@ -11,6 +11,7 @@ const PUBLIC_DIR = path.join(__dirname, "public");
 const CONFIG_PATH = path.join(__dirname, "config.json");
 const HISTORY_PATH = path.join(__dirname, "history.json");
 const SESSION_CACHE_PATH = path.join(__dirname, "session-cache.json");
+const SESSION_CACHE_DB = path.join(__dirname, "session-cache.db");
 const OCR_EXE = path.join(__dirname, "ocr-bin", "win-ocr.exe");
 // 离线高精度 OCR：RapidOCR (PP-OCRv6 ONNX) 跑在 ocr-tool/.venv 的 Python 里，段落/换行重建见 ocr_rapid.py
 const OCR_PY = path.join(__dirname, "ocr-tool", ".venv", "Scripts", "python.exe");
@@ -276,23 +277,78 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
   });
 }
 
-function loadSessionCache() {
+let sessionCacheDb = null;
+let sessionCacheUpsertStmt = null;
+
+function initSessionCacheDb() {
+  if (sessionCacheDb) return true;
   try {
-    const raw = JSON.parse(fs.readFileSync(SESSION_CACHE_PATH, "utf8").replace(/^\uFEFF/, ""));
-    const entries = raw?.entries || {};
-    for (const [uuid, v] of Object.entries(entries)) {
-      if (v?.data && Array.isArray(v.data.messages)) {
-        sessionMessagesCache.set(uuid, { at: Number(v.at) || 0, data: v.data, sig: sessionMessagesSig(v.data), refreshing: null });
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(SESSION_CACHE_DB);
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS session_history (uuid TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, data TEXT NOT NULL)");
+    sessionCacheDb = db;
+    sessionCacheUpsertStmt = db.prepare(
+      "INSERT INTO session_history(uuid, saved_at, data) VALUES(?, ?, ?) ON CONFLICT(uuid) DO UPDATE SET saved_at=excluded.saved_at, data=excluded.data"
+    );
+    return true;
+  } catch (e) {
+    console.warn(`[session-cache] SQLite unavailable, using JSON fallback: ${e.message}`);
+    return false;
+  }
+}
+
+function loadSessionCache() {
+  let dbOk = false;
+  try {
+    if (initSessionCacheDb()) {
+      const rows = sessionCacheDb.prepare("SELECT uuid, saved_at, data FROM session_history").all();
+      for (const row of rows) {
+        try {
+          const data = JSON.parse(row.data);
+          if (data && Array.isArray(data.messages)) {
+            sessionMessagesCache.set(row.uuid, { at: Number(row.saved_at) || 0, data, sig: sessionMessagesSig(data), refreshing: null });
+          }
+        } catch {}
       }
+      dbOk = true;
+    }
+  } catch (e) {
+    console.warn(`[session-cache] load SQLite failed: ${e.message}`);
+  }
+  // One-time migration from the earlier JSON cache file.
+  try {
+    if (fs.existsSync(SESSION_CACHE_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(SESSION_CACHE_PATH, "utf8").replace(/^\uFEFF/, ""));
+      const entries = raw?.entries || {};
+      for (const [uuid, v] of Object.entries(entries)) {
+        if (!v?.data || !Array.isArray(v.data.messages)) continue;
+        if (!sessionMessagesCache.has(uuid)) {
+          sessionMessagesCache.set(uuid, { at: Number(v.at) || 0, data: v.data, sig: sessionMessagesSig(v.data), refreshing: null });
+        }
+        if (dbOk && sessionCacheUpsertStmt) {
+          try { sessionCacheUpsertStmt.run(uuid, Number(v.at) || Date.now(), JSON.stringify(v.data)); } catch {}
+        }
+      }
+      if (dbOk) { try { fs.unlinkSync(SESSION_CACHE_PATH); } catch {} }
     }
   } catch {}
 }
 
-function persistSessionCache() {
+function persistSessionCache(uuid) {
+  const entry = uuid ? sessionMessagesCache.get(uuid) : null;
+  if (sessionCacheUpsertStmt && entry?.data) {
+    try {
+      sessionCacheUpsertStmt.run(uuid, entry.at || Date.now(), JSON.stringify(entry.data));
+      return;
+    } catch (e) {
+      console.warn(`[session-cache] SQLite upsert failed: ${e.message}`);
+    }
+  }
+  // Fallback: whole-file JSON (only if node:sqlite is unavailable)
   try {
     const entries = {};
-    for (const [uuid, v] of sessionMessagesCache) {
-      if (v?.data && Array.isArray(v.data.messages)) entries[uuid] = { at: v.at || 0, data: v.data };
+    for (const [id, v] of sessionMessagesCache) {
+      if (v?.data && Array.isArray(v.data.messages)) entries[id] = { at: v.at || 0, data: v.data };
     }
     writeJsonAtomic(SESSION_CACHE_PATH, { version: 1, savedAt: Date.now(), entries });
   } catch {}
@@ -505,7 +561,7 @@ async function readSessionMessagesFromA11y(uuid, conv) {
   entry.at = Date.now();
   entry.data = data;
   entry.sig = newSig;
-  persistSessionCache();
+  persistSessionCache(uuid);
   return { data, changed };
 }
 
@@ -612,7 +668,7 @@ function rememberLiveMessageInSession(msg) {
   entry.data.message_count = list.length;
   entry.sig = sessionMessagesSig(entry.data);
   entry.at = Date.now();
-  persistSessionCache();
+  persistSessionCache(activeSessionUuid);
 }
 
 function pushConversationMessage(msg) {

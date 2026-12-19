@@ -370,7 +370,7 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
   - 会话窗口标题栏：当前会话名、`N 条消息 · 更新于… · 已与 :99 真实窗口同步`、`↻ 刷新`（强制重新拉历史）、`🌐 译中文`（逐条翻译当前会话所有英文回复）。
   - 消息区：历史消息直接映射到本工作台的消息组件——user 右侧暖色气泡，assistant 用现有 `parseMarkdownToBlocks` 还原成暖白 Markdown 排版；每条英文回复带 `🌐 译中文` 按钮（走现有 `translateBlocks` 翻译引擎，缓存中/英两份可切换 `↩ 看英文原文`；翻译请求失败会显示重试）。新消息仍通过现有 `/api/send` + 剪贴板 SSE 实时追加。
   - 点击侧栏条目：`POST /api/sessions/select` → 先 `:99` 模拟点击切换 → 命中本地缓存立即返回历史（约 0.9s，首次无缓存约 1.8s），同时在后台按需用 `x99-a11y.py messages` 对齐真实窗口内容，变化才通过 SSE `session_history_updated` 整份替换推送；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
-  - 历史缓存：`session-cache.json`（已加入 `.gitignore`）持久化各会话完整历史，按 uuid 保存，服务重启后仍可秒开；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留本地已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
+  - 历史缓存：读取走内存 Map（切换会话零磁盘等待），持久化走 Node 22 内置 SQLite 的 `session-cache.db`（WAL 模式，按 uuid 单行 upsert，已加入 `.gitignore`；若运行环境无 `node:sqlite` 自动回退 `session-cache.json`），服务重启后自动载入内存；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留本地已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
   - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
 
 ### 4. HTTP 接口

@@ -471,7 +471,8 @@ def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
 
 
 def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
-    """Event-triggered watcher: AT-SPI events debounce and check for a new assistant reply."""
+    """Event-triggered watcher: emit live partial reply lines while Claude streams,
+    then one final changed event after the text has been stable for ~1.2s."""
     from gi.repository import GLib
 
     def read_once():
@@ -487,9 +488,23 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
         asst = tuple(m["text"] for m in msgs if m.get("role") == "assistant")
         return {"name": actual_title, "messages": msgs, "assistant_sig": asst}
 
+    def last_assistant_info(msgs):
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "assistant":
+                return i, (msgs[i].get("text") or "")
+        return -1, ""
+
+    def emit(obj):
+        try:
+            print(json.dumps(obj, ensure_ascii=False), flush=True)
+        except Exception:
+            pass
+
     base_info = read_once()
     baseline = base_info["assistant_sig"] if base_info else ()
-    state = {"done": False, "last_sig": baseline, "last_change_at": 0.0, "checking": False, "pending": False}
+    state = {"done": False, "last_sig": baseline, "last_emit_text": None,
+             "last_change_at": 0.0, "active": False, "checking": False,
+             "scheduled": False}
     loop = GLib.MainLoop()
     result = {}
 
@@ -501,43 +516,70 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
         loop.quit()
         return False
 
-    def check_after_stable():
-        if state["done"] or state["checking"]:
+    def schedule_tick(delay_ms):
+        if state["done"] or state["scheduled"]:
+            return
+        state["scheduled"] = True
+
+        def run():
+            state["scheduled"] = False
+            tick()
             return False
-        state["pending"] = False
+
+        GLib.timeout_add(max(0, int(delay_ms)), run)
+
+    def tick():
+        if state["done"] or state["checking"]:
+            return
         state["checking"] = True
         try:
             info = read_once()
         finally:
             state["checking"] = False
         if state["done"] or not info:
-            return False
+            return
         asst = info["assistant_sig"]
+        now = time.time()
         if asst != state["last_sig"]:
             state["last_sig"] = asst
-            state["last_change_at"] = time.time()
+            # Ignore transient empty/partial tree while the app re-renders; a real new
+            # reply keeps all previous assistants and adds a non-empty last one.
+            is_new = asst != baseline and len(asst) >= len(baseline) and any(asst)
+            if is_new:
+                state["active"] = True
+                state["last_change_at"] = now
+                idx, text = last_assistant_info(info["messages"])
+                if text and text != state["last_emit_text"]:
+                    state["last_emit_text"] = text
+                    emit({
+                        "ok": True, "a11y": True, "partial": True, "changed": False,
+                        "uuid": conv_uuid, "name": info["name"],
+                        "message_count": len(info["messages"]),
+                        "last_assistant_index": idx, "assistant_text": text,
+                        "messages": info["messages"], "ts": now,
+                    })
+        if state["active"]:
             if asst != baseline:
-                GLib.timeout_add(800, check_after_stable)
-            return False
-        if asst != baseline:
-            if time.time() - state["last_change_at"] >= 1.5:
-                finish({
-                    "ok": True,
-                    "a11y": True,
-                    "changed": True,
-                    "uuid": conv_uuid,
-                    "name": info["name"],
-                    "message_count": len(info["messages"]),
-                })
+                quiet = now - state["last_change_at"]
+                if quiet >= 1.15:
+                    idx, text = last_assistant_info(info["messages"])
+                    finish({
+                        "ok": True, "a11y": True, "changed": True, "final": True,
+                        "uuid": conv_uuid, "name": info["name"],
+                        "message_count": len(info["messages"]),
+                        "last_assistant_index": idx, "assistant_text": text,
+                        "messages": info["messages"], "ts": now,
+                    })
+                    return
+                schedule_tick(320)
             else:
-                GLib.timeout_add(500, check_after_stable)
-        return False
+                # Temporary tree revert during re-render; keep polling until it settles or times out
+                schedule_tick(450)
 
     def on_event(_ev):
-        if state["done"] or state["pending"]:
+        if state["done"]:
             return
-        state["pending"] = True
-        GLib.timeout_add(300, check_after_stable)
+        schedule_tick(160 if state["active"] else 260)
 
     listener = Atspi.EventListener.new(on_event)
     for evt in ("object:children-changed", "object:text-changed", "object:property-change", "object:state-changed"):
@@ -549,7 +591,8 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
     def poll_fallback():
         if state["done"]:
             return False
-        check_after_stable()
+        if not state["active"]:
+            schedule_tick(0)
         return True
 
     GLib.timeout_add(2500, poll_fallback)

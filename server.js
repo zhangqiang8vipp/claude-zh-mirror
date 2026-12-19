@@ -746,7 +746,9 @@ function getOrCreateSessionMessageCache(uuid) {
 }
 
 function messagesComparableEqual(a, b) {
-  return !!(a && b && a.role === b.role && normalizeComparable(msgComparableText(a)) === normalizeComparable(msgComparableText(b)));
+  if (!(a && b && a.role === b.role && normalizeComparable(msgComparableText(a)) === normalizeComparable(msgComparableText(b)))) return false;
+  if (!!a.streaming !== !!b.streaming) return false;
+  return true;
 }
 
 function buildHistoryDelta(oldMessages, newMessages) {
@@ -765,15 +767,9 @@ function buildHistoryDelta(oldMessages, newMessages) {
   return { op: "replace", startIndex: firstDiff, messages: nw.slice(firstDiff) };
 }
 
-async function readSessionMessagesFromA11y(uuid, conv) {
-  const args = ["messages", "--uuid", uuid, "--wait", "8"];
-  if (conv?.name) args.push("--title", conv.name);
-  const r = await runWslCapture(WSL_A11Y_SCRIPT, args, 15000);
-  const raw = parseLastJsonLine(r.out);
-  if (!raw || !raw.ok) throw new Error(raw?.error || r.err || "读取会话历史消息失败");
-  const now = Date.now();
+function buildMessagesFromA11y(uuid, rawMessages, now = Date.now()) {
   const messages = [];
-  for (const m of raw.messages || []) {
+  for (const m of rawMessages || []) {
     const ts = Date.parse(m.created_at || "") || now;
     if (m.role === "user") {
       messages.push({ id: m.uuid || `u_${ts}_${messages.length}`, role: "user", zhText: m.text || "", enText: "", ts, history: true });
@@ -789,14 +785,44 @@ async function readSessionMessagesFromA11y(uuid, conv) {
       });
     }
   }
+  return messages;
+}
+
+function broadcastHistoryDelta(uuid, data, delta) {
+  if (!data || !delta) return;
+  broadcast("session_history_updated", {
+    ok: true,
+    uuid,
+    name: data.name || "",
+    nameZh: data.nameZh || "",
+    updated_at: data.updated_at || null,
+    created_at: data.created_at || null,
+    model: data.model || null,
+    message_count: (data.messages || []).length,
+    delta: true,
+    op: delta.op,
+    startIndex: delta.startIndex,
+    messages: delta.messages,
+  });
+}
+
+// Apply a canonical AT-SPI messages snapshot to the in-memory/SQLite cache, push an
+// incremental SSE update when something changed, and auto-translate any untranslated
+// assistant replies (including first-load/old cached history, not just live replies).
+function applyA11yMessagesSnapshot(uuid, raw, opts = {}) {
+  const conv = opts.conv || null;
+  const now = Date.now();
+  const messages = buildMessagesFromA11y(uuid, raw.messages || [], now);
   const entry = getOrCreateSessionMessageCache(uuid);
   const prevMessages = Array.isArray(entry.data?.messages) ? entry.data.messages.slice() : [];
+  const hadData = !!(entry.data && Array.isArray(entry.data.messages));
+  const hadStreaming = prevMessages.some((m) => m && m.streaming);
   const merged = mergeMessagesPreservingLocal(entry.data?.messages, messages);
   const data = {
     ok: true,
     uuid: raw.uuid || uuid,
-    name: raw.name || conv?.name || "",
-    nameZh: getCachedTitleTranslation(raw.name || conv?.name || "") || undefined,
+    name: raw.name || conv?.name || entry.data?.name || "",
+    nameZh: getCachedTitleTranslation(raw.name || conv?.name || entry.data?.name || "") || undefined,
     updated_at: raw.updated_at || null,
     created_at: raw.created_at || null,
     model: raw.model || null,
@@ -806,18 +832,94 @@ async function readSessionMessagesFromA11y(uuid, conv) {
   };
   scheduleTitleTranslations([{ uuid: data.uuid, name: data.name }]);
   const newSig = sessionMessagesSig(data);
-  const changed = !!(entry.data && entry.sig && entry.sig !== newSig);
-  const delta = changed ? buildHistoryDelta(prevMessages, merged) : null;
-  entry.at = Date.now();
+  const changed = !hadData || !entry.sig || entry.sig !== newSig || hadStreaming;
+  const delta = !hadData
+    ? { op: "replace", startIndex: 0, messages: merged }
+    : (changed ? buildHistoryDelta(prevMessages, merged) : null);
+  entry.at = now;
   entry.data = data;
   entry.sig = newSig;
   persistSessionCache(uuid);
+  // 任何快照（首次加载 / 历史切换 / 新回复落地）都自动补译尚未翻译的助手回复
+  scheduleAutoTranslateMessages(merged);
   return { data, changed, delta };
+}
+
+async function readSessionMessagesFromA11y(uuid, conv) {
+  const args = ["messages", "--uuid", uuid, "--wait", "8"];
+  if (conv?.name) args.push("--title", conv.name);
+  const r = await runWslCapture(WSL_A11Y_SCRIPT, args, 15000);
+  const raw = parseLastJsonLine(r.out);
+  if (!raw || !raw.ok) throw new Error(raw?.error || r.err || "读取会话历史消息失败");
+  return applyA11yMessagesSnapshot(uuid, raw, { conv });
+}
+
+function applyStreamingPartialToSession(uuid, ev) {
+  const rawText = String(ev?.assistant_text || "");
+  if (!rawText.trim()) return;
+  const entry = getOrCreateSessionMessageCache(uuid);
+  const now = Date.now();
+  const incoming = buildMessagesFromA11y(uuid, ev.messages || [], now);
+  // 用最后一个非空助手消息覆盖当前流式文本
+  let lastIdx = -1;
+  for (let i = incoming.length - 1; i >= 0; i--) {
+    if (incoming[i].role === "assistant") { lastIdx = i; break; }
+  }
+  if (lastIdx < 0) return;
+  const incomingLast = incoming[lastIdx];
+  if (!String(incomingLast.rawEn || "").trim()) return;
+  const prevList = Array.isArray(entry.data?.messages) ? entry.data.messages : [];
+  const prevTail = prevList[lastIdx];
+  if (prevTail && prevTail.role === "assistant" && prevTail.streaming && String(prevTail.rawEn || "") === String(incomingLast.rawEn || "")) {
+    return; // 文本未变化，不重复推送
+  }
+  const merged = mergeMessagesPreservingLocal(prevList, incoming);
+  lastIdx = -1;
+  for (let i = merged.length - 1; i >= 0; i--) {
+    if (merged[i].role === "assistant") { lastIdx = i; break; }
+  }
+  if (lastIdx < 0) return;
+  const streamMsg = {
+    ...merged[lastIdx],
+    blocks: parseMarkdownToBlocks(merged[lastIdx].rawEn || ""),
+    rawEn: merged[lastIdx].rawEn || "",
+    ts: merged[lastIdx].ts || now,
+    history: true,
+    streaming: true,
+  };
+  merged[lastIdx] = streamMsg;
+  const data = {
+    ok: true,
+    uuid: ev.uuid || uuid,
+    name: ev.name || entry.data?.name || "",
+    nameZh: entry.data?.nameZh || getCachedTitleTranslation(ev.name || entry.data?.name || "") || undefined,
+    updated_at: entry.data?.updated_at || null,
+    created_at: entry.data?.created_at || null,
+    model: entry.data?.model || null,
+    message_count: merged.length,
+    messages: merged,
+    source: "a11y-stream",
+  };
+  entry.at = now;
+  entry.data = data;
+  // 注意：不改 entry.sig，最终 full snapshot 会用 replace 收尾并触发自动翻译
+  broadcast("session_history_updated", {
+    ok: true,
+    uuid,
+    name: data.name || "",
+    nameZh: data.nameZh || "",
+    delta: true,
+    op: "stream",
+    index: lastIdx,
+    message: streamMsg,
+    message_count: merged.length,
+  });
 }
 
 function scheduleAutoTranslateMessages(messages) {
   const targets = (messages || []).filter((m) => {
     if (!m || m.role !== "assistant") return false;
+    if (m.streaming) return false; // 流式输出中不翻译半截内容，等最终稳定快照再翻
     const raw = String(m.rawEn || "").trim();
     if (!raw || blocksHaveZhServer(m.blocks)) return false;
     if (!looksLikeEnglish(raw)) return false;
@@ -825,6 +927,7 @@ function scheduleAutoTranslateMessages(messages) {
     return !translationCache.has(h) && !autoTranslatingHashes.has(h);
   });
   if (!targets.length) return;
+  targets.reverse(); // 最新回复优先翻译，历史旧消息排后面
   (async () => {
     for (const m of targets) {
       const rawEn = String(m.rawEn || "").trim();
@@ -875,10 +978,12 @@ function startActiveReplyWatch(uuid) {
     return;
   }
   if (replyWatchState) finishReplyWatch(replyWatchState);
-  const state = { uuid, baseline, until: Date.now() + 180000, finished: false, proc: null, pollTimer: null, untilTimer: null, checking: false };
+  const state = { uuid, baseline, until: Date.now() + 180000, startedAt: Date.now(), lastWatchEventAt: 0, finished: false, proc: null, pollTimer: null, untilTimer: null, checking: false };
   replyWatchState = state;
   const refreshAndCheck = async () => {
     if (state.finished || state.checking) return;
+    // watch 进程活着且刚有流式事件时，由 watch 负责实时推送；避免额外 WSL 读取把半截回复当最终稿
+    if (state.proc && (Date.now() - state.startedAt < 12000 || Date.now() - state.lastWatchEventAt < 5000)) return;
     state.checking = true;
     try {
       const data = await scheduleMessagesRefresh(state.uuid);
@@ -891,7 +996,7 @@ function startActiveReplyWatch(uuid) {
       state.checking = false;
     }
   };
-  // 主路径：WSL x99-a11y.py watch 监听 AT-SPI 事件，回复稳定后输出 changed 事件
+  // 主路径：WSL x99-a11y.py watch 监听 AT-SPI 事件，生成中输出 partial 事件，稳定后输出 changed 最终稿
   const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
   const args = ["-d", "claude", "--", "/usr/local/bin/x99-a11y.py", "watch", "--uuid", uuid, "--timeout", "180"];
   if (conv?.name) args.push("--title", conv.name);
@@ -906,10 +1011,30 @@ function startActiveReplyWatch(uuid) {
         const line = buf.slice(0, idx).trim();
         buf = buf.slice(idx + 1);
         if (!line) continue;
-        try {
-          const ev = JSON.parse(line);
-          if (ev && ev.ok && ev.changed) refreshAndCheck();
-        } catch {}
+        let ev = null;
+        try { ev = JSON.parse(line); } catch {}
+        if (!ev || !ev.ok) continue;
+        state.lastWatchEventAt = Date.now();
+        if (ev.partial && ev.assistant_text) {
+          try { applyStreamingPartialToSession(state.uuid, ev); } catch (e) { console.warn(`[a11y-stream] ${e.message}`); }
+          continue;
+        }
+        if (ev.changed) {
+          if (Array.isArray(ev.messages) && ev.messages.length) {
+            try {
+              const { data, changed, delta } = applyA11yMessagesSnapshot(state.uuid, ev, { conv: findConversationByQuery(sessionSnapshotCache?.conversations || [], state.uuid) });
+              if (changed && delta) broadcastHistoryDelta(state.uuid, data, delta);
+            } catch (e) {
+              console.warn(`[a11y-watch-final] ${e.message}`);
+              refreshAndCheck();
+              continue;
+            }
+          } else {
+            refreshAndCheck();
+            continue;
+          }
+          finishReplyWatch(state);
+        }
       }
     });
     proc.on("exit", () => { if (state.proc === proc) state.proc = null; });
@@ -928,25 +1053,7 @@ function scheduleMessagesRefresh(uuid) {
   const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
   entry.refreshing = readSessionMessagesFromA11y(uuid, conv)
     .then(({ data, changed, delta }) => {
-      if (changed && delta) {
-        // Send only the changed/new tail (usually just the latest reply), never the whole history.
-        broadcast("session_history_updated", {
-          ok: true,
-          uuid,
-          name: data.name || "",
-          nameZh: data.nameZh || "",
-          updated_at: data.updated_at || null,
-          created_at: data.created_at || null,
-          model: data.model || null,
-          message_count: data.messages.length,
-          delta: true,
-          op: delta.op,
-          startIndex: delta.startIndex,
-          messages: delta.messages,
-        });
-        // SSE 新同步到的英文回复先立即推送原文，再后台自动翻译并通过 delta update 原地替换为中文
-        scheduleAutoTranslateMessages(delta.messages);
-      }
+      if (changed && delta) broadcastHistoryDelta(uuid, data, delta);
       return data;
     })
     .finally(() => { entry.refreshing = null; });
@@ -958,7 +1065,9 @@ async function fetchSessionMessagesEnriched(uuid, force = false) {
   if (!force && entry.data && Array.isArray(entry.data.messages)) {
     // Cached history is returned immediately; refresh from the rendered window only
     // when it is stale, and push an SSE update if the canonical content changed.
-    if (!entry.refreshing && Date.now() - entry.at > 2000) {
+    scheduleAutoTranslateMessages(entry.data.messages);
+    const watchStreaming = !!(replyWatchState && replyWatchState.uuid === uuid && !replyWatchState.finished && replyWatchState.proc);
+    if (!watchStreaming && !entry.refreshing && Date.now() - entry.at > 2000) {
       scheduleMessagesRefresh(uuid).catch(() => {});
     }
     return entry.data;

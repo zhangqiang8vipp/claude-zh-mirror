@@ -522,6 +522,29 @@
     }
     body.bilingual .en-sub { display: block; }
 
+    .msg-assistant.streaming {
+      position: relative;
+    }
+    .stream-status {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .stream-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: streamPulse 1s infinite ease-in-out;
+    }
+    @keyframes streamPulse {
+      0%, 100% { opacity: 0.25; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.1); }
+    }
+
     .msg-footer {
       margin-top: 10px;
       display: flex;
@@ -2136,6 +2159,15 @@
           wrap.appendChild(p);
         }
       }
+      if (msg.streaming) {
+        wrap.classList.add("streaming");
+        const status = document.createElement("div");
+        status.className = "stream-status";
+        status.innerHTML = `<span class="stream-dot"></span>Claude 正在输出…`;
+        wrap.appendChild(status);
+        msg._dom = wrap;
+        return wrap;
+      }
       const foot = document.createElement("div");
       foot.className = "msg-footer";
       const timeStr = new Date(msg.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -2890,6 +2922,37 @@
         const updated = currentConversationInfo?.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
         convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
       };
+      // Sparse delta: streaming partial assistant reply (live typing from :99 while Claude is still generating).
+      if (d.delta && d.op === "stream" && d.message && Number.isInteger(d.index)) {
+        const idx = d.index;
+        const incoming = d.message;
+        if (incoming.role !== "assistant") return;
+        let added = false;
+        if (idx < currentConversationMessages.length && currentConversationMessages[idx]?.role === incoming.role) {
+          const old = currentConversationMessages[idx];
+          const merged = { ...old, ...incoming, streaming: true };
+          delete merged._zhBlocks;
+          delete merged._origBlocks;
+          merged._dom = old._dom;
+          currentConversationMessages[idx] = merged;
+        } else if (idx === currentConversationMessages.length) {
+          currentConversationMessages.push(incoming);
+          appendMessage(incoming, { noScroll: true });
+          added = true;
+        } else {
+          renderConversation({ ...(currentConversationInfo || {}), uuid: viewingUuid, messages: currentConversationMessages }, { scrollBottom: false });
+        }
+        const cur = currentConversationMessages[Math.min(idx, currentConversationMessages.length - 1)];
+        if (cur && cur.role === "assistant" && cur._dom && cur._dom.isConnected) {
+          const oldDom = cur._dom;
+          const nn = renderAssistantBlocks(cur);
+          oldDom.replaceWith(nn);
+          cur._dom = nn;
+        }
+        syncMeta();
+        restoreScrollAfterMutation(shouldFollow, prevTop, added);
+        return;
+      }
       // Sparse delta: translation of one existing message updated in place.
       if (d.delta && d.op === "update" && Array.isArray(d.updates)) {
         for (const up of d.updates) {
@@ -2903,8 +2966,9 @@
           msg.blocks = up.message.blocks || msg.blocks;
           if (up.message.rawEn) msg.rawEn = up.message.rawEn;
           if (msg._dom && msg._dom.isConnected && msg.role === "assistant") {
+            const oldDom = msg._dom;
             const nn = renderAssistantBlocks(msg);
-            msg._dom.replaceWith(nn);
+            oldDom.replaceWith(nn);
             msg._dom = nn;
           } else {
             renderConversation({ ...(currentConversationInfo || {}), uuid: viewingUuid, messages: currentConversationMessages }, { scrollBottom: false });

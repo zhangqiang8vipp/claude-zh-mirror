@@ -2635,6 +2635,10 @@ const agentBridge = createAgentBridge({
   pushUiMessage: (msg) => {
     pushConversationMessage(msg);
   },
+  onSent: () => {
+    const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
+    if (watchUuid) startActiveReplyWatch(watchUuid);
+  },
 });
 
 startWslKeepAlive();

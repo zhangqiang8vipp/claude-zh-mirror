@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.8.1**（修复发出的中文用户消息只显示英文的问题：通过本地持久化的中英对照表恢复并保留“上面中文原文、下面英文翻译”；修复对话回复链接丢失：WSL AT-SPI 读取 link 节点时通过 hyperlink URI 还原为 Markdown 链接，中文译文与英文原文中的链接均可点击）。
+> 当前版本：**v1.8.2**（补齐 Agent/CLI 发送后的实时流式监听触发，新到 partial SSE 分片无论是否携带 `streaming` 标记都按流式气泡显示；新增无头 Chrome 模拟 SSE 流式分片自动化回归测试 `tests/test-sse-streaming.mjs`，覆盖 stream 分片→最终替换→中文原地翻译→用户中英双语消息全链路；保留 v1.8.1 的中文原消息恢复与回复链接还原）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出暖白中文排版”的完整开源方案。
 
@@ -423,9 +423,23 @@ tests\run-x99-tests.bat
 bash /mnt/d/ai/mirror-ui/tests/run-x99-tests.sh
 ```
 
+或单独运行模拟 SSE 流式分片 UI 回归测试（需程序后端正在运行）：
+
+```powershell
+tests\run-ui-tests.bat
+```
+
 测试位于 `tests/test_x99_human.py`（纯标准库 `unittest`，不操作真实 `:99` 窗口、不发送消息），约 0.6 秒跑完，覆盖：
 
 - Sigma-Lognormal 进度曲线与 Fitts 时长下限/单调性；
 - 对数正态打字 + 邻键误触、同键双击、相邻字母颠倒三种自纠路径，最终文本必须逐字一致；
 - 虚拟时钟下 400 次鼠标轨迹仿真，内部验收评分必须 ≥95（落点准确率、曲率、Fitts 相关性、小目标长距离校正率、采样节拍、瞬时速度与大跳变检查）；
 - 常驻服务回归：`/health` 不再泄漏 `ACTION_LOCK`，health 后连续 `/select`、`/type` 正常，执行期间 `busy` 状态准确，core 抛异常也能释放锁。
+
+`tests/test-sse-streaming.mjs`（无头 Chrome + 模拟 SSE，不发送消息、不操作 `:99`）覆盖：
+
+- `op:"stream"` 第一片 partial 实时出现“Claude 正在输出…”状态；
+- 第二片 partial 原地更新同一气泡、不产生重复消息；
+- 最终 `op:"replace"` 清除流式状态并显示英文终稿；
+- 中文翻译 `op:"update"` 原地替换，全角括号链接自动规范为可点击链接；
+- 追加用户消息时保持“上面中文原文、下面英文翻译（`.sub-en`）”。

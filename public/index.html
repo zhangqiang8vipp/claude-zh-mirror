@@ -2173,8 +2173,8 @@
   <!-- Env Check & Auto-Init Modal -->
   <div id="envModalMask" class="modal-mask">
     <div class="modal" style="width: 680px; overflow: visible;">
-      <h2>🩺 环境体检与一键自动初始化</h2>
-      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。</p>
+      <h2>🩺 环境体检与一键初始化 / 修复</h2>
+      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。「初始化」和「修复」共用同一个幂等流程：已有环境不会重装，只补齐缺失依赖、同步脚本并重启异常服务。</p>
       <div id="envSummary" class="env-summary">
         <span>正在体检环境...</span>
         <span id="envScore">-- / --</span>
@@ -2189,7 +2189,7 @@
         <div style="display:flex; gap:6px;">
           <button id="closeEnvModal" class="icon-btn" type="button">关闭</button>
           <button id="recheckEnvBtn" class="icon-btn" type="button">🔄 重检</button>
-          <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button">⚡ 一键初始化</button>
+          <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button" title="幂等的初始化 / 修复流程：同步 WSL 脚本、补齐依赖、启用并启动服务">⚡ 一键初始化 / 修复</button>
         </div>
       </div>
     </div>
@@ -4284,10 +4284,13 @@
         envDot.classList.toggle("warn", !allOk);
         envCheckBtn.title = allOk
           ? `环境体检全部通过 (${res.passed}/${res.total})`
-          : `发现 ${res.total - res.passed} 项环境待初始化/修复，点击查看`;
+          : `发现 ${res.total - res.passed} 项环境异常，点击查看并修复`;
         envSummary.innerHTML = allOk
           ? `<span style="color:#2F9E66;">✅ 全部环境已就绪，开箱可用！</span><span style="color:#2F9E66;">${res.passed} / ${res.total}</span>`
-          : `<span style="color:#C66444;">⚠️ 发现 ${res.total - res.passed} 项待修复，可点击下方一键自动初始化</span><span style="color:#C66444;">${res.passed} / ${res.total}</span>`;
+          : `<span style="color:#C66444;">⚠️ 发现 ${res.total - res.passed} 项待修复，可点击下方「一键初始化 / 修复」自动处理</span><span style="color:#C66444;">${res.passed} / ${res.total}</span>`;
+        autoInitEnvBtn.title = res.passed === 0
+          ? "首次初始化：同步 WSL 脚本、安装依赖、启用并启动全部服务"
+          : "修复 / 校准：重新同步 WSL 脚本、补齐依赖并重启异常服务（幂等，可反复执行）";
         envList.innerHTML = (res.items || []).map((it) => `
           <div class="env-item">
             <span class="ei-icon">${it.ok ? "✅" : "❌"}</span>
@@ -4313,17 +4316,17 @@
     autoInitEnvBtn.onclick = async () => {
       autoInitEnvBtn.disabled = true;
       recheckEnvBtn.disabled = true;
-      autoInitEnvBtn.textContent = "⏳ 正在自动初始化与修复...";
-      envSummary.innerHTML = '<span>⚡ 正在同步 WSL 脚本、开启 Linger、拉起 mihomo / VNC :99 / XFixes 服务...</span><span>执行中</span>';
+      autoInitEnvBtn.textContent = "⏳ 正在初始化 / 修复...";
+      envSummary.innerHTML = '<span>⚡ 正在同步 WSL 脚本、补齐依赖、启用 Linger 并启动 mihomo / VNC :99 / XFixes 服务...</span><span>执行中</span>';
       try {
         await fetch("/api/env-init", { method: "POST" });
         await new Promise((r) => setTimeout(r, 1500));
         await runEnvCheck(false);
-        connectVncWhenReady("环境初始化完成，正在连接后台屏 :99...");
+        connectVncWhenReady("环境初始化 / 修复完成，正在连接后台屏 :99...");
       } finally {
         autoInitEnvBtn.disabled = false;
         recheckEnvBtn.disabled = false;
-        autoInitEnvBtn.textContent = "⚡ 一键自动初始化 / 修复";
+        autoInitEnvBtn.textContent = "⚡ 一键初始化 / 修复";
       }
     };
 

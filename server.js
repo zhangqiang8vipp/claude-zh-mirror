@@ -2703,6 +2703,12 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "highlight.min.js")));
   }
 
+  if (req.method === "GET" && (url.pathname === "/vendor/fonts/anthropic-mono.woff2" || url.pathname === "/vendor/fonts/anthropic-mono-italic.woff2")) {
+    const fontFile = path.basename(url.pathname);
+    res.writeHead(200, { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=86400" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "fonts", fontFile)));
+  }
+
   if (req.method === "GET" && url.pathname === "/icon.png") {
     res.writeHead(200, { "Content-Type": "image/png" });
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "icon.png")));

@@ -554,7 +554,25 @@
     .code-card pre::-webkit-scrollbar-track { background: #1D1A17; }
     .code-card pre::-webkit-scrollbar-thumb { background: #554B40; border-radius: 99px; border: 2px solid #1D1A17; }
     .code-card pre::-webkit-scrollbar-thumb:hover { background: #746757; }
-    .code-card pre code { font-family: inherit; }
+    .code-card pre code { font-family: inherit; display: block; }
+
+    /* 代码语法高亮：暖色深底，贴合 Claude 代码面板 */
+    .code-card pre code.hljs { background: transparent; color: #EDE4D6; }
+    .hljs-comment, .hljs-quote { color: #83786B; font-style: italic; }
+    .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name { color: #E58B6B; }
+    .hljs-section, .hljs-title, .hljs-title.function_, .hljs-title.class_ { color: #E9AE72; }
+    .hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable { color: #E58B6B; }
+    .hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string, .hljs-template-tag { color: #B3C98F; }
+    .hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link { color: #E2BE7E; }
+    .hljs-built_in, .hljs-type, .hljs-title.class_, .hljs-selector-id, .hljs-selector-class { color: #99BDD9; }
+    .hljs-meta, .hljs-punctuation { color: #9A8E80; }
+    .hljs-meta .hljs-keyword { color: #C8A6D8; }
+    .hljs-tag { color: #D98B7A; }
+    .hljs-tag .hljs-attr { color: #E2BE7E; }
+    .hljs-deletion { color: #E27D74; background: rgba(226, 125, 116, 0.12); }
+    .hljs-addition { background: rgba(179, 201, 143, 0.10); }
+    .hljs-strong { font-weight: 700; }
+    .hljs-emphasis { font-style: italic; }
 
     .en-sub {
       display: none;
@@ -1589,6 +1607,7 @@
     </div>
   </div>
 
+  <script src="/vendor/highlight.min.js"></script>
   <script>
     const chatList = document.getElementById("chatList");
     const chatScroll = document.getElementById("chatScroll");
@@ -2171,6 +2190,45 @@
       }
     }
 
+    const HLJS_LANG_ALIASES = {
+      js: "javascript", jsx: "javascript", ts: "typescript", tsx: "typescript",
+      py: "python", sh: "bash", shell: "bash", zsh: "bash", yml: "yaml",
+      md: "markdown", "c++": "cpp", cxx: "cpp", "c#": "csharp", cs: "csharp",
+      html: "xml", vue: "xml", svg: "xml", jsonc: "json", rs: "rust",
+      rb: "ruby", pl: "perl", ps1: "powershell", bat: "dos", cmd: "dos",
+    };
+    function highlightCodeToHtml(text, lang) {
+      const src = String(text == null ? "" : text);
+      if (!window.hljs) return esc(src);
+      let l = String(lang || "").trim().toLowerCase().replace(/^language-/, "");
+      l = HLJS_LANG_ALIASES[l] || l;
+      try {
+        // Markdown 顶部的 YAML front matter 单独按 YAML 着色
+        if (l === "markdown" && hljs.getLanguage("markdown")) {
+          const m = src.match(/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/);
+          if (m && hljs.getLanguage("yaml")) {
+            const yamlHtml = hljs.highlight(m[1], { language: "yaml", ignoreIllegals: true }).value;
+            let rest = src.slice(m[0].length);
+            const hadNl = rest.startsWith("\r\n") || rest.startsWith("\n");
+            rest = rest.replace(/^\r?\n/, "");
+            const restHtml = rest ? hljs.highlight(rest, { language: "markdown", ignoreIllegals: true }).value : "";
+            return `<span class="hljs-meta">---</span>\n${yamlHtml}\n<span class="hljs-meta">---</span>${hadNl ? "\n" : ""}${restHtml}`;
+          }
+        }
+        if (l && l !== "code" && l !== "plaintext" && l !== "text" && hljs.getLanguage(l)) {
+          return hljs.highlight(src, { language: l, ignoreIllegals: true }).value;
+        }
+        if (src.length <= 12000) {
+          const auto = hljs.highlightAuto(src, [
+            "javascript", "typescript", "python", "bash", "json", "xml", "css", "markdown",
+            "yaml", "cpp", "c", "java", "go", "rust", "sql", "csharp",
+          ]);
+          if (auto && auto.value) return auto.value;
+        }
+      } catch (e) {}
+      return esc(src);
+    }
+
     function renderAssistantBlocks(msg) {
       const wrap = document.createElement("div");
       wrap.className = "msg-assistant";
@@ -2179,7 +2237,8 @@
         if (b.type === "code") {
           const card = document.createElement("div");
           card.className = "code-card";
-          card.innerHTML = `<div class="code-head"><span>${esc(b.lang || "code")}</span><button class="code-copy">复制代码</button></div><pre><code>${esc(b.text)}</code></pre>`;
+          const codeHtml = highlightCodeToHtml(b.text, b.lang);
+          card.innerHTML = `<div class="code-head"><span>${esc(b.lang || "code")}</span><button class="code-copy">复制代码</button></div><pre><code class="hljs">${codeHtml}</code></pre>`;
           card.querySelector(".code-copy").onclick = (e) => {
             navigator.clipboard.writeText(b.text);
             e.target.textContent = "已复制";

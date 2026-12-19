@@ -8,6 +8,20 @@
   <link rel="icon" type="image/png" href="/icon.png" />
   <link rel="manifest" href="/manifest.json" />
   <style>
+    @font-face {
+      font-family: "Anthropic Mono";
+      src: url("/vendor/fonts/anthropic-mono.woff2") format("woff2");
+      font-weight: 300 800;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Anthropic Mono";
+      src: url("/vendor/fonts/anthropic-mono-italic.woff2") format("woff2");
+      font-weight: 300 800;
+      font-style: italic;
+      font-display: swap;
+    }
     :root {
       --bg: #EDE3D4;
       --bg-deep: #E4D7C4;
@@ -540,7 +554,7 @@
       margin: 0;
       padding: 13px 16px 15px;
       overflow-x: auto;
-      font-family: "JetBrains Mono", Consolas, monospace;
+      font-family: "Anthropic Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
       font-size: 13px;
       line-height: 1.5;
       tab-size: 4;

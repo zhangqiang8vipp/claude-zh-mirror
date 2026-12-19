@@ -244,6 +244,20 @@ def _node_plain_text(acc):
 
 def leaf_text(acc):
     role = role_of(acc)
+    if role == "image":
+        alt = normalize_text(name_of(acc) or "")
+        if not alt:
+            try:
+                alt = normalize_text(Atspi.Image.get_image_description(acc) or "")
+            except Exception:
+                alt = ""
+        return f"[图片: {alt}]" if alt else "[图片]"
+    if role == "panel":
+        lname = normalize_text(name_of(acc)).lower()
+        if panel_is_code_block(acc, lname):
+            code_txt = extract_panel_code_text(acc)
+            if code_txt.strip():
+                return "\n\n```\n" + code_txt + "\n```\n\n"
     if role == "link":
         uri = link_uri_of(acc)
         if kids_of(acc) == 0:

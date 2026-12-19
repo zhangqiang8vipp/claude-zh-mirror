@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.8.3**（修复回复中间代码块丢失：WSL AT-SPI 中 Claude 代码块是名为“`<语言> code`”且带“Copy to clipboard”按钮的 panel，现按 panel 识别并用 Atspi.Text 完整保留换行内容为 Markdown 代码块，同时排除“Claude Code is built into this app”等提示 panel 误识别；v1.8.2 的流式 SSE 测试新增代码块保留断言）。
+> 当前版本：**v1.8.4**（界面换肤为暖调羊皮纸风格：暖米色渐变背景、顶部柔光、暖白半透明回复卡片、暖色用户气泡与输入框、深色代码卡片，不再大面积纯白；提取层继续兜底：嵌套在列表/段落内的代码块按 Markdown 保留，图片 role 保留 `[图片: 描述]` 占位，并完成当前会话全部可见文本无遗漏审计）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出暖白中文排版”的完整开源方案。
 

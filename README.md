@@ -1,8 +1,8 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.8.8**（代码块改用 Claude 官方同款 Anthropic Mono 字体（本地 woff2），叠加语法高亮与紧凑排版）。
+> 当前版本：**v1.9.0**（前端整体复刻 Claude 官方深色界面：内置 Anthropic Sans / Serif / Mono 字体、官方暗色配色、侧栏会话列表、聊天排版、输入框与弹窗全面重构）。
 
-> 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出暖白中文排版”的完整开源方案。
+> 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
 ---
 

@@ -11,6 +11,11 @@ Research-grounded models used here:
   same-hand penalty, key-hold dwell, burst states and rare self-corrected typos
   (Monaco / POHMM keystroke-dynamics literature).
 All input is injected through XTEST directly on DISPLAY=:99 (no Windows cursor/keys).
+Humanization details also reference two MIT-licensed open-source projects:
+- autoscrape-labs/pydoll (MIT): overshoot/velocity-scaled tremor, and its typo
+  taxonomy (adjacent / transpose / double key with realize + correction pauses).
+- Xetera/ghost-cursor (MIT): Bezier curve anchors and Fitts-based pacing.
+No third-party runtime dependency is vendored; only small Python routines adapted.
 """
 import json
 import math
@@ -482,6 +487,8 @@ NEIGHBORS = {
 }
 LEFT_KEYS = set("qwertasdfgzxcvb")
 RIGHT_KEYS = set("yuiophjklmn")
+TYPO_RATE_PER_CHAR = 0.0035  # gated again per message in human_type()
+TYPO_KIND_WEIGHTS = (("adjacent", 0.60), ("double", 0.22), ("transpose", 0.18))
 
 
 def _same_hand(a, b):
@@ -588,49 +595,100 @@ def _fallback_type_char(ch):
 
 
 def type_segment(inp, text, base_ms, allow_self_correct=True):
+    """Type one line; at most one self-corrected typo per segment.
+
+    Typo kinds follow Pydoll's MIT-licensed model (adjacent key, double press,
+    transposed pair) with mistake-realize and post-correction pauses.
+    """
     state = {"did_typo": False}
     burst = 1.0
     burst_left = rand_int(5, 13)
 
-    def type_one_char(ch, prev_char):
+    def next_burst():
         nonlocal burst, burst_left
         if burst_left <= 0:
             # active/passive micro-state alternation (POHMM-inspired bursts)
             burst = rand_float(0.72, 1.30)
             burst_left = rand_int(5, 14)
         burst_left -= 1
-        iki = calc_iki_ms(prev_char, ch, base_ms, burst)
+
+    def tap(ch, hold_ms=None):
+        hold = lognormal_sample(54.0, 0.22, 24, 104) if hold_ms is None else hold_ms
+        ok = inp.tap_char(ch, hold_ms=hold)
+        if not ok:
+            _fallback_type_char(ch)
+        return hold
+
+    def backspace():
+        inp.tap_code(inp.k_backspace, hold_ms=lognormal_sample(48.0, 0.2, 28, 90))
+
+    i = 0
+    prev = ""
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        next_burst()
+        iki = calc_iki_ms(prev, ch, base_ms, burst)
         # Key-hold dwell is part of the press-to-press interval; cap it so fast typing
         # still respects the target IKI instead of being dwell-bound.
         dwell_cap = max(18.0, min(78.0, iki * 0.62))
         dwell = lognormal_sample(44.0, sigma=0.22, lo=16.0, hi=dwell_cap)
 
-        # Rare near-key typo then self-correction (kept to at most one per message).
         if (
-            allow_self_correct and not state["did_typo"] and len(text) >= 28
-            and ch.islower() and ch in NEIGHBORS and random.random() < 0.0035
+            allow_self_correct and not state["did_typo"] and n >= 28
+            and ch.isalpha() and random.random() < TYPO_RATE_PER_CHAR
         ):
-            wrong = random.choice(NEIGHBORS[ch])
-            ok_w = inp.tap_char(wrong, hold_ms=lognormal_sample(54.0, 0.22, 28, 105))
-            if not ok_w:
-                _fallback_type_char(wrong)
-            sleep_ms(rand_int(75, 170))
-            inp.tap_code(inp.k_backspace, hold_ms=lognormal_sample(48.0, 0.2, 28, 90))
-            sleep_ms(rand_int(45, 95))
-            state["did_typo"] = True
-            iki += rand_int(20, 45)
+            kinds = [(k, w) for k, w in TYPO_KIND_WEIGHTS if k != "transpose" or nxt.isalpha()]
+            kind = random.choices([k for k, _ in kinds], weights=[w for _, w in kinds], k=1)[0]
+            if kind == "adjacent":
+                wrong = random.choice(NEIGHBORS.get(ch.lower(), "s"))
+                if ch.isupper():
+                    wrong = wrong.upper()
+                tap(wrong, lognormal_sample(54.0, 0.22, 28, 105))
+                sleep_ms(rand_int(90, 185))  # realize mistake
+                backspace()
+                sleep_ms(rand_int(36, 78))
+                tap(ch, dwell)
+                sleep_ms(max(4.0, iki - dwell))
+                state["did_typo"] = True
+                prev = ch
+                i += 1
+                continue
+            if kind == "double":
+                tap(ch, dwell)
+                sleep_ms(rand_int(20, 48))
+                tap(ch, lognormal_sample(50.0, 0.22, 24, 96))
+                sleep_ms(rand_int(90, 180))
+                backspace()
+                sleep_ms(max(4.0, iki - dwell))
+                state["did_typo"] = True
+                prev = ch
+                i += 1
+                continue
+            if kind == "transpose":
+                tap(nxt, lognormal_sample(54.0, 0.22, 26, 98))
+                sleep_ms(rand_int(30, 64))
+                tap(ch, dwell)
+                sleep_ms(rand_int(95, 185))
+                backspace()
+                sleep_ms(rand_int(24, 48))
+                backspace()
+                sleep_ms(rand_int(40, 82))
+                tap(ch, lognormal_sample(50.0, 0.22, 26, 94))
+                sleep_ms(rand_int(30, 64))
+                tap(nxt, lognormal_sample(50.0, 0.22, 26, 94))
+                sleep_ms(max(4.0, iki - dwell))
+                state["did_typo"] = True
+                prev = nxt
+                i += 2
+                continue
 
-        ok = inp.tap_char(ch, hold_ms=dwell)
-        if not ok:
-            _fallback_type_char(ch)
+        tap(ch, dwell)
         # key-down to next key-down interval includes dwell; remaining flight time sleeps
-        flight = max(4.0, iki - dwell)
-        sleep_ms(flight)
-        return ch
-
-    prev = ""
-    for ch in text:
-        prev = type_one_char(ch, prev)
+        sleep_ms(max(4.0, iki - dwell))
+        prev = ch
+        i += 1
 
 
 def human_type(text, base_ms=38.0, auto_send=True, click_input=True, allow_typos=True):

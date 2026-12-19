@@ -2409,6 +2409,29 @@
         renderSessionSidebar(sessionsData);
       }
     });
+    es.addEventListener("session_history_updated", (e) => {
+      let d;
+      try { d = JSON.parse(e.data); } catch { return; }
+      if (!d || !d.ok || !d.uuid || d.uuid !== viewingUuid || sessionSwitching || sessionLoadingUuid) return;
+      const nearBottom = chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 120;
+      const prevTop = chatScroll.scrollTop;
+      const oldMsgs = Array.isArray(currentConversationMessages) ? currentConversationMessages : [];
+      if (Array.isArray(d.messages)) {
+        d.messages.forEach((m, i) => {
+          const old = oldMsgs[i];
+          if (!old || old.role !== m.role) return;
+          if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
+            if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
+            if (old.blocks) m.blocks = old.blocks;
+          } else if (m.role === "user" && old.enText && m.enText && old.enText.trim() === m.enText.trim()) {
+            if (old.zhText) m.zhText = old.zhText;
+            m.enText = old.enText;
+          }
+        });
+      }
+      renderConversation(d, { scrollBottom: false });
+      chatScroll.scrollTop = nearBottom ? chatScroll.scrollHeight : prevTop;
+    });
     es.addEventListener("clear", () => {
       chatList.innerHTML = "";
       chatList.appendChild(emptyState);

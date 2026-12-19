@@ -1,6 +1,7 @@
 # Local secrets & runtime config (NEVER commit real keys)
 config.json
 history.json
+session-cache.json
 
 # Compiled Windows binaries (rebuild from ClipWatch.cs / TypeClaude.cs / PinIcon.cs)
 *.exe

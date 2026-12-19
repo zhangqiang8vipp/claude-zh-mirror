@@ -282,6 +282,7 @@ let sessionCacheDb = null;
 let sessionCacheUpsertStmt = null;
 let translationUpsertStmt = null;
 const translationCache = new Map(); // sha256(rawEn) -> blocks (Chinese translations persisted across restarts)
+const autoTranslatingHashes = new Set(); // 避免同一回复被 SSE 同步与手动翻译重复提交
 
 function initSessionCacheDb() {
   if (sessionCacheDb) return true;
@@ -666,6 +667,113 @@ async function readSessionMessagesFromA11y(uuid, conv) {
   return { data, changed, delta };
 }
 
+function scheduleAutoTranslateMessages(messages) {
+  const targets = (messages || []).filter((m) => {
+    if (!m || m.role !== "assistant") return false;
+    const raw = String(m.rawEn || "").trim();
+    if (!raw || blocksHaveZhServer(m.blocks)) return false;
+    if (!looksLikeEnglish(raw)) return false;
+    const h = translationHash(raw);
+    return !translationCache.has(h) && !autoTranslatingHashes.has(h);
+  });
+  if (!targets.length) return;
+  (async () => {
+    for (const m of targets) {
+      const rawEn = String(m.rawEn || "").trim();
+      const hash = translationHash(rawEn);
+      if (!rawEn || translationCache.has(hash) || autoTranslatingHashes.has(hash)) continue;
+      autoTranslatingHashes.add(hash);
+      try {
+        const blocks = parseMarkdownToBlocks(rawEn);
+        await translateBlocks(blocks);
+        saveTranslationBlocks(rawEn, blocks);
+      } catch (e) {
+        console.warn(`[sse-auto-translate] 自动翻译失败: ${e.message}`);
+      } finally {
+        autoTranslatingHashes.delete(hash);
+      }
+    }
+  })();
+}
+
+let replyWatchState = null;
+function lastAssistantComparable(data) {
+  const list = Array.isArray(data?.messages) ? data.messages : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m && m.role === "assistant" && String(m.rawEn || "").trim()) {
+      return normalizeComparable(m.rawEn);
+    }
+  }
+  return "";
+}
+function finishReplyWatch(state) {
+  if (!state || state.finished) return;
+  state.finished = true;
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  if (state.untilTimer) clearTimeout(state.untilTimer);
+  if (state.proc) {
+    try { state.proc.kill(); } catch {}
+    state.proc = null;
+  }
+  if (replyWatchState === state) replyWatchState = null;
+}
+function startActiveReplyWatch(uuid) {
+  if (!uuid) return;
+  const entry = getOrCreateSessionMessageCache(uuid);
+  const baseline = lastAssistantComparable(entry?.data);
+  if (replyWatchState && replyWatchState.uuid === uuid && !replyWatchState.finished) {
+    replyWatchState.until = Date.now() + 180000;
+    return;
+  }
+  if (replyWatchState) finishReplyWatch(replyWatchState);
+  const state = { uuid, baseline, until: Date.now() + 180000, finished: false, proc: null, pollTimer: null, untilTimer: null, checking: false };
+  replyWatchState = state;
+  const refreshAndCheck = async () => {
+    if (state.finished || state.checking) return;
+    state.checking = true;
+    try {
+      const data = await scheduleMessagesRefresh(state.uuid);
+      const last = lastAssistantComparable(data);
+      if (last && last !== state.baseline) {
+        // 新回复已同步并通过 SSE session_history_updated 推送（随后后台自动翻译）
+        finishReplyWatch(state);
+      }
+    } catch {} finally {
+      state.checking = false;
+    }
+  };
+  // 主路径：WSL x99-a11y.py watch 监听 AT-SPI 事件，回复稳定后输出 changed 事件
+  const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
+  const args = ["-d", "claude", "--", "/usr/local/bin/x99-a11y.py", "watch", "--uuid", uuid, "--timeout", "180"];
+  if (conv?.name) args.push("--title", conv.name);
+  try {
+    const proc = spawn("wsl.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    state.proc = proc;
+    let buf = "";
+    proc.stdout.on("data", (d) => {
+      buf += d.toString();
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev && ev.ok && ev.changed) refreshAndCheck();
+        } catch {}
+      }
+    });
+    proc.on("exit", () => { if (state.proc === proc) state.proc = null; });
+    proc.on("error", () => { if (state.proc === proc) state.proc = null; });
+  } catch {}
+  // 兜底：事件漏了/监听进程异常时，每 7 秒刷新一次当前会话（与前端轮询一致）
+  state.pollTimer = setInterval(refreshAndCheck, 7000);
+  if (state.pollTimer.unref) state.pollTimer.unref();
+  state.untilTimer = setTimeout(() => finishReplyWatch(state), 185000);
+  if (state.untilTimer.unref) state.untilTimer.unref();
+}
+
 function scheduleMessagesRefresh(uuid) {
   const entry = getOrCreateSessionMessageCache(uuid);
   if (entry.refreshing) return entry.refreshing;
@@ -687,6 +795,8 @@ function scheduleMessagesRefresh(uuid) {
           startIndex: delta.startIndex,
           messages: delta.messages,
         });
+        // SSE 新同步到的英文回复先立即推送原文，再后台自动翻译并通过 delta update 原地替换为中文
+        scheduleAutoTranslateMessages(delta.messages);
       }
       return data;
     })
@@ -3073,13 +3183,19 @@ const server = http.createServer(async (req, res) => {
                 setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
                 triggerBgX99AutoCopy("wait");
               } else {
-                const replyHint = replyMode === "off" ? "右侧会话由 SSE 自动同步" : "左上角按当前「回复获取方式」读取回复";
+                const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
+                if (autoSend && watchUuid) startActiveReplyWatch(watchUuid);
+                const replyHint = replyMode === "off" ? "右侧会话由 SSE 自动同步并自动翻译" : "左上角按当前「回复获取方式」读取回复";
                 setStatus("connected", autoSend ? `已后台无感输入并发送！${replyHint}` : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
               setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
               await typeIntoWslClaude(enText, speed, autoSend);
-              setStatus("connected", autoSend ? "已拟人输入并发送！复制 Claude 回复即自动出中文" : "已拟人输入到 Claude 输入框（未自动发送）");
+              if (autoSend) {
+                const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
+                if (watchUuid) startActiveReplyWatch(watchUuid);
+              }
+              setStatus("connected", autoSend ? "已拟人输入并发送！右侧 SSE 会自动同步并翻译回复" : "已拟人输入到 Claude 输入框（未自动发送）");
             } else {
               ignoreNextClipboard = enText;
               lastClipboard = enText;

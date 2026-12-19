@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.5.1**（回复获取方式新增「关闭（仅用 SSE 自动同步）」并设为默认；互斥功能单选：输入方式 / 回复获取方式 / 监听模式；:99 全局串行操作锁 3 秒超时；AT-SPI 会话镜像 + SQLite 缓存 + SSE 增量 + human-v3 拟人核心 + 回归测试）。
+> 当前版本：**v1.6.0**（SSE 会话同步新增：WSL AT-SPI 事件监听 `x99-a11y.py watch` 事件触发 + 7 秒轮询兜底；新助手回复同步后自动翻译并通过 `session_history_updated` 增量原地替换中文并持久化 SQLite；默认回复获取方式为「关闭（仅用 SSE 自动同步）」）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出暖白中文排版”的完整开源方案。
 
@@ -385,6 +385,7 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
   - 消息区：历史消息直接映射到本工作台的消息组件——user 右侧暖色气泡，assistant 用现有 `parseMarkdownToBlocks` 还原成暖白 Markdown 排版；每条英文回复带 `🌐 译中文` 按钮（走现有 `translateBlocks` 翻译引擎，缓存中/英两份可切换 `↩ 看英文原文`；翻译请求失败会显示重试）。新消息仍通过现有 `/api/send` + 剪贴板 SSE 实时追加。
   - 点击侧栏条目：`POST /api/sessions/select`（UI 传 `fast:true`）→ 命中本地缓存时**纯内存毫秒级返回**并立刻渲染历史（不等待任何 WSL/窗口操作），同时在后台串行合并执行 `:99` 真实窗口点击（完成/失败通过 SSE `session_switch_result` 通知；发送消息前会自动等待切换完成；切换期间 `/api/sessions` 的 activeUuid 保持为目标会话避免轮询回跳）；首次无缓存会话才同步点击并从 AT-SPI 读取（约 1.8s）；之后按需在后台用 `x99-a11y.py messages` 对齐真实窗口内容；内容有变化时 SSE `session_history_updated` 只推送**增量**（通常 `op:"append"` 仅新增最新回复；局部变更 `op:"replace"` 只带差异尾部；翻译更新 `op:"update"` 只带对应消息），前端增量追加节点，不再整份重发/重绘；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态（仅本地探测）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
   - 历史缓存：读取走内存 Map（切换会话零磁盘等待），持久化走 Node 22 内置 SQLite 的 `session-cache.db`（WAL 模式，按 uuid 单行 upsert，已加入 `.gitignore`；若运行环境无 `node:sqlite` 自动回退 `session-cache.json`），服务重启后自动载入内存；中文翻译按 `sha256(rawEn)` 同步持久化在 `message_translations` 表，翻译过或自动复制过的助手回复以后直接读库返回中文，不再调用翻译模型；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
+  - SSE 自动同步与自动翻译：发送后主路径由 WSL `x99-a11y.py watch` 监听 AT-SPI 事件，回复稳定后触发服务端刷新；事件漏报/监听异常时每 7 秒轮询兜底（前端本地轮询也会软触发 `. /api/sessions/{uuid}/messages`）。SSE `session_history_updated` 先推英文原文，随后 `scheduleAutoTranslateMessages()` 在后台调用 `translateBlocks()` + `saveTranslationBlocks()`，通过 `delta:true, op:"update"` 原地替换为中文并写入 `message_translations` 表；历史已翻译消息继续命中 SQLite 缓存，不会重复调用翻译模型。
   - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
   - 互斥功能选择：输入方式、回复获取方式、监听模式全部改为单选（`/api/reply-mode`、`/api/watch-mode` 持久化或即时生效），不再提供可同时勾选的「自动复制 + 静默读屏 + OCR整理」按钮组；切换回复方式时会自动终止旧的自动复制进程，`/api/send` 仅在 `replyMode=auto-copy` 时启动后台自动复制。
   - :99 全局操作锁：所有与真实 `:99` 交互的接口（`/api/send`、`/api/ocr-read`、`/api/x99-new-chat`、`/api/paste-to-x99`、`/api/x99-zoom`、`/api/auto-copy-now`、`/api/vnc-restart`，以及后台会话切窗）共用同一把串行锁；新请求最多排队等待 **3 秒**，超时返回 HTTP `423`（`code:X99_BUSY`）。前端同一时间只允许一个 :99 动作，执行期间禁用发送/新对话/读取回复/粘入/缩放按钮和会话切换，结束后才恢复可点。

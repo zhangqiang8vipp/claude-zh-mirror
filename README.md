@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.8**（新增「链接打开方式」设置：回复中的链接可选择交给 Windows 系统默认浏览器，或在应用内带导航栏的 WebView2 浏览器窗口中打开，默认使用系统默认浏览器）。
+> 当前版本：**v1.9.9**（环境体检升级为 12 项：新增 Claude 三域 `/cdn-cgi/trace` 出口一致性、TLS 证书校验、DNS/EDNS 与 IPv6 防泄漏、Claude 域 fake-ip 分流、WSL Chrome 语言/时区/中文字体/WebRTC 公网泄漏检测，并检查 mihomo 代理端口是否只监听本机）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -244,7 +244,7 @@ WSL 里的 Chrome 调试端口统一为 `9333`（不再使用 `9222`）。`serve
 
 - **9333 被 Windows 本机 Chrome 占用时的自动避让**：mirrored 模式下 WSL 与 Windows 共用 `127.0.0.1`。如果 Windows 上已有别的 Chrome 监听 `9333`，WSL Chrome 会自动避让到 `19333`，socat 同步改指 `19333`，Windows 侧入口仍是 `http://127.0.0.1:9333`。关掉那个 Windows Chrome 后，下次重启 WSL Chrome 会回到 `9333`。
 - 固定用 `9333` 是因为 Windows 的 WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`，在 Windows 侧绑定这些端口会报 `WinError 10013`。
-- `server.js` 启动时也会预检一次；env-check 第 9 项和点击「🔧 开 9333」都会做幂等自检/自愈（socat 绑定地址或目标不对会自动重启，且带串行锁避免并发重复拉起）。
+- `server.js` 启动时也会预检一次；env-check 第 11 项（CDP 调试桥）和点击「🔧 开 9333」都会做幂等自检/自愈（socat 绑定地址或目标不对会自动重启，且带串行锁避免并发重复拉起）。
 
 **冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（拿不到 WSL IP、或 socat 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9333」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL Chrome 9333 (<方式>) ready`。
 
@@ -312,7 +312,8 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 ### 3. 两条踩坑记录
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
-- 搬迁后验证：`/api/env-check` 应 9/9 通过（第 9 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
+- `wsl.exe -d claude -- bash -c <脚本>` 经 Windows `execFile` 传参时，脚本里的嵌套双引号/正则反斜杠容易被二次转义导致 `syntax error near unexpected token`；env-check 里的本地巡检、三域 trace、DNS 探测统一改用 `runWslScript()`：脚本在 Node 侧 base64 编码后以 `echo <b64> | base64 -d | bash` 传入，彻底避开 Windows 命令行引号规则。
+- 搬迁后验证：`/api/env-check` 应 12/12 通过（第 11 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；第 12 项 WSL Chrome 指纹与 WebRTC：语言 en-US、时区纽约、0 中文字体、无公网泄漏；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
 
 ---
 

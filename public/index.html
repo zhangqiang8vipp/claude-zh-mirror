@@ -2187,7 +2187,7 @@
   <div id="envModalMask" class="modal-mask">
     <div class="modal" style="width: 680px; overflow: visible;">
       <h2>🩺 环境体检与一键初始化 / 修复</h2>
-      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。「初始化」和「修复」共用同一个幂等流程：已有环境不会重装，只补齐缺失依赖、同步脚本并重启异常服务。</p>
+      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理与端口暴露、Claude 三域出口/TLS、DNS 与 IPv6 防泄漏、WSL Chrome 指纹与 WebRTC、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。「初始化」和「修复」共用同一个幂等流程：已有环境不会重装，只补齐缺失依赖、同步脚本并重启异常服务。</p>
       <div id="envSummary" class="env-summary">
         <span>正在体检环境...</span>
         <span id="envScore">-- / --</span>
@@ -4365,7 +4365,7 @@
 
     async function runEnvCheck(showLoading = true) {
       if (showLoading) {
-        envSummary.innerHTML = '<span>⏳ 正在全链路体检 9 项核心环境...</span><span>检测中</span>';
+        envSummary.innerHTML = '<span>⏳ 正在全链路体检核心环境（含三域出口 / DNS / 浏览器指纹）...</span><span>检测中</span>';
         envList.innerHTML = "";
       }
       try {

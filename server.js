@@ -2073,50 +2073,19 @@ async function translateMicrosoft(text, targetLang, cfg) {
 async function runMachineTranslationChain(text, targetLang, cfg) {
   const mt = cfg.mt || {};
 
-  // 1. NiuTrans 小牛 (200k/day free ~6M/month, 475ms CN direct)
-  if (mt.niutrans?.apiKey) {
-    try {
-      const out = await translateNiuTrans(text, targetLang, mt.niutrans);
-      console.log(`[trans:${targetLang}] via niutrans`);
-      return out;
-    } catch (e) { console.warn("[niutrans]", e.message); }
-  }
-
-  // 2. Baidu 百度 (1M/month free, 473ms CN direct)
-  if (mt.baidu?.appId && mt.baidu?.secretKey) {
-    try {
-      const out = await translateBaidu(text, targetLang, mt.baidu);
-      console.log(`[trans:${targetLang}] via baidu`);
-      return out;
-    } catch (e) { console.warn("[baidu]", e.message); }
-  }
-
-  // 3. Microsoft Azure Translator (F0 2M/month free)
-  if (mt.microsoft?.key) {
-    try {
-      const out = await translateMicrosoft(text, targetLang, mt.microsoft);
-      console.log(`[trans:${targetLang}] via microsoft`);
-      return out;
-    } catch (e) { console.warn("[microsoft]", e.message); }
-  }
-
-  // 4. Tencent TMT / Volcengine (optional if configured)
-  if (mt.tencent?.secretId && mt.tencent?.secretKey) {
-    try {
-      const out = await translateTencent(text, targetLang, mt.tencent);
-      console.log(`[trans:${targetLang}] via tencent`);
-      return out;
-    } catch (e) { console.warn("[tencent]", e.message); }
-  }
-  if (mt.volcengine?.accessKeyId && mt.volcengine?.secretAccessKey) {
-    try {
-      const out = await translateVolcengine(text, targetLang, mt.volcengine);
-      console.log(`[trans:${targetLang}] via volcengine`);
-      return out;
-    } catch (e) { console.warn("[volcengine]", e.message); }
-  }
-
-  // 5. Google Chrome Extension endpoint (clients5.google.com — free, ~700ms)
+  // 1. Google Translate (优先：先用 gtx，再用 clients5 免费通道)
+  try {
+    const u2 = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
+    const r2 = await fetch(u2, { signal: AbortSignal.timeout(10000) });
+    if (r2.ok) {
+      const d2 = await r2.json();
+      const out = (d2[0] || []).map((s) => s[0] || "").join("").trim();
+      if (out) {
+        console.log(`[trans:${targetLang}] via google-gtx`);
+        return out;
+      }
+    }
+  } catch {}
   try {
     const u1 = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${targetLang}&q=${encodeURIComponent(text)}`;
     const r1 = await fetch(u1, { signal: AbortSignal.timeout(10000) });
@@ -2132,21 +2101,50 @@ async function runMachineTranslationChain(text, targetLang, cfg) {
     }
   } catch {}
 
-  // 6. Google gtx endpoint
-  try {
-    const u2 = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
-    const r2 = await fetch(u2, { signal: AbortSignal.timeout(10000) });
-    if (r2.ok) {
-      const d2 = await r2.json();
-      const out = (d2[0] || []).map((s) => s[0] || "").join("").trim();
-      if (out) {
-        console.log(`[trans:${targetLang}] via google-gtx`);
-        return out;
-      }
-    }
-  } catch {}
+  // 2. Microsoft Azure Translator (F0 2M/month free；填了 key 才会生效)
+  if (mt.microsoft?.key) {
+    try {
+      const out = await translateMicrosoft(text, targetLang, mt.microsoft);
+      console.log(`[trans:${targetLang}] via microsoft`);
+      return out;
+    } catch (e) { console.warn("[microsoft]", e.message); }
+  }
 
-  // 7. MyMemory free fallback
+  // 3. NiuTrans 小牛 (200k/day free ~6M/month)
+  if (mt.niutrans?.apiKey) {
+    try {
+      const out = await translateNiuTrans(text, targetLang, mt.niutrans);
+      console.log(`[trans:${targetLang}] via niutrans`);
+      return out;
+    } catch (e) { console.warn("[niutrans]", e.message); }
+  }
+
+  // 4. Baidu 百度 (1M/month free)
+  if (mt.baidu?.appId && mt.baidu?.secretKey) {
+    try {
+      const out = await translateBaidu(text, targetLang, mt.baidu);
+      console.log(`[trans:${targetLang}] via baidu`);
+      return out;
+    } catch (e) { console.warn("[baidu]", e.message); }
+  }
+
+  // 5. Tencent TMT / Volcengine (optional if configured)
+  if (mt.tencent?.secretId && mt.tencent?.secretKey) {
+    try {
+      const out = await translateTencent(text, targetLang, mt.tencent);
+      console.log(`[trans:${targetLang}] via tencent`);
+      return out;
+    } catch (e) { console.warn("[tencent]", e.message); }
+  }
+  if (mt.volcengine?.accessKeyId && mt.volcengine?.secretAccessKey) {
+    try {
+      const out = await translateVolcengine(text, targetLang, mt.volcengine);
+      console.log(`[trans:${targetLang}] via volcengine`);
+      return out;
+    } catch (e) { console.warn("[volcengine]", e.message); }
+  }
+
+  // 6. MyMemory free fallback
   const pair = targetLang === "en" ? "zh-CN|en" : "en|zh-CN";
   const u3 = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 480))}&langpair=${pair}`;
   const r3 = await fetch(u3, { signal: AbortSignal.timeout(10000) });

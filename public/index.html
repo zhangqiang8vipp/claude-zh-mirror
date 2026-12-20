@@ -498,6 +498,7 @@
       font-size: 12.5px;
       color: #806B58;
     }
+    .msg-user .sub-en.sub-pending { font-style: italic; opacity: 0.72; }
 
     /* Assistant Message */
     .msg-assistant {
@@ -2993,14 +2994,20 @@
       return wrap;
     }
 
+    function userBubbleHtml(msg) {
+      const enBlock = msg.enText && msg.enText !== msg.zhText
+        ? `<div class="sub-en">→ ${esc(msg.enText)}</div>`
+        : (msg._pending ? `<div class="sub-en sub-pending">正在翻译并输入英文…</div>` : "");
+      return `${esc(msg.zhText)}${enBlock}`;
+    }
+
     function appendMessage(msg, opts = {}) {
       if (emptyState) emptyState.style.display = "none";
       if (msg.role === "user") {
         const div = document.createElement("div");
         div.className = "msg-user";
         div.dataset.role = "user";
-        const enBlock = msg.enText && msg.enText !== msg.zhText ? `<div class="sub-en">→ ${esc(msg.enText)}</div>` : "";
-        div.innerHTML = `${esc(msg.zhText)}${enBlock}`;
+        div.innerHTML = userBubbleHtml(msg);
         chatList.appendChild(div);
         msg._dom = div;
       } else {
@@ -3283,6 +3290,8 @@
 
     function renderConversation(data, opts = {}) {
       if (!data) return;
+      const prevViewingUuid = viewingUuid;
+      const prevPending = (Array.isArray(currentConversationMessages) ? currentConversationMessages : []).filter((m) => m && m._pending);
       viewingUuid = data.uuid || viewingUuid;
       const conv = getConvByUuid(viewingUuid) || {};
       const rawName = data.name || conv.name || "未命名会话";
@@ -3295,7 +3304,14 @@
         created_at: data.created_at || conv.created_at,
         model: data.model || conv.model,
       };
-      const msgs = Array.isArray(data.messages) ? data.messages : [];
+      const msgs = Array.isArray(data.messages) ? data.messages.slice() : [];
+      // Same conversation (including just-created new chat): keep optimistic user bubble if snapshot hasn't caught it yet.
+      if ((!prevViewingUuid || prevViewingUuid === viewingUuid) && prevPending.length) {
+        for (const p of prevPending) {
+          const already = msgs.some((m) => m && m.role === "user" && String(m.zhText || "").trim() === String(p.zhText || "").trim());
+          if (!already) msgs.push(p);
+        }
+      }
       currentConversationMessages = msgs;
       convTitleEl.textContent = zhName || rawName;
       convTitleEl.title = zhName ? `${zhName}\n原名: ${rawName}` : rawName;
@@ -3617,6 +3633,23 @@
     es.addEventListener("status", (e) => updateStatus(JSON.parse(e.data)));
     es.addEventListener("message", (e) => {
       const msg = JSON.parse(e.data);
+      // 乐观上屏的本地用户气泡：后端翻译完成推送同一条消息后，原地补上英文，不重复追加也不闪烁。
+      if (msg.role === "user") {
+        const pendingIdx = currentConversationMessages.findIndex((m) => m && m._pending && String(m.zhText || "").trim() === String(msg.zhText || "").trim());
+        if (pendingIdx >= 0) {
+          const old = currentConversationMessages[pendingIdx];
+          old.enText = msg.enText || old.enText || "";
+          old.id = msg.id || old.id;
+          old.ts = msg.ts || old.ts;
+          delete old._pending;
+          if (old._dom) old._dom.innerHTML = userBubbleHtml(old);
+          if (viewingUuid && currentConversationInfo) {
+            const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
+            convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+          }
+          return;
+        }
+      }
       if (Array.isArray(currentConversationMessages)) {
         currentConversationMessages.push(msg);
         if (viewingUuid && currentConversationInfo) {
@@ -3830,8 +3863,13 @@
       inputBox.value = "";
       inputBox.style.height = "auto";
       setAutoFollowBottom(true);
+      // 立即把用户的中文气泡上屏，后续翻译和拟人输入期间保持稳定不消失。
+      const pendingMsg = { id: "u_pending_" + Date.now(), role: "user", zhText: text, enText: "", ts: Date.now(), _pending: true };
+      if (!Array.isArray(currentConversationMessages)) currentConversationMessages = [];
+      currentConversationMessages.push(pendingMsg);
+      appendMessage(pendingMsg);
       try {
-        await x99ActionFetch("/api/send", {
+        const res = await x99ActionFetch("/api/send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3842,6 +3880,24 @@
             autoCopy: isAutoCopyMode(),
           }),
         });
+        if (!res) throw new Error("另一个 :99 操作正在进行，请稍后再试");
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d.ok === false) throw new Error(d.error || `HTTP ${res.status}`);
+        if (pendingMsg._pending && d.enText) {
+          pendingMsg.enText = d.enText;
+          delete pendingMsg._pending;
+          if (pendingMsg._dom) pendingMsg._dom.innerHTML = userBubbleHtml(pendingMsg);
+        }
+      } catch (e) {
+        const i = currentConversationMessages.indexOf(pendingMsg);
+        if (i >= 0) currentConversationMessages.splice(i, 1);
+        if (pendingMsg._dom) pendingMsg._dom.remove();
+        if (!inputBox.value.trim()) {
+          inputBox.value = text;
+          inputBox.style.height = "auto";
+          inputBox.style.height = Math.min(180, inputBox.scrollHeight) + "px";
+        }
+        updateStatus({ state: "error", detail: `发送失败：${e.message}` });
       } finally {
         sendBtn.disabled = false;
         inputBox.focus();

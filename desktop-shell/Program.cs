@@ -15,6 +15,25 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace ClaudeZH;
 
+static class LinkOpener
+{
+    public static bool IsHttpUrl(string? url)
+    {
+        return Uri.TryCreate(url ?? "", UriKind.Absolute, out var uri) &&
+               (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    public static void OpenInSystemBrowser(string url)
+    {
+        if (!IsHttpUrl(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch { }
+    }
+}
+
 static class Program
 {
     const uint WM_APP_TOGGLE = 0x8000 + 101;
@@ -77,6 +96,7 @@ class MainForm : Form
     private bool _watchdogBusy = false;
     private bool _allowRealClose = false;
     private bool _webReady = false;
+    private CoreWebView2Environment? _webviewEnv;
 
     public MainForm()
     {
@@ -260,10 +280,13 @@ class MainForm : Form
 
         string userData = Path.Combine(_rootDir, "webview2-data");
         var env = await CoreWebView2Environment.CreateAsync(null, userData);
+        _webviewEnv = env;
         await _webView.EnsureCoreWebView2Async(env);
 
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        _webView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
+        _webView.CoreWebView2.NavigationStarting += OnMainNavigationStarting;
         _webView.CoreWebView2.WebMessageReceived += async (_, e) =>
         {
             try
@@ -293,6 +316,62 @@ class MainForm : Form
 
         _webReady = true;
         _webView.CoreWebView2.Navigate("http://127.0.0.1:18765/");
+    }
+
+    private string GetLinkOpenMode()
+    {
+        try
+        {
+            if (File.Exists(_configPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8)) as JsonObject;
+                var mode = root?["uiState"]?["linkOpenMode"]?.GetValue<string>();
+                if (mode == "webview") return "webview";
+            }
+        }
+        catch { }
+        return "system";
+    }
+
+    private void OpenLinkByMode(string url)
+    {
+        if (!LinkOpener.IsHttpUrl(url)) return;
+        if (GetLinkOpenMode() == "webview" && _webviewEnv != null)
+        {
+            try
+            {
+                var browser = new InAppBrowserForm(_webviewEnv, url, _iconPath);
+                browser.Show(this);
+                return;
+            }
+            catch { }
+        }
+        LinkOpener.OpenInSystemBrowser(url);
+    }
+
+    private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
+    {
+        try
+        {
+            if (!LinkOpener.IsHttpUrl(e.Uri)) return;
+            e.Handled = true;
+            OpenLinkByMode(e.Uri);
+        }
+        catch { }
+    }
+
+    private void OnMainNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        try
+        {
+            if (!Uri.TryCreate(e.Uri ?? "", UriKind.Absolute, out var uri)) return;
+            if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
+            bool isLocalApp = uri.IsLoopback && uri.Port == 18765;
+            if (isLocalApp) return;
+            e.Cancel = true;
+            OpenLinkByMode(uri.AbsoluteUri);
+        }
+        catch { }
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
@@ -369,5 +448,176 @@ class MainForm : Form
             return;
         }
         base.WndProc(ref m);
+    }
+}
+
+sealed class InAppBrowserForm : Form
+{
+    private readonly CoreWebView2Environment _env;
+    private readonly string _startUrl;
+    private readonly WebView2 _webView;
+    private readonly TextBox _addressBox;
+    private readonly Button _backBtn;
+    private readonly Button _forwardBtn;
+
+    public InAppBrowserForm(CoreWebView2Environment env, string startUrl, string iconPath)
+    {
+        _env = env;
+        _startUrl = startUrl;
+
+        Text = "Claude ZH · 应用内浏览器";
+        StartPosition = FormStartPosition.CenterParent;
+        Size = new Size(1120, 760);
+        MinimumSize = new Size(640, 460);
+        BackColor = Color.FromArgb(250, 249, 245);
+        try { if (File.Exists(iconPath)) Icon = new Icon(iconPath); } catch { }
+
+        _webView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = Color.White,
+        };
+
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            ColumnCount = 6,
+            RowCount = 1,
+            Padding = new Padding(8, 6, 8, 6),
+            BackColor = Color.FromArgb(250, 249, 245),
+        };
+        bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        _backBtn = MakeNavButton("←", "后退");
+        _forwardBtn = MakeNavButton("→", "前进");
+        var reloadBtn = MakeNavButton("↻", "刷新");
+        var externalBtn = MakeNavButton("↗", "在系统默认浏览器中打开");
+        var closeBtn = MakeNavButton("✕", "关闭");
+
+        _backBtn.Enabled = false;
+        _forwardBtn.Enabled = false;
+
+        _addressBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(5, 3, 5, 3),
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White,
+            ForeColor = Color.FromArgb(45, 42, 38),
+            Font = new Font("Segoe UI", 10.5f),
+        };
+
+        bar.Controls.Add(_backBtn, 0, 0);
+        bar.Controls.Add(_forwardBtn, 1, 0);
+        bar.Controls.Add(reloadBtn, 2, 0);
+        bar.Controls.Add(_addressBox, 3, 0);
+        bar.Controls.Add(externalBtn, 4, 0);
+        bar.Controls.Add(closeBtn, 5, 0);
+
+        Controls.Add(_webView);
+        Controls.Add(bar);
+
+        _backBtn.Click += (_, _) => { try { if (_webView.CoreWebView2?.CanGoBack == true) _webView.CoreWebView2.GoBack(); } catch { } };
+        _forwardBtn.Click += (_, _) => { try { if (_webView.CoreWebView2?.CanGoForward == true) _webView.CoreWebView2.GoForward(); } catch { } };
+        reloadBtn.Click += (_, _) => { try { _webView.CoreWebView2?.Reload(); } catch { } };
+        externalBtn.Click += (_, _) => LinkOpener.OpenInSystemBrowser(_webView.Source?.AbsoluteUri ?? _addressBox.Text);
+        closeBtn.Click += (_, _) => Close();
+        _addressBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            NavigateAddress();
+        };
+        Load += async (_, _) => await InitBrowserAsync();
+    }
+
+    private static Button MakeNavButton(string text, string tip)
+    {
+        var btn = new Button
+        {
+            Text = text,
+            Width = 32,
+            Height = 28,
+            Margin = new Padding(2, 0, 2, 0),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(240, 238, 232),
+            ForeColor = Color.FromArgb(60, 56, 52),
+            Font = new Font("Segoe UI", 11f),
+            Cursor = Cursors.Hand,
+            TabStop = false,
+        };
+        btn.FlatAppearance.BorderSize = 0;
+        new ToolTip().SetToolTip(btn, tip);
+        return btn;
+    }
+
+    private async Task InitBrowserAsync()
+    {
+        try
+        {
+            await _webView.EnsureCoreWebView2Async(_env);
+            var core = _webView.CoreWebView2;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = true;
+
+            core.NavigationStarting += (_, e) =>
+            {
+                if (LinkOpener.IsHttpUrl(e.Uri)) _addressBox.Text = e.Uri;
+            };
+            core.NavigationCompleted += (_, _) =>
+            {
+                try
+                {
+                    _backBtn.Enabled = core.CanGoBack;
+                    _forwardBtn.Enabled = core.CanGoForward;
+                    _addressBox.Text = core.Source;
+                    if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
+                        Text = core.DocumentTitle + " · 应用内浏览器";
+                }
+                catch { }
+            };
+            core.DocumentTitleChanged += (_, _) =>
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
+                        Text = core.DocumentTitle + " · 应用内浏览器";
+                }
+                catch { }
+            };
+            core.NewWindowRequested += (_, e) =>
+            {
+                try
+                {
+                    if (!LinkOpener.IsHttpUrl(e.Uri)) return;
+                    e.Handled = true;
+                    _webView.CoreWebView2?.Navigate(e.Uri);
+                }
+                catch { }
+            };
+            core.Navigate(_startUrl);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "内置浏览器初始化失败：" + ex.Message, "应用内浏览器",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            Close();
+        }
+    }
+
+    private void NavigateAddress()
+    {
+        string text = _addressBox.Text.Trim();
+        if (text.Length == 0) return;
+        if (!text.Contains("://")) text = "https://" + text;
+        if (!LinkOpener.IsHttpUrl(text)) return;
+        try { _webView.CoreWebView2?.Navigate(text); } catch { }
     }
 }

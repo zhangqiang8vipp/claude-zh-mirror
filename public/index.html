@@ -2131,6 +2131,18 @@
       </div>
 
       <div class="group">
+        <h3>链接打开方式</h3>
+        <div class="setting-row">
+          <span>回复中的链接 / 新窗口</span>
+          <select id="linkOpenSelect" class="mini-select" title="选择在系统默认浏览器或应用内 WebView 浏览器中打开链接">
+            <option value="system" selected>🌐 系统默认浏览器</option>
+            <option value="webview">🪟 应用内 WebView 浏览器</option>
+          </select>
+        </div>
+        <div style="font-size:12px;line-height:1.55;color:var(--th-soft);padding-top:2px;">系统默认浏览器：交给 Windows 默认浏览器打开；应用内 WebView 浏览器：在 Claude ZH 内新开带导航栏的浏览器窗口。</div>
+      </div>
+
+      <div class="group">
         <div class="hk-head">
           <h3>⌨️ 快捷键自定义（默认 Alt+Shift 防冲突）</h3>
           <button id="resetHotkeysBtn" class="hk-reset" type="button">恢复默认</button>
@@ -2293,6 +2305,7 @@
     const replyModeSelect = document.getElementById("replyModeSelect");
     const replyFetchBtn = document.getElementById("replyFetchBtn");
     const settingsBtn = document.getElementById("settingsBtn");
+    const linkOpenSelect = document.getElementById("linkOpenSelect");
     const modalMask = document.getElementById("modalMask");
     let cachedCfg = {};
 
@@ -2327,6 +2340,22 @@
     }
     if (darkMedia.addEventListener) darkMedia.addEventListener("change", () => { if (themeMode === "system") applyTheme(); });
     applyTheme();
+
+    // Link opening mode: system (Windows default browser) / webview (in-app WebView browser)
+    let linkOpenMode = localStorage.getItem("claude_zh_link_open") || "system";
+    function applyLinkOpenMode(mode, persist = false) {
+      if (!["system", "webview"].includes(mode)) mode = "system";
+      linkOpenMode = mode;
+      if (linkOpenSelect) linkOpenSelect.value = mode;
+      if (persist) localStorage.setItem("claude_zh_link_open", mode);
+    }
+    applyLinkOpenMode(linkOpenMode);
+    if (linkOpenSelect) {
+      linkOpenSelect.onchange = () => {
+        applyLinkOpenMode(linkOpenSelect.value, true);
+        syncUiStateToServer();
+      };
+    }
 
     // Viewport Modes (Auto / Wide / Tall / Narrow) + Swap + Independent H/V Split Memory
     let vpPref = localStorage.getItem("claude_zh_vp_pref") || "auto";
@@ -2641,6 +2670,7 @@
           splitV: Number(splitV.toFixed(1)),
           zhFont,
           theme: themeMode,
+          linkOpenMode,
           ...extra,
         };
         localStorage.setItem("claude_zh_prefs", JSON.stringify(payload));
@@ -2657,6 +2687,9 @@
       if (["system", "light", "dark"].includes(p.theme) && !localStorage.getItem("claude_zh_theme")) {
         themeMode = p.theme;
         applyTheme();
+      }
+      if (["system", "webview"].includes(p.linkOpenMode)) {
+        applyLinkOpenMode(p.linkOpenMode, !localStorage.getItem("claude_zh_link_open"));
       }
       if (p.mode) modeSelect.value = p.mode;
       if (p.speed) speedSelect.value = p.speed;
@@ -2761,6 +2794,7 @@
       document.getElementById("bSecret").value = mt.baidu?.secretKey || "";
       document.getElementById("mKey").value = mt.microsoft?.key || "";
       document.getElementById("mRegion").value = mt.microsoft?.region || "eastasia";
+      if (linkOpenSelect) linkOpenSelect.value = linkOpenMode;
       modalMask.classList.add("open");
     };
     document.getElementById("cancelModal").onclick = () => modalMask.classList.remove("open");

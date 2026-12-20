@@ -246,6 +246,7 @@ const DEFAULT_UI_STATE = {
   zhFont: 16.5,
   replyMode: "off",      // 默认纯 SSE，不启用任何 :99 回复抓取引擎
   theme: "system",       // 跟随系统明暗主题
+  linkOpenMode: "system", // 回复中的链接：system=Windows 默认浏览器；webview=应用内 WebView 浏览器
   prefVersion: 2,
 };
 const DEFAULT_CONFIG = {

@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.7**（机器翻译链调整优先级：Google 免费翻译优先，其次 Microsoft Azure（配置 key 后生效），再回退小牛 → 百度 → 腾讯 → 火山 → MyMemory → 大模型池）。
+> 当前版本：**v1.9.8**（新增「链接打开方式」设置：回复中的链接可选择交给 Windows 系统默认浏览器，或在应用内带导航栏的 WebView2 浏览器窗口中打开，默认使用系统默认浏览器）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -117,7 +117,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
    - 将 claude-desktop 运行在独立后台屏 DISPLAY=:99（1280x960，加 --disable-gpu），使其与 Windows 物理键鼠 100% 隔离。
 
 3. 在 Windows 侧用纯 Node.js（零第三方 npm 依赖）+ 原生 HTML/CSS + 轻量 Win32 C# 搭建 Claude ZH 镜像工作台（端口 18765）：
-   - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；
+   - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；回复中的链接可在设置里选择「系统默认浏览器」或「应用内 WebView 浏览器」；
    - 中→英（发给 Claude）：优先多厂商大模型池按“家”轮询（一家失败直接跳下一家），使用美式工程师母语提示词 + 代码层概率控制的自然微瑕疵；通过 :99 后台贝塞尔曲线鼠标划入点击 + 美式盲打快慢节奏 + 偶尔邻键退格自纠敲入发送，不抢 Windows 前台焦点；
    - 自动复制与英→中：发送后后台纯内存 libX11 截帧监测回复结束，用 numpy 模板匹配定位最新回复左下角复制按钮并拟人点击；:99 剪贴板通过 XFixes 选区事件 + 纯内存 TCP SSE (127.0.0.1:18766) 推送给 Windows（零磁盘 I/O，不污染宿主机剪贴板），优先走 Google 免费通道，其次微软 Azure、小牛/百度/腾讯/火山，最后由大模型池兜底；
    - 用 Win32 C# 编译 0% CPU 事件剪贴板监听器（WM_CLIPBOARDUPDATE + 前台进程过滤默认仅 WSL + 全局 Alt+R 强翻），并生成带 Claude+ZH 图标的桌面快捷方式。

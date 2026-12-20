@@ -98,6 +98,7 @@
     "zhFont": 16.5,
     "replyMode": "off",
     "theme": "system",
+    "linkOpenMode": "system",
     "prefVersion": 2
   }
 }

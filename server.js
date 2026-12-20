@@ -315,7 +315,7 @@ function normalizeComparable(s) {
 function sessionMessagesSig(data) {
   return JSON.stringify((data?.messages || []).map((m) => {
     if (m.role === "user") {
-      return ["user", normalizeComparable(m.zhText || ""), normalizeComparable(m.enText || "")];
+      return ["user", normalizeComparable(m.zhText || ""), normalizeComparable(m.enText || ""), !!m.pending];
     }
     return [m.role, normalizeComparable(m.rawEn || ""), !!m.streaming];
   }));
@@ -374,6 +374,49 @@ const outgoingUserMessageMap = new Map(); // normalized English sent text -> { z
 function normalizeOutgoingUserKey(s) {
   return normalizeComparable(s)
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+}
+
+// 本地刚发出、Claude 界面还没出现（正在翻译/逐字敲入）的用户消息。
+// 在 AT-SPI 快照暂时还没有这条消息时继续保留，避免前端气泡先消失、等英文发完又回来。
+const pendingLocalUserMessages = [];
+const PENDING_LOCAL_USER_TTL = 180000;
+function rememberPendingLocalUserMessage(msg) {
+  if (!msg || msg.role !== "user") return;
+  const zh = String(msg.zhText || "").trim();
+  const en = String(msg.enText || "").trim();
+  if (!zh) return;
+  const key = normalizeOutgoingUserKey(en || zh);
+  if (!key) return;
+  pendingLocalUserMessages.push({
+    id: msg.id || `u_${msg.ts || Date.now()}`,
+    zhText: zh,
+    enText: en,
+    ts: Number(msg.ts) || Date.now(),
+    key,
+    uuid: activeSessionUuid || null,
+  });
+  if (pendingLocalUserMessages.length > 12) pendingLocalUserMessages.splice(0, pendingLocalUserMessages.length - 12);
+}
+
+function attachPendingLocalUserMessages(messages, uuid) {
+  const now = Date.now();
+  const present = new Set(
+    (messages || [])
+      .filter((m) => m && m.role === "user")
+      .map((m) => normalizeOutgoingUserKey(msgComparableText(m)))
+      .filter(Boolean)
+  );
+  for (let i = pendingLocalUserMessages.length - 1; i >= 0; i--) {
+    const p = pendingLocalUserMessages[i];
+    if (present.has(p.key) || now - p.ts > PENDING_LOCAL_USER_TTL) pendingLocalUserMessages.splice(i, 1);
+  }
+  for (const p of pendingLocalUserMessages) {
+    if (p.uuid && uuid && p.uuid !== uuid) continue;
+    if (present.has(p.key)) continue;
+    messages.push({ id: p.id, role: "user", zhText: p.zhText, enText: p.enText || "", ts: p.ts, history: true, pending: true });
+    present.add(p.key);
+  }
+  return messages;
 }
 
 function rememberOutgoingUserMessage(msg, persist = true) {
@@ -936,6 +979,7 @@ function getOrCreateSessionMessageCache(uuid) {
 function messagesComparableEqual(a, b) {
   if (!(a && b && a.role === b.role && normalizeComparable(msgComparableText(a)) === normalizeComparable(msgComparableText(b)))) return false;
   if (!!a.streaming !== !!b.streaming) return false;
+  if (!!a.pending !== !!b.pending) return false;
   if (a.role === "user") {
     if (normalizeComparable(a.zhText || "") !== normalizeComparable(b.zhText || "")) return false;
     if (normalizeComparable(a.enText || "") !== normalizeComparable(b.enText || "")) return false;
@@ -1014,6 +1058,7 @@ function applyA11yMessagesSnapshot(uuid, raw, opts = {}) {
   const conv = opts.conv || null;
   const now = Date.now();
   const messages = buildMessagesFromA11y(uuid, raw.messages || [], now);
+  attachPendingLocalUserMessages(messages, uuid);
   const entry = getOrCreateSessionMessageCache(uuid);
   const prevMessages = Array.isArray(entry.data?.messages) ? entry.data.messages.slice() : [];
   const hadData = !!(entry.data && Array.isArray(entry.data.messages));
@@ -1475,7 +1520,10 @@ function rememberLiveMessageInSession(msg) {
 }
 
 function pushConversationMessage(msg) {
-  if (msg && msg.role === "user") rememberOutgoingUserMessage(msg, true);
+  if (msg && msg.role === "user") {
+    rememberOutgoingUserMessage(msg, true);
+    rememberPendingLocalUserMessage(msg);
+  }
   conversation.push(msg);
   if (conversation.length > 50) conversation = conversation.slice(-50);
   saveHistory(conversation);

@@ -324,6 +324,59 @@ async function main() {
         return { ok: false, stage: 'user-order', out };
       }
 
+      // 6) optimistic user bubble: appears immediately, reconciles in place with English, no disappear/duplicate
+      const origFetch = window.fetch;
+      let releaseSend = null;
+      window.fetch = function (url, opts) {
+        if (String(url).includes('/api/send')) {
+          return new Promise((resolve) => {
+            releaseSend = () => resolve(new Response(JSON.stringify({ ok: true, enText: 'Optimistic English question' }), {
+              status: 200, headers: { 'Content-Type': 'application/json' },
+            }));
+          });
+        }
+        return origFetch.apply(this, arguments);
+      };
+      try {
+        const input = document.getElementById('inputBox');
+        const sendBtn = document.getElementById('sendBtn');
+        const beforeOptimistic = document.querySelectorAll('#chatList > .msg-user').length;
+        input.value = '乐观上屏中文测试';
+        sendBtn.click();
+        await sleep(50);
+        let userNodes = [...document.querySelectorAll('#chatList > .msg-user')];
+        let bubble = userNodes[userNodes.length - 1];
+        out.optimistic = {
+          added: userNodes.length - beforeOptimistic,
+          text: bubble?.innerText || '',
+          pending: !!bubble?.querySelector('.sub-pending'),
+        };
+        if (out.optimistic.added !== 1) return { ok: false, stage: 'optimistic-add', out };
+        if (!out.optimistic.text.includes('乐观上屏中文测试')) return { ok: false, stage: 'optimistic-zh', out };
+        if (!out.optimistic.pending) return { ok: false, stage: 'optimistic-pending', out };
+        es.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ id: 'u_optimistic', role: 'user', ts: Date.now(), zhText: '乐观上屏中文测试', enText: 'Optimistic English question' }),
+        }));
+        await sleep(50);
+        userNodes = [...document.querySelectorAll('#chatList > .msg-user')];
+        bubble = userNodes[userNodes.length - 1];
+        out.optimisticAfter = {
+          added: userNodes.length - beforeOptimistic,
+          text: bubble?.innerText || '',
+          pendingLeft: !!bubble?.querySelector('.sub-pending'),
+        };
+        if (out.optimisticAfter.added !== 1) return { ok: false, stage: 'optimistic-duplicate', out };
+        if (!out.optimisticAfter.text.includes('乐观上屏中文测试')) return { ok: false, stage: 'optimistic-after-zh', out };
+        if (!out.optimisticAfter.text.includes('Optimistic English question')) return { ok: false, stage: 'optimistic-after-en', out };
+        if (out.optimisticAfter.pendingLeft) return { ok: false, stage: 'optimistic-pending-left', out };
+        if (releaseSend) releaseSend();
+        await sleep(80);
+        userNodes = [...document.querySelectorAll('#chatList > .msg-user')];
+        if (userNodes.length - beforeOptimistic !== 1) return { ok: false, stage: 'optimistic-after-response', out };
+      } finally {
+        window.fetch = origFetch;
+      }
+
       return { ok: true, uuid, baseIndex, out };
     })()`);
 
@@ -334,6 +387,7 @@ async function main() {
     console.log("PASS sim-final:", `streamingLeft=${o.final.streamingLeft}`, "English + code block rendered");
     console.log("PASS sim-update:", "Chinese rendered in place, code block kept, link=", o.update.linkHref);
     console.log("PASS sim-user:", "Chinese above English:", o.user.text.replace(/\s+/g, " ").trim());
+    console.log("PASS sim-optimistic:", "instant pending bubble -> in-place English, added=", o.optimisticAfter.added);
     console.log(`ALL SSE STREAMING UI TESTS PASSED (uuid=${result.uuid}, baseIndex=${result.baseIndex})`);
   } finally {
     try { cdp?.close(); } catch {}

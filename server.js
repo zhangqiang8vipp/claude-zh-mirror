@@ -2808,6 +2808,219 @@ function bootEnsureCdpBridge(attempt = 0) {
 }
 setTimeout(() => bootEnsureCdpBridge(0), 1500);
 
+// ---------- 环境体检：Claude 三域出口 / DNS 防泄漏 / WSL Chrome 指纹与 WebRTC ----------
+// 通过 base64 传给 WSL bash，避免 Windows execFile → wsl.exe 对嵌套引号的二次转义
+function runWslScript(script, timeout = 20000) {
+  const b64 = Buffer.from(String(script), "utf8").toString("base64");
+  return runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", `echo ${b64} | base64 -d | bash`], { timeout });
+}
+
+function parseWslEnvKv(out) {
+  const kv = {};
+  for (const line of String(out || "").split(/\r?\n/)) {
+    const i = line.indexOf("=");
+    if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1).trim();
+  }
+  return kv;
+}
+
+async function probeWslEgressAndDns() {
+  const prelude = 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"; ';
+  const egressScript = prelude + [
+    'TD=$(mktemp -d /tmp/env-egress.XXXXXX)',
+    'curl -4 -sS --connect-timeout 3 --max-time 6 "https://claude.ai/cdn-cgi/trace" 2>/dev/null > "$TD/c" &',
+    'curl -4 -sS --connect-timeout 3 --max-time 6 -w "\\n__META__ http=%{http_code} verify=%{ssl_verify_result} proto=%{http_version}" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null > "$TD/a" &',
+    'curl -4 -sS --connect-timeout 3 --max-time 6 "https://platform.claude.com/cdn-cgi/trace" 2>/dev/null > "$TD/p" &',
+    'wait',
+    'echo "TRACE_CLAUDE=$(grep -E "^(ip|loc|colo|tls|http)=" "$TD/c" 2>/dev/null | paste -sd" " -)"',
+    'echo "TRACE_API=$(grep -E "^(ip|loc|colo|tls|http)=" "$TD/a" 2>/dev/null | paste -sd" " -)"',
+    'echo "TRACE_PLATFORM=$(grep -E "^(ip|loc|colo|tls|http)=" "$TD/p" 2>/dev/null | paste -sd" " -)"',
+    'echo "API_TLS=$(grep "^__META__" "$TD/a" 2>/dev/null | sed "s/^__META__ //")"',
+    'rm -rf "$TD"',
+  ].join("\n");
+  const dnsScript = prelude + [
+    'TD=$(mktemp -d /tmp/env-dns.XXXXXX)',
+    'curl -4 -sSL --connect-timeout 3 --max-time 8 https://edns.ip-api.com/json 2>/dev/null | base64 -w0 2>/dev/null > "$TD/e" &',
+    'if curl -6 -sS --connect-timeout 2 --max-time 4 https://api64.ipify.org >/dev/null 2>&1; then echo "open" > "$TD/v"; else echo "blocked" > "$TD/v"; fi &',
+    'wait',
+    'echo "EDNS_B64=$(cat "$TD/e" 2>/dev/null)"',
+    'echo "IPV6_EGRESS=$(cat "$TD/v" 2>/dev/null)"',
+    'echo "DNS_FAKE_CLAUDE=$(getent hosts claude.ai 2>/dev/null | head -1)"',
+    'echo "DNS_FAKE_API=$(getent hosts api.anthropic.com 2>/dev/null | head -1)"',
+    'echo "DNS_FAKE_PLATFORM=$(getent hosts platform.claude.com 2>/dev/null | head -1)"',
+    'rm -rf "$TD"',
+  ].join("\n");
+  const [egressRes, dnsRes] = await Promise.all([
+    runWslScript(egressScript, 20000),
+    runWslScript(dnsScript, 16000),
+  ]);
+  const kv = { ...parseWslEnvKv(egressRes.out), ...parseWslEnvKv(dnsRes.out) };
+  const parseTrace = (s) => {
+    const o = {};
+    for (const m of String(s || "").matchAll(/([a-z]+)=([^\s]+)/gi)) o[m[1]] = m[2];
+    return o;
+  };
+  const traces = [
+    { name: "claude.ai", ...parseTrace(kv.TRACE_CLAUDE) },
+    { name: "api.anthropic.com", ...parseTrace(kv.TRACE_API) },
+    { name: "platform.claude.com", ...parseTrace(kv.TRACE_PLATFORM) },
+  ];
+  const ips = [...new Set(traces.map((t) => t.ip).filter(Boolean))];
+  const locs = [...new Set(traces.map((t) => t.loc).filter(Boolean))];
+  const colos = [...new Set(traces.map((t) => t.colo).filter(Boolean))];
+  const tlsSet = [...new Set(traces.map((t) => t.tls).filter(Boolean))];
+  const apiTls = parseTrace(kv.API_TLS);
+  const traceOk = traces.every((t) => t.ip && t.loc) && ips.length === 1 && locs.length === 1 && locs[0] === "US";
+  const tlsOk = apiTls.verify === "0";
+  let ednsDns = null;
+  try {
+    if (kv.EDNS_B64) {
+      const j = JSON.parse(Buffer.from(kv.EDNS_B64, "base64").toString("utf8"));
+      ednsDns = j.dns || j.edns || null;
+    }
+  } catch {}
+  const dnsGeo = ednsDns?.geo || "";
+  const dnsIp = ednsDns?.ip || "";
+  const dnsUs = /United States/i.test(dnsGeo);
+  const ipv6Blocked = kv.IPV6_EGRESS === "blocked";
+  const fakeIps = [kv.DNS_FAKE_CLAUDE, kv.DNS_FAKE_API, kv.DNS_FAKE_PLATFORM]
+    .map((s) => String(s || "").trim().split(/\s+/)[0])
+    .filter(Boolean);
+  const fakeOk = fakeIps.length === 3 && fakeIps.every((ip) => /^198\.19\./.test(ip));
+  return {
+    egressOk: egressRes.ok && traceOk && tlsOk,
+    egressDetail: egressRes.ok
+      ? (traceOk
+          ? `出口=${ips[0]} · ${locs[0]}/${colos[0] || "?"} · 三域一致 · TLS=${tlsSet[0] || "?"} · API证书校验=${tlsOk ? "OK" : "失败"}`
+          : `三域出口不一致或不可达：${traces.map((t) => `${t.name}=${t.ip || "失败"}/${t.loc || "?"}`).join(" · ")}`)
+      : `网络探测失败：${egressRes.err || "WSL 不可用"}`,
+    dnsOk: dnsRes.ok && dnsUs && ipv6Blocked,
+    dnsDetail: dnsRes.ok
+      ? `DNS出口=${dnsGeo || "未知"}${dnsIp ? ` (${dnsIp})` : ""} · IPv6出口=${ipv6Blocked ? "已阻断" : "存在泄漏"} · Claude域解析=${fakeOk ? "fake-ip (198.19/16)" : (fakeIps.length ? fakeIps.join(",") : "失败")}`
+      : `DNS 探测失败：${dnsRes.err || "WSL 不可用"}`,
+  };
+}
+
+async function probeWslBrowserFingerprint(port) {
+  let target = null;
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT", signal: AbortSignal.timeout(2500) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    target = await r.json();
+    if (!target.webSocketDebuggerUrl) throw new Error("缺少 CDP WebSocket 地址");
+  } catch (e) {
+    return { ok: false, detail: `WSL Chrome 未启动或 ${port} 调试口不可用（点「开 9333」后再测）` };
+  }
+  const expr = String.raw`(async () => {
+    const out = {
+      ua: navigator.userAgent,
+      language: navigator.language,
+      languages: Array.isArray(navigator.languages) ? navigator.languages.join(",") : "",
+      tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      offsetMin: new Date().getTimezoneOffset(),
+      locale: Intl.DateTimeFormat().resolvedOptions().locale,
+      hc: navigator.hardwareConcurrency || 0,
+      webdriver: !!navigator.webdriver,
+      fontHits: [],
+      webrtcSupport: typeof RTCPeerConnection !== "undefined",
+      candidateTypes: [],
+      leakIps: []
+    };
+    try {
+      const fonts = ["Arial","Times New Roman","Segoe UI","PingFang SC","Microsoft YaHei","SimSun","SimHei","Noto Sans CJK SC","Noto Serif CJK SC","WenQuanYi Micro Hei","Source Han Sans SC","MiSans","HarmonyOS Sans","OPPO Sans"];
+      const ctx = document.createElement("canvas").getContext("2d");
+      const base = "mmmmmmmmmmlli";
+      for (const f of fonts) {
+        ctx.font = "72px monospace";
+        const w1 = ctx.measureText(base).width;
+        ctx.font = "72px \"" + f + "\", monospace";
+        const w2 = ctx.measureText(base).width;
+        if (Math.abs(w2 - w1) > 0.5) out.fontHits.push(f);
+      }
+    } catch (e) {}
+    if (out.webrtcSupport) {
+      try {
+        out.leakIps = await new Promise((resolve) => {
+          const leaks = new Set();
+          const types = new Set();
+          let done = false;
+          let pc;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            try { pc.close(); } catch (e) {}
+            out.candidateTypes = Array.from(types);
+            resolve(Array.from(leaks));
+          };
+          try {
+            pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }] });
+          } catch (e) { resolve([]); return; }
+          pc.onicecandidate = (e) => {
+            if (!e.candidate) return finish();
+            const m = (e.candidate.candidate || "").match(/candidate:\S+ \d+ (\S+) \d+ (\S+) \d+ typ (\S+)/);
+            if (!m) return;
+            const ip = m[2];
+            const typ = m[3];
+            if (!ip || ip === "0.0.0.0" || ip.endsWith(".local")) return;
+            types.add(typ);
+            const priv = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|fc|fd|fe80)/i.test(ip);
+            if (!priv) leaks.add(ip);
+          };
+          pc.createDataChannel("x");
+          pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish());
+          setTimeout(finish, 2200);
+        });
+      } catch (e) {}
+    }
+    return out;
+  })()`;
+  try {
+    const info = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(target.webSocketDebuggerUrl);
+      let settled = false;
+      const timer = setTimeout(() => finish(new Error("CDP 评估超时")), 9000);
+      function finish(err, val) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        err ? reject(err) : resolve(val);
+      }
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: expr, awaitPromise: true, returnByValue: true } }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.id !== 1) return;
+          if (msg.error) return finish(new Error(msg.error.message || "CDP 错误"));
+          if (msg.result?.exceptionDetails) return finish(new Error(msg.result.exceptionDetails.text || "页面脚本异常"));
+          finish(null, msg.result?.result?.value || {});
+        } catch (e) { finish(e); }
+      };
+      ws.onerror = () => finish(new Error("CDP WebSocket 连接失败"));
+      ws.onclose = () => { if (!settled) finish(new Error("CDP WebSocket 已关闭")); };
+    });
+    const langs = String(info.languages || "").split(",").filter(Boolean);
+    const langOk = /^en-US/i.test(info.language || "") && (!langs.length || /^en-US/i.test(langs[0]));
+    const tzOk = info.tz === "America/New_York" && info.offsetMin === 300;
+    const zhFonts = (info.fontHits || []).filter((f) => /PingFang|YaHei|SimSun|SimHei|Noto .*CJK|WenQuanYi|Source Han|MiSans|HarmonyOS|OPPO/i.test(f));
+    const leaks = info.leakIps || [];
+    const webrtcOk = !!info.webrtcSupport && leaks.length === 0;
+    const chromeVer = (String(info.ua || "").match(/Chrome\/([\d.]+)/) || [])[1] || "?";
+    const offsetStr = `UTC${info.offsetMin > 0 ? "-" : "+"}${Math.abs(Number(info.offsetMin) || 0) / 60}`;
+    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && !info.webdriver;
+    return {
+      ok,
+      detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")}`,
+    };
+  } catch (e) {
+    return { ok: false, detail: `浏览器指纹探测失败：${e.message || "未知错误"}` };
+  } finally {
+    try { await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(target.id)}`, { signal: AbortSignal.timeout(1500) }); } catch {}
+  }
+}
+
 // ---------- HTTP Server ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
@@ -2886,11 +3099,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/api/env-check") {
     const items = [];
-    const runWsl = (cmd, timeout = 25000) => new Promise((resolve) => {
-      execFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { windowsHide: true, timeout }, (err, stdout, stderr) => {
-        resolve({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() });
-      });
-    });
+    const runWsl = (cmd, timeout = 25000) => runWslScript(cmd, timeout);
 
     // 1. WSL distro & fingerprint + services + scripts in ONE fast batched WSL call
     const probeScript = [
@@ -2904,6 +3113,7 @@ const server = http.createServer(async (req, res) => {
       'echo "DBUS=$([ -S /run/user/1000/bus ] && echo yes || echo no)"',
       'echo "MIHOMO=$(systemctl is-active mihomo 2>/dev/null || echo inactive)"',
       'echo "KILLSWITCH=$(ip rule show 2>/dev/null | grep -q \'32000:.*unreachable\' && echo ok || echo missing)"',
+      'echo "PROXY_EXPOSED=$(ss -ltn 2>/dev/null | grep -E \":(7890|9090) \" | grep -vE \"127\\.0\\.0\\.1:|\\[::1\\]:\" | wc -l)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
       'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99_human_core.py ] && [ -x /usr/local/bin/x99-control.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
@@ -2911,14 +3121,22 @@ const server = http.createServer(async (req, res) => {
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
     ].join("; ");
 
-    const wslRes = await runWsl(probeScript, 25000);
-    const kv = {};
-    if (wslRes.ok) {
-      for (const line of wslRes.out.split(/\r?\n/)) {
-        const i = line.indexOf("=");
-        if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1).trim();
-      }
-    }
+    const [wslRes, netProbe, cdpBridge] = await Promise.all([
+      runWsl(probeScript, 25000),
+      probeWslEgressAndDns().catch((e) => ({
+        egressOk: false,
+        egressDetail: `网络探测失败：${e.message}`,
+        dnsOk: false,
+        dnsDetail: `DNS 探测失败：${e.message}`,
+      })),
+      ensureCdpBridge().catch((e) => ({ ok: false, detail: e.message })),
+    ]);
+    const kv = wslRes.ok ? parseWslEnvKv(wslRes.out) : {};
+    const cdpBridgeOk = !!cdpBridge.ok;
+    const cdpPort = cdpBridge.chromePort || WSL_CHROME_PORT;
+    const browserProbePromise = (cdpBridgeOk && cdpBridge.chromeRunning)
+      ? probeWslBrowserFingerprint(cdpPort).catch((e) => ({ ok: false, detail: e.message || "浏览器指纹探测失败" }))
+      : Promise.resolve({ ok: false, detail: "WSL Chrome 未启动或 9333 调试口不可用（点「开 9333」拉起后再测）" });
 
     items.push({
       id: "wsl",
@@ -2937,17 +3155,46 @@ const server = http.createServer(async (req, res) => {
     });
 
     const ksOk = kv.KILLSWITCH === "ok";
+    const proxyExposed = Number(kv.PROXY_EXPOSED ?? 0);
+    const proxyPortsLocal = proxyExposed === 0;
     items.push({
       id: "mihomo",
       name: "美区静态 ISP 透明代理 (mihomo)",
-      ok: kv.MIHOMO === "active" && ksOk,
+      ok: kv.MIHOMO === "active" && ksOk && proxyPortsLocal,
       detail: kv.MIHOMO === "active"
-        ? (ksOk ? "TUN 全局美区代理运行中 · 出站防泄漏熔断已开启" : "TUN 运行中但未开启出站熔断，点下方一键初始化即可开启")
+        ? (ksOk
+            ? `TUN 全局美区代理运行中 · 出站防泄漏熔断已开启 · 代理端口${proxyPortsLocal ? "仅本机监听" : `有 ${proxyExposed} 个非回环监听`}`
+            : "TUN 运行中但未开启出站熔断，点下方一键初始化即可开启")
         : `状态：${kv.MIHOMO || "未运行"}`,
     });
 
+    items.push({
+      id: "claude-egress",
+      name: "Claude 三域出口与 TLS 证书",
+      ok: !!netProbe.egressOk,
+      detail: netProbe.egressDetail,
+    });
+
+    items.push({
+      id: "dns-leak",
+      name: "DNS / IPv6 防泄漏与域名分流",
+      ok: !!netProbe.dnsOk,
+      detail: netProbe.dnsDetail,
+    });
+
     let vncHttpOk = false;
-    try { vncHttpOk = (await fetch("http://127.0.0.1:6080/vnc_clean.html?v=hwcursor2", { signal: AbortSignal.timeout(1200) })).ok; } catch {}
+    let sseMode = "";
+    await Promise.all([
+      (async () => {
+        try { vncHttpOk = (await fetch("http://127.0.0.1:6080/vnc_clean.html?v=hwcursor2", { signal: AbortSignal.timeout(1200) })).ok; } catch {}
+      })(),
+      (async () => {
+        try {
+          const r = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
+          if (r.ok) { const j = await r.json(); sseMode = j.mode || "ok"; }
+        } catch {}
+      })(),
+    ]);
     const novncPatched = kv.NOVNC_PATCH === "ok";
     items.push({
       id: "vnc",
@@ -2958,11 +3205,6 @@ const server = http.createServer(async (req, res) => {
         : `服务=${kv.VNC_SVC || "未知"} · 端口6080=${vncHttpOk ? "通" : "不通"}`,
     });
 
-    let sseMode = "";
-    try {
-      const r = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
-      if (r.ok) { const j = await r.json(); sseMode = j.mode || "ok"; }
-    } catch {}
     items.push({
       id: "sse",
       name: "零轮询 XFixes 内存剪贴板桥接",
@@ -2999,10 +3241,6 @@ const server = http.createServer(async (req, res) => {
 
     // 9. Windows 本机 CDP 调试桥：统一 127.0.0.1:9333 -> WSL Chrome 9333（9333 被 Windows 本机 Chrome 占用时避让到 19333）
     // 先做一次幂等自愈（探测端口、把 9333 转发指到正确端口），再按自愈结果判定
-    let cdpBridge = { ok: false, detail: "检测失败" };
-    try { cdpBridge = await ensureCdpBridge(); } catch (e) { cdpBridge = { ok: false, detail: e.message }; }
-    const cdpBridgeOk = !!cdpBridge.ok;
-    const cdpPort = cdpBridge.chromePort || WSL_CHROME_PORT;
     items.push({
       id: "cdp-bridge",
       name: "Windows 本机 CDP 调试桥 (127.0.0.1:9333 → WSL Chrome 9333)",
@@ -3012,8 +3250,16 @@ const server = http.createServer(async (req, res) => {
         : `WSL 9333 入口=${cdpBridge.socat?.state || kv.CDP_LISTEN || "未知"} · ${cdpBridge.detail || "未知"} · 点击「开 9333」会自动修复`,
     });
 
+    const browserProbe = await browserProbePromise;
+    items.push({
+      id: "browser-fingerprint",
+      name: "WSL Chrome 浏览器指纹与 WebRTC",
+      ok: !!browserProbe.ok,
+      detail: browserProbe.detail,
+    });
+
     const passed = items.filter((x) => x.ok).length;
-    res.writeHead(200, { "Content-Type": "application/json" });
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items }));
   }
 

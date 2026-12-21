@@ -242,7 +242,74 @@ def generate_vnc_clean():
   html, body { width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #181818 !important; }
   #top_bar, #noVNC_status_bar { display: none !important; }
   #screen { width: 100vw !important; height: 100vh !important; overflow: hidden !important; }
-</style></head>"""
+  /* 1:1 原图模式：不显示滚动条，画面切换成「鼠标贴边自动平移」 */
+  #screen > div { overflow: hidden !important; scrollbar-width: none !important; -ms-overflow-style: none !important; }
+  #screen > div::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+</style>
+<script>
+(function () {
+  var EDGE = 30;        // 鼠标距面板边缘多少 CSS 像素开始自动平移
+  var MIN_SPEED = 2.2;  // 刚进入边缘带时的速度 (px/帧)
+  var MAX_SPEED = 16;   // 贴死边缘时的最大速度 (px/帧)
+  var screenEl = null;   // <script> 在 <head> 里执行，此时 #screen 还没解析出来，用到时再取
+  var px = null, py = null, inside = false, buttonsDown = false, raf = null;
+
+  function getScreen() { if (!screenEl) screenEl = document.getElementById('screen'); return screenEl; }
+  function scroller() {
+    var el = getScreen();
+    var first = el && el.firstElementChild;
+    return first && first.tagName === 'DIV' ? first : null;
+  }
+  function panMode() {
+    return !!(window.__rfb && window.__rfb.scaleViewport === false);
+  }
+  function speed(dist) {
+    if (dist >= EDGE) return 0;
+    var k = Math.max(0, Math.min(1, (EDGE - dist) / EDGE));
+    return Math.min(MAX_SPEED, MIN_SPEED + k * k * (MAX_SPEED - MIN_SPEED));
+  }
+  function tick() {
+    raf = null;
+    var sc = scroller();
+    if (!sc || !panMode() || !inside || buttonsDown || px === null) return;
+    var el = getScreen(); if (!el) return;
+    var w = el.clientWidth, h = el.clientHeight;
+    var dl = px, dr = w - px, dt = py, db = h - py;
+    var vx = 0, vy = 0;
+    if (dl < EDGE) vx = -speed(Math.max(0, dl));
+    else if (dr < EDGE) vx = speed(Math.max(0, dr));
+    if (dt < EDGE) vy = -speed(Math.max(0, dt));
+    else if (db < EDGE) vy = speed(Math.max(0, db));
+    if (!vx && !vy) return;
+    var maxL = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    var maxT = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    var nl = Math.max(0, Math.min(maxL, sc.scrollLeft + vx));
+    var nt = Math.max(0, Math.min(maxT, sc.scrollTop + vy));
+    var moved = false;
+    if (nl !== sc.scrollLeft) { sc.scrollLeft = nl; moved = true; }
+    if (nt !== sc.scrollTop) { sc.scrollTop = nt; moved = true; }
+    if (moved) raf = requestAnimationFrame(tick);
+  }
+  function kick() { if (raf === null) raf = requestAnimationFrame(tick); }
+
+  document.addEventListener('mousemove', function (e) {
+    inside = true; px = e.clientX; py = e.clientY; kick();
+  }, true);
+  document.addEventListener('mousedown', function () { buttonsDown = true; });
+  document.addEventListener('mouseup', function () { buttonsDown = false; kick(); });
+  document.documentElement.addEventListener('mouseleave', function () { inside = false; px = null; });
+  document.addEventListener('wheel', function (e) {
+    if (!panMode()) return;
+    var sc = scroller(); if (!sc) return;
+    e.preventDefault();
+    var dx = (e.deltaX || 0) + (e.shiftKey ? (e.deltaY || 0) : 0);
+    var dy = e.shiftKey ? 0 : (e.deltaY || 0);
+    sc.scrollLeft = Math.max(0, Math.min(Math.max(0, sc.scrollWidth - sc.clientWidth), sc.scrollLeft + dx));
+    sc.scrollTop = Math.max(0, Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), sc.scrollTop + dy));
+  }, { passive: false });
+  window.addEventListener('resize', kick);
+})();
+</script></head>"""
     assert "</head>" in out, "vnc_lite.html: </head> not found"
     out = out.replace("</head>", clean_css, 1)
 

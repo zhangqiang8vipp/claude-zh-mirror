@@ -3819,6 +3819,16 @@ const server = http.createServer(async (req, res) => {
       );
     }
     initSteps.push("sudo chmod +x /usr/local/bin/x99-* /usr/local/bin/claude-web-api.py /usr/local/bin/patch-novnc.py 2>/dev/null || true");
+    // :99 桌面增强：Chrome 渲染包装（Mesa/D3D12）、Chrome 窗口化桌面项、底部任务栏 tint2 配置
+    const gcWrapper = shQ(`${scriptsDir}/google-chrome-wsl.sh`);
+    const tint2Cfg = shQ(`${scriptsDir}/tint2rc`);
+    const gcDesktop = shQ(`${scriptsDir}/google-chrome.desktop`);
+    initSteps.push(
+      `if [ -f ${gcWrapper} ]; then tr -d '\\r' < ${gcWrapper} > /tmp/google-chrome-wsl && sudo mv /tmp/google-chrome-wsl /usr/local/bin/google-chrome-wsl && sudo chmod +x /usr/local/bin/google-chrome-wsl; fi`,
+      `if [ -f ${gcDesktop} ]; then mkdir -p /home/claude/.local/share/applications && tr -d '\\r' < ${gcDesktop} > /home/claude/.local/share/applications/google-chrome.desktop; fi`,
+      `if [ -f ${tint2Cfg} ]; then mkdir -p /home/claude/.config/tint2 && tr -d '\\r' < ${tint2Cfg} > /home/claude/.config/tint2/tint2rc; fi`,
+      "if ! dpkg -s tint2 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tint2; fi"
+    );
     initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
     initSteps.push("if ! python3 -c 'import gi; gi.require_version(\"Atspi\", \"2.0\")' >/dev/null 2>&1 || ! dpkg -s libatk-adaptor >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-gi gir1.2-atspi-2.0 libatk-adaptor at-spi2-core; fi");
     initSteps.push("if ! dpkg -s fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf; fi");

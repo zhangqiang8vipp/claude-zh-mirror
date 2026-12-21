@@ -4545,11 +4545,15 @@
         if (e.target.closest(".menu-item") && !e.target.closest("button:disabled")) d.open = false;
       });
     });
+    const closeAllMenus = () => menuDetails.forEach((d) => { if (d.open) d.open = false; });
     document.addEventListener("click", (e) => {
       menuDetails.forEach((d) => { if (d.open && !d.contains(e.target)) d.open = false; });
     });
+    // 点击 :99 画面（iframe 内部）不会冒泡到父页面：靠窗口失焦 / 鼠标移入画面时把弹窗收起
+    window.addEventListener("blur", closeAllMenus);
+    vncFrame.addEventListener("pointerenter", closeAllMenus);
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") menuDetails.forEach((d) => (d.open = false));
+      if (e.key === "Escape") closeAllMenus();
     });
 
     // Silent background check 2s after startup so top badge dot stays accurate

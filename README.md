@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.10**（环境自然度与防泄漏补全：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录，启动参数加 `--accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist` 让 WebGL 正常可用；环境体检的浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检）。
+> 当前版本：**v1.9.11**（在 v1.9.10 自然度补全基础上补齐 Ubuntu 桌面常见字体基线：fonts-noto-core / fonts-ubuntu / fonts-cantarell / fonts-freefont-ttf，严格保持中文字体为 0）。v1.9.10：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录，启动参数加 `--accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist` 让 WebGL 正常可用；环境体检的浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -261,6 +261,7 @@ curl http://127.0.0.1:9333/json/version
 - **单一 profile**：无论 9333 调试模式还是普通模式都使用 `/home/claude/.config/chrome-cdp`。9333 已在运行时点普通模式会直接复用当前实例开新标签（`reusedCdp: true`）；9333 未运行时以同一 profile、不带调试端口启动，避免同 profile 双开冲突与「新 profile 无登录态」。
 - **统一启动参数**：`--lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`。实测 WebGL/WebGL2 可用，unmasked 渲染器为 `ANGLE (Mesa, llvmpipe (LLVM 20.1.2 256 bits), OpenGL 4.5)`（真实 Linux Mesa 软件渲染，不再是 `null` 或 SwiftShader）。
 - **emoji 与语音**：WSL 安装 `fonts-noto-color-emoji`、`speech-dispatcher`、`espeak-ng` 并启用 `speech-dispatcher.socket`；`/api/env-init` 检测缺包会自动 apt 安装并 `fc-cache -f`。Chrome `speechSynthesis.getVoices()` 返回 19 个 Google 语音（首次调用可能需要等 `voiceschanged`，env-check 会最多等 2.5s）。
+- **桌面字体基线（v1.9.11）**：补装 `fonts-noto-core`、`fonts-ubuntu`、`fonts-cantarell`、`fonts-freefont-ttf`（`--no-install-recommends`，避免带入 CJK 字体），`fc-list` 字体数由 207 增至 495，`fc-list :lang=zh` 仍为 0；`/api/env-init` 同步纳入缺包自动安装。
 - **环境体检第 12 项**：除 Chrome 版本/语言/时区/0 中文字体/WebRTC 外，新增 `WebGL=Mesa llvmpipe` 与 `语音=N`；`speechVoices === 0` 或 WebGL 不可用均判不通过。
 - **已知边界**：语音列表包含 Google 提供的多语言网络语音（含 zh-CN），这是 Chrome Linux 默认行为，未做额外伪装；无中文字体仍为 0。
 

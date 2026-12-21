@@ -1,0 +1,68 @@
+#---- mirror-ui :99 taskbar (window switcher) ----
+# Backgrounds
+rounded = 0
+border_width = 0
+background_color = #1f2328 100
+
+rounded = 0
+border_width = 0
+background_color = #2b313a 100
+
+rounded = 6
+border_width = 0
+background_color = #3a424e 100
+
+rounded = 6
+border_width = 0
+background_color = #d97757 100
+
+rounded = 6
+border_width = 0
+background_color = #8a4a33 100
+
+# Panel
+panel_monitor = all
+panel_position = bottom center horizontal
+panel_items = TC
+panel_size = 100% 40
+panel_margin = 0 0
+panel_padding = 6 5 6
+panel_background_id = 1
+panel_dock = 0
+panel_layer = top
+panel_shrink = 0
+autohide = 0
+strut_policy = follow_size
+panel_window_name = taskbar99
+disable_transparency = 1
+
+# Taskbar
+taskbar_mode = single_desktop
+taskbar_padding = 2 0 2
+taskbar_background_id = 1
+taskbar_active_background_id = 1
+taskbar_name = 0
+taskbar_distribute_size = 1
+taskbar_sort_order = none
+taskbar_hide_if_empty = 0
+
+# Tasks
+task_icon = 0
+task_text = 1
+task_centered = 1
+task_maximum_size = 520 30
+task_padding = 10 4
+task_font = DejaVu Sans 10
+task_font_color = #e6e6e6 100
+task_background_id = 2
+task_active_background_id = 3
+task_urgent_background_id = 4
+task_iconified_background_id = 2
+mouse_left = toggle_iconify
+
+# Clock
+time1_format = %H:%M
+time1_font = DejaVu Sans 10
+clock_font_color = #e6e6e6 100
+clock_padding = 6 0
+clock_background_id = 1

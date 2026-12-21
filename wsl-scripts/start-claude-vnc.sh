@@ -23,10 +23,27 @@ mkdir -p /home/claude/.config/openbox
 cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus>
+    <focusPolicy>ClickToFocus</focusPolicy>
+    <focusNew>yes</focusNew>
+    <raiseOnFocus>yes</raiseOnFocus>
+  </focus>
   <applications>
     <application class="*">
       <decor>no</decor>
       <maximized>true</maximized>
+    </application>
+    <application name="google-chrome" class="Google-chrome">
+      <decor>yes</decor>
+      <maximized>false</maximized>
+      <position force="yes">
+        <x>140</x>
+        <y>70</y>
+      </position>
+      <size force="yes">
+        <width>1000</width>
+        <height>820</height>
+      </size>
     </application>
   </applications>
 </openbox_config>
@@ -39,6 +56,11 @@ sleep 1.5
 
 # 2. Start Openbox window manager on :99
 openbox --config-file /home/claude/.config/openbox/rc.xml >/tmp/openbox99.log 2>&1 &
+sleep 0.5
+
+# 2b. Start tint2 taskbar on :99 (click to switch between Claude app and Chrome)
+mkdir -p /home/claude/.config/tint2
+tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
 sleep 0.5
 
 # 3. Start noVNC websockify on 127.0.0.1:6080 with 20s heartbeat (prevents WSL2 idle TCP drop!)
@@ -61,6 +83,9 @@ while true; do
   fi
   if ! pgrep -f "websockify.*6080" >/dev/null 2>&1; then
     websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
+  fi
+  if ! pgrep -x tint2 >/dev/null 2>&1; then
+    tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
   fi
   /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret --force-renderer-accessibility >/tmp/claude-desktop99.log 2>&1 || true
   sleep 1.2

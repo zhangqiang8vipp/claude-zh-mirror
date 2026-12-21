@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.9**（环境体检升级为 12 项：新增 Claude 三域 `/cdn-cgi/trace` 出口一致性、TLS 证书校验、DNS/EDNS 与 IPv6 防泄漏、Claude 域 fake-ip 分流、WSL Chrome 语言/时区/中文字体/WebRTC 公网泄漏检测，并检查 mihomo 代理端口是否只监听本机）。
+> 当前版本：**v1.9.10**（环境自然度与防泄漏补全：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录，启动参数加 `--accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist` 让 WebGL 正常可用；环境体检的浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检）。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -256,6 +256,14 @@ curl http://127.0.0.1:9333/json/version
 
 返回 WSL 内 Chrome 的 CDP 版本 JSON 即可；本地 CDP 脚本 / MCP 可直接连 `http://127.0.0.1:9333`。注意：这个带 `--remote-debugging-port` 的 Chrome 只用于本地调试/自动化，**不要用它登录 `claude.ai`**。
 
+### 统一资料目录与自然度增强（v1.9.10）
+
+- **单一 profile**：无论 9333 调试模式还是普通模式都使用 `/home/claude/.config/chrome-cdp`。9333 已在运行时点普通模式会直接复用当前实例开新标签（`reusedCdp: true`）；9333 未运行时以同一 profile、不带调试端口启动，避免同 profile 双开冲突与「新 profile 无登录态」。
+- **统一启动参数**：`--lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`。实测 WebGL/WebGL2 可用，unmasked 渲染器为 `ANGLE (Mesa, llvmpipe (LLVM 20.1.2 256 bits), OpenGL 4.5)`（真实 Linux Mesa 软件渲染，不再是 `null` 或 SwiftShader）。
+- **emoji 与语音**：WSL 安装 `fonts-noto-color-emoji`、`speech-dispatcher`、`espeak-ng` 并启用 `speech-dispatcher.socket`；`/api/env-init` 检测缺包会自动 apt 安装并 `fc-cache -f`。Chrome `speechSynthesis.getVoices()` 返回 19 个 Google 语音（首次调用可能需要等 `voiceschanged`，env-check 会最多等 2.5s）。
+- **环境体检第 12 项**：除 Chrome 版本/语言/时区/0 中文字体/WebRTC 外，新增 `WebGL=Mesa llvmpipe` 与 `语音=N`；`speechVoices === 0` 或 WebGL 不可用均判不通过。
+- **已知边界**：语音列表包含 Google 提供的多语言网络语音（含 zh-CN），这是 Chrome Linux 默认行为，未做额外伪装；无中文字体仍为 0。
+
 ### 在本机 MCP 客户端里接入 9333（与 9223 同款方式）
 
 `chrome-devtools-mcp` 已按 9223 的命令照抄一份，只把 `--browser-url` 换成 `http://127.0.0.1:9333`：
@@ -313,7 +321,8 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
 - `wsl.exe -d claude -- bash -c <脚本>` 经 Windows `execFile` 传参时，脚本里的嵌套双引号/正则反斜杠容易被二次转义导致 `syntax error near unexpected token`；env-check 里的本地巡检、三域 trace、DNS 探测统一改用 `runWslScript()`：脚本在 Node 侧 base64 编码后以 `echo <b64> | base64 -d | bash` 传入，彻底避开 Windows 命令行引号规则。
-- 搬迁后验证：`/api/env-check` 应 12/12 通过（第 11 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；第 12 项 WSL Chrome 指纹与 WebRTC：语言 en-US、时区纽约、0 中文字体、无公网泄漏；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
+- 搬迁后验证：`/api/env-check` 应 12/12 通过（第 11 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；第 12 项 WSL Chrome 指纹与 WebRTC：语言 en-US、时区纽约、0 中文字体、无公网泄漏、WebGL 可用、语音列表非空；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
+- 清理同 profile 旧 Chrome 时 `pkill -f` 的模式必须以 `/opt/google/chrome/chrome` 开头（如 `^/opt/google/chrome/chrome .*--user-data-dir=/home/claude/.config/chrome-cdp`），不能只写 `user-data-dir=...`，否则会匹配到命令行里同样带该字样的当前 bash 自身，导致启动脚本被自己杀掉。
 
 ---
 

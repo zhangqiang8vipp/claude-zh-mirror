@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.11**（在 v1.9.10 自然度补全基础上补齐 Ubuntu 桌面常见字体基线：fonts-noto-core / fonts-ubuntu / fonts-cantarell / fonts-freefont-ttf，严格保持中文字体为 0）。v1.9.10：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录，启动参数加 `--accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist` 让 WebGL 正常可用；环境体检的浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检。
+> 当前版本：**v1.9.12**（在 v1.9.11 基础上启用 WebGPU：Chrome 启动参数追加 `--enable-unsafe-webgpu --enable-features=Vulkan`，`navigator.gpu.requestAdapter()` 可用，适配器为 Chrome 自带 SwiftShader 软件后端；WebGL 仍为 Mesa llvmpipe；环境体检浏览器项新增 `WebGPU=SwiftShader` 检查，缺失即不通过）。v1.9.11：补齐 Ubuntu 桌面常见字体基线 fonts-noto-core / fonts-ubuntu / fonts-cantarell / fonts-freefont-ttf，严格保持中文字体为 0。v1.9.10：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录，启动参数加 `--accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist` 让 WebGL 正常可用；环境体检的浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检。
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -259,10 +259,11 @@ curl http://127.0.0.1:9333/json/version
 ### 统一资料目录与自然度增强（v1.9.10）
 
 - **单一 profile**：无论 9333 调试模式还是普通模式都使用 `/home/claude/.config/chrome-cdp`。9333 已在运行时点普通模式会直接复用当前实例开新标签（`reusedCdp: true`）；9333 未运行时以同一 profile、不带调试端口启动，避免同 profile 双开冲突与「新 profile 无登录态」。
-- **统一启动参数**：`--lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`。实测 WebGL/WebGL2 可用，unmasked 渲染器为 `ANGLE (Mesa, llvmpipe (LLVM 20.1.2 256 bits), OpenGL 4.5)`（真实 Linux Mesa 软件渲染，不再是 `null` 或 SwiftShader）。
+- **统一启动参数**：`--lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --enable-unsafe-webgpu --enable-features=Vulkan --no-first-run --no-default-browser-check`。实测 WebGL/WebGL2 可用，unmasked 渲染器为 `ANGLE (Mesa, llvmpipe (LLVM 20.1.2 256 bits), OpenGL 4.5)`（真实 Linux Mesa 软件渲染，不再是 `null` 或 SwiftShader）。
+- **WebGPU（v1.9.12）**：`navigator.gpu` 与 `requestAdapter()` 可用，适配器为 Chrome 自带 `vendor=google / architecture=swiftshader` 软件后端。已实测强制 `VK_ICD_FILENAMES` 指向 Mesa lavapipe、`--use-vulkan=native`、`--use-webgpu-adapter=vulkan`、`--force-webgpu-adapter=vulkan` 等多组参数，Chrome 仍选择自带 SwiftShader，无法在 WSL 无硬件 GPU 环境下拿到 lavapipe/真实 GPU 适配器；如需回退只需去掉 `--enable-unsafe-webgpu --enable-features=Vulkan`。
 - **emoji 与语音**：WSL 安装 `fonts-noto-color-emoji`、`speech-dispatcher`、`espeak-ng` 并启用 `speech-dispatcher.socket`；`/api/env-init` 检测缺包会自动 apt 安装并 `fc-cache -f`。Chrome `speechSynthesis.getVoices()` 返回 19 个 Google 语音（首次调用可能需要等 `voiceschanged`，env-check 会最多等 2.5s）。
 - **桌面字体基线（v1.9.11）**：补装 `fonts-noto-core`、`fonts-ubuntu`、`fonts-cantarell`、`fonts-freefont-ttf`（`--no-install-recommends`，避免带入 CJK 字体），`fc-list` 字体数由 207 增至 495，`fc-list :lang=zh` 仍为 0；`/api/env-init` 同步纳入缺包自动安装。
-- **环境体检第 12 项**：除 Chrome 版本/语言/时区/0 中文字体/WebRTC 外，新增 `WebGL=Mesa llvmpipe` 与 `语音=N`；`speechVoices === 0` 或 WebGL 不可用均判不通过。
+- **环境体检第 12 项**：除 Chrome 版本/语言/时区/0 中文字体/WebRTC 外，新增 `WebGL=Mesa llvmpipe`、`WebGPU=SwiftShader` 与 `语音=N`；`speechVoices === 0`、WebGL 不可用或 WebGPU 不可用均判不通过。
 - **已知边界**：语音列表包含 Google 提供的多语言网络语音（含 zh-CN），这是 Chrome Linux 默认行为，未做额外伪装；无中文字体仍为 0。
 
 ### 在本机 MCP 客户端里接入 9333（与 9223 同款方式）

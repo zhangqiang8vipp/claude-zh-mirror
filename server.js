@@ -2582,7 +2582,7 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 统一 Chrome 资料目录：正常模式与 9333 调试模式共用同一 profile，避免同一账号在 Claude 侧出现两套设备指纹。
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
-const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
+const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --enable-unsafe-webgpu --enable-features=Vulkan --no-first-run --no-default-browser-check`;
 
 function isMirroredWslNetworking() {
   try {
@@ -2907,8 +2907,12 @@ async function probeWslEgressAndDns() {
 
 async function probeWslBrowserFingerprint(port) {
   let target = null;
+  // about:blank / data: 顶层页在 Chrome 里 isSecureContext=false，navigator.gpu 不会暴露；用 file:// 本地页拿到安全上下文
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT", signal: AbortSignal.timeout(2500) });
+    await runWslScript("printf '%s' '<!doctype html><meta charset=\"utf-8\"><body>probe</body>' > /tmp/__mirror_fp_probe.html", 5000);
+  } catch {}
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/new?file:///tmp/__mirror_fp_probe.html`, { method: "PUT", signal: AbortSignal.timeout(2500) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     target = await r.json();
     if (!target.webSocketDebuggerUrl) throw new Error("缺少 CDP WebSocket 地址");
@@ -2931,6 +2935,7 @@ async function probeWslBrowserFingerprint(port) {
       leakIps: [],
       webgl: null,
       webgl2: null,
+      webgpu: null,
       speechVoices: -1
     };
     try { if (window.speechSynthesis) speechSynthesis.getVoices(); } catch (e) {}
@@ -2955,6 +2960,21 @@ async function probeWslBrowserFingerprint(port) {
           unmaskedVendor: ext2 ? wg2.getParameter(ext2.UNMASKED_VENDOR_WEBGL) : null,
           unmaskedRenderer: ext2 ? wg2.getParameter(ext2.UNMASKED_RENDERER_WEBGL) : null
         };
+      }
+    } catch (e) {}
+    try {
+      if (navigator.gpu) {
+        const ad = await navigator.gpu.requestAdapter();
+        if (ad) {
+          const ai = ad.info || {};
+          out.webgpu = {
+            vendor: ai.vendor || "",
+            architecture: ai.architecture || "",
+            device: ai.device || "",
+            description: ai.description || "",
+            fallback: !!ad.isFallbackAdapter
+          };
+        }
       }
     } catch (e) {}
     try {
@@ -3052,17 +3072,21 @@ async function probeWslBrowserFingerprint(port) {
     const leaks = info.leakIps || [];
     const webrtcOk = !!info.webrtcSupport && leaks.length === 0;
     const webglOk = !!info.webgl;
+    const webgpuOk = !!info.webgpu;
     const speechOk = Number(info.speechVoices) > 0;
     const webglRaw = String(info.webgl?.unmaskedRenderer || info.webgl?.renderer || "");
     const webglLabel = webglOk
       ? (/llvmpipe/i.test(webglRaw) ? "Mesa llvmpipe" : (/SwiftShader/i.test(webglRaw) ? "SwiftShader" : (webglRaw.slice(0, 48) || "可用")))
       : "不可用";
+    const webgpuLabel = webgpuOk
+      ? (/swiftshader/i.test(info.webgpu.architecture || "") ? "SwiftShader" : ([info.webgpu.vendor, info.webgpu.architecture].filter(Boolean).join("/") || "可用"))
+      : "不可用";
     const chromeVer = (String(info.ua || "").match(/Chrome\/([\d.]+)/) || [])[1] || "?";
     const offsetStr = `UTC${info.offsetMin > 0 ? "-" : "+"}${Math.abs(Number(info.offsetMin) || 0) / 60}`;
-    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && webglOk && speechOk && !info.webdriver;
+    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && webglOk && webgpuOk && speechOk && !info.webdriver;
     return {
       ok,
-      detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")} · WebGL=${webglLabel}${info.speechVoices >= 0 ? ` · 语音=${info.speechVoices}` : ""}`,
+      detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")} · WebGL=${webglLabel} · WebGPU=${webgpuLabel}${info.speechVoices >= 0 ? ` · 语音=${info.speechVoices}` : ""}`,
     };
   } catch (e) {
     return { ok: false, detail: `浏览器指纹探测失败：${e.message || "未知错误"}` };

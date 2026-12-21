@@ -2,7 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { execFile, spawn } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
 const { controlHealth, controlSelect, controlNew, controlType, isControlUnavailable } = require("./x99-control-client");
@@ -2583,8 +2583,23 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
 const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
-// 通过 WSLg /dev/dxg + Mesa D3D12 使用 Windows 真实 GPU（优先 NVIDIA，避免落到 llvmpipe 软件渲染）
-const WSL_CHROME_ENV = `DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`;
+// 通过 WSLg /dev/dxg + Mesa D3D12 使用 Windows 真实 GPU，避免落到 llvmpipe 软件渲染。
+// 自动识别显卡厂商（NVIDIA / AMD / Intel，优先独显）；也可用 MIRROR_WSL_GPU_ADAPTER 覆盖，留空则由 Mesa 自选适配器。
+function detectWslGpuAdapterName() {
+  if (process.env.MIRROR_WSL_GPU_ADAPTER !== undefined) return process.env.MIRROR_WSL_GPU_ADAPTER.trim();
+  try {
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"], { encoding: "utf8", timeout: 4000, windowsHide: true });
+    const names = out.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const pick = names.find(n => /nvidia/i.test(n)) || names.find(n => /amd|radeon/i.test(n)) || names.find(n => /intel/i.test(n)) || "";
+    if (/nvidia/i.test(pick)) return "NVIDIA";
+    if (/amd|radeon/i.test(pick)) return "AMD";
+    if (/intel/i.test(pick)) return "Intel";
+  } catch {}
+  return "";
+}
+const WSL_GPU_ADAPTER = detectWslGpuAdapterName();
+const WSL_GPU_ADAPTER_ENV = WSL_GPU_ADAPTER ? ` MESA_D3D12_DEFAULT_ADAPTER_NAME=${WSL_GPU_ADAPTER}` : "";
+const WSL_CHROME_ENV = `DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0${WSL_GPU_ADAPTER_ENV}`;
 
 function isMirroredWslNetworking() {
   try {

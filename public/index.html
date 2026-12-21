@@ -2198,12 +2198,25 @@
           <button id="openChromeNormalBtn" class="icon-btn" type="button" title="正常启动 WSL 纯美区 Chrome（无调试端口，可正常登录 claude.ai）">🌐 美区浏览器</button>
           <button id="openChromeCdpBtn" class="icon-btn" type="button" title="带调试端口 9333 启动 WSL 美区 Chrome，Windows 本机 CDP 统一入口 http://127.0.0.1:9333">🔧 开 9333</button>
           <button id="openCheckSitesBtn" class="icon-btn" type="button" title="在 WSL 纯美区 Chrome 中打开 fuck-claude / whoer / ping0 / checkcc">🔍 测纯净度</button>
+          <button id="deviceResetBtn" class="icon-btn" type="button" title="一键把当前 WSL 克隆重置为一台全新的独立设备：更换 hostname / machine-id，清空 Claude 登录态、Keyring、Chrome 资料目录与聊天缓存，并重启 WSL 服务（适合把备份还原成第二台主机后使用）">🆔 独立成第二台</button>
         </div>
         <div style="display:flex; gap:6px;">
           <button id="closeEnvModal" class="icon-btn" type="button">关闭</button>
           <button id="recheckEnvBtn" class="icon-btn" type="button">🔄 重检</button>
           <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button" title="幂等的初始化 / 修复流程：同步 WSL 脚本、补齐依赖、启用并启动服务">⚡ 一键初始化 / 修复</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Device Reset Confirm Modal (独立成第二台设备) -->
+  <div id="deviceResetModalMask" class="modal-mask">
+    <div class="modal" style="width: 480px;">
+      <h2>🆔 独立成第二台设备</h2>
+      <p class="desc">把当前 WSL 重置为一台全新的独立设备：<br>· 更换 hostname 与 /etc/machine-id<br>· 清空 Claude 登录态、GNOME Keyring、Chrome 资料目录（需重新登录）<br>· 清空工作台聊天翻译历史与会话缓存（config.json 里的翻译 / LLM key 保留）<br>· 重启 WSL 服务，约 20–40 秒<br><br>只建议在「把备份克隆到第二台主机」后执行。第一台主机的账号与登录态不受影响；完成后请换另一个 Claude 账号在 :99 登录。</p>
+      <div class="modal-actions">
+        <button id="cancelDeviceReset" class="icon-btn" type="button">取消</button>
+        <button id="confirmDeviceReset" class="icon-btn btn-primary" type="button">确认重置</button>
       </div>
     </div>
   </div>
@@ -4417,6 +4430,43 @@
         autoInitEnvBtn.disabled = false;
         recheckEnvBtn.disabled = false;
         autoInitEnvBtn.textContent = "⚡ 一键初始化 / 修复";
+      }
+    };
+
+    const deviceResetBtn = document.getElementById("deviceResetBtn");
+    const deviceResetModalMask = document.getElementById("deviceResetModalMask");
+    const cancelDeviceReset = document.getElementById("cancelDeviceReset");
+    const confirmDeviceReset = document.getElementById("confirmDeviceReset");
+    deviceResetBtn.onclick = () => deviceResetModalMask.classList.add("open");
+    cancelDeviceReset.onclick = () => deviceResetModalMask.classList.remove("open");
+    deviceResetModalMask.onclick = (e) => { if (e.target === deviceResetModalMask) deviceResetModalMask.classList.remove("open"); };
+    confirmDeviceReset.onclick = async () => {
+      deviceResetModalMask.classList.remove("open");
+      deviceResetBtn.disabled = true;
+      confirmDeviceReset.disabled = true;
+      recheckEnvBtn.disabled = true;
+      autoInitEnvBtn.disabled = true;
+      deviceResetBtn.textContent = "⏳ 正在重置身份...";
+      envSummary.innerHTML = '<span>🆔 正在重置为独立设备：更换 hostname / machine-id，清空登录态、Chrome 资料与聊天缓存，重启 WSL 服务...</span><span>执行中</span>';
+      envList.innerHTML = "";
+      try {
+        const res = await (await fetch("/api/device-reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).json();
+        if (!res.ok) throw new Error(res.error || "重置失败");
+        envSummary.innerHTML = `<span style="color:#2F9E66;">✅ 已重置为独立设备：${esc(res.oldHostname)} → ${esc(res.newHostname)}（machine-id ${esc(String(res.newMachineId || "").slice(0, 8))}…）${res.servicesReady ? "" : "，部分服务仍在启动"}。正在拉起全新 Chrome 资料目录并复检...</span><span>完成</span>`;
+        try {
+          await fetch("/api/open-wsl-chrome", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "cdp", openChecks: false }) });
+        } catch {}
+        await new Promise((r) => setTimeout(r, 1500));
+        await runEnvCheck(false);
+        connectVncWhenReady("已重置为独立设备，正在连接后台屏 :99（请用另一个 Claude 账号登录）...");
+      } catch (e) {
+        envSummary.innerHTML = `<span style="color:#C53030;">❌ 重置失败：${esc(e.message)}</span><span>异常</span>`;
+      } finally {
+        deviceResetBtn.disabled = false;
+        confirmDeviceReset.disabled = false;
+        recheckEnvBtn.disabled = false;
+        autoInitEnvBtn.disabled = false;
+        deviceResetBtn.textContent = "🆔 独立成第二台";
       }
     };
 

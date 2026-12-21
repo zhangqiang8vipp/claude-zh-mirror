@@ -2582,7 +2582,7 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 统一 Chrome 资料目录：正常模式与 9333 调试模式共用同一 profile，避免同一账号在 Claude 侧出现两套设备指纹。
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
-const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
+const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --disable-gpu-rasterization --no-first-run --no-default-browser-check`;
 // 通过 WSLg /dev/dxg + Mesa D3D12 使用 Windows 真实 GPU，避免落到 llvmpipe 软件渲染。
 // 自动识别显卡厂商（NVIDIA / AMD / Intel，优先独显）；也可用 MIRROR_WSL_GPU_ADAPTER 覆盖，留空则由 Mesa 自选适配器。
 function detectWslGpuAdapterName() {
@@ -3847,6 +3847,112 @@ const server = http.createServer(async (req, res) => {
       setStatus(err ? "error" : "connected", err ? `初始化 / 修复部分异常: ${(stderr || err.message).slice(0, 80)}` : "环境初始化 / 修复完成！");
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() }));
+    });
+    return;
+  }
+
+  // ---------- 一键独立成第二台设备：换 hostname / machine-id，清空克隆带来的登录态、浏览器资料与聊天缓存 ----------
+  if (req.method === "POST" && url.pathname === "/api/device-reset") {
+    let body = "";
+    req.on("data", (c) => { body += c; if (body.length > 4096) req.destroy(); });
+    req.on("end", async () => {
+      try {
+        let wantHost = "";
+        try { wantHost = String(JSON.parse(body || "{}").hostname || "").trim().toLowerCase(); } catch {}
+        if (wantHost && !/^[a-z0-9][a-z0-9-]{0,30}$/.test(wantHost)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: false, error: "hostname 只能包含小写字母、数字和连字符" }));
+        }
+        setStatus("generating", "正在把当前环境重置为独立的第二台设备...");
+        const oldRes = await runWslScript("hostname", 8000);
+        const oldHost = (oldRes.out || "").split(/\r?\n/).pop().trim();
+        if (!oldHost) throw new Error("读取当前 hostname 失败: " + (oldRes.err || "WSL 未响应"));
+        let newHost = wantHost;
+        if (!newHost) {
+          const m = oldHost.match(/^(.*?)(\d+)$/);
+          newHost = m ? `${m[1]}${Number(m[2]) + 1}` : `${oldHost}2`;
+        }
+        if (newHost === oldHost) throw new Error("新 hostname 与当前相同，请换一个");
+
+        // 1) Windows 侧：清空内存缓存并删除克隆带来的聊天历史 / 会话缓存 / 翻译缓存（config.json 保留）
+        try { stopActiveAutoCopy?.(); } catch {}
+        try { sessionCacheDb?.close(); } catch {}
+        sessionCacheDb = null;
+        sessionCacheUpsertStmt = null;
+        translationUpsertStmt = null;
+        titleTranslationUpsertStmt = null;
+        outgoingMsgUpsertStmt = null;
+        for (const m of [sessionMessagesCache, translationCache, titleTranslationCache, outgoingUserMessageMap]) m.clear();
+        autoTranslatingHashes.clear();
+        autoTranslatingTitleHashes.clear();
+        pendingLocalUserMessages.length = 0;
+        sessionSnapshotCache = null;
+        sessionSnapshotAt = 0;
+        activeSessionUuid = null;
+        const removedWin = [];
+        for (const f of [HISTORY_PATH, SESSION_CACHE_PATH, SESSION_CACHE_DB, `${SESSION_CACHE_DB}-wal`, `${SESSION_CACHE_DB}-shm`]) {
+          try {
+            if (fs.existsSync(f)) { fs.unlinkSync(f); removedWin.push(path.basename(f)); }
+          } catch (e) {
+            console.warn(`[device-reset] 删除 ${path.basename(f)} 失败: ${e.message}`);
+          }
+        }
+
+        // 2) WSL 侧：停服务 → 清 ~/.config/Claude、Chrome 资料目录、keyring、缓存 → 换 hostname 与 machine-id
+        const wslScript = [
+          "set -e",
+          `OLD_HOST=${JSON.stringify(oldHost)}`,
+          `NEW_HOST=${JSON.stringify(newHost)}`,
+          "sudo systemctl stop claude-vnc claude-x99-control claude-clip-sse 2>/dev/null || true",
+          'pkill -u claude -f "claude-desktop" 2>/dev/null || true',
+          'pkill -u claude -f "^/opt/google/chrome/chrome " 2>/dev/null || true',
+          "sleep 1",
+          'pkill -9 -u claude -f "claude-desktop" 2>/dev/null || true',
+          'pkill -9 -u claude -f "^/opt/google/chrome/chrome " 2>/dev/null || true',
+          "rm -rf /home/claude/.config/Claude /home/claude/.config/chrome-cdp /home/claude/.config/google-chrome",
+          "rm -rf /home/claude/.cache/chrome-cdp /home/claude/.cache/google-chrome /home/claude/.cache/keyring-* /home/claude/.cache/mesa_shader_cache",
+          "rm -rf /home/claude/.local/share/keyrings/*",
+          'sudo sed -i "s/^hostname=.*/hostname=$NEW_HOST/" /etc/wsl.conf',
+          'echo "$NEW_HOST" | sudo tee /etc/hostname >/dev/null',
+          'sudo sed -i "s/$OLD_HOST/$NEW_HOST/g" /etc/hosts',
+          'sudo hostnamectl set-hostname "$NEW_HOST" 2>/dev/null || true',
+          "sudo truncate -s 0 /etc/machine-id",
+          "sudo systemd-machine-id-setup >/dev/null",
+          'echo "NEW_HOST=$NEW_HOST"',
+          'echo "NEW_MACHINE_ID=$(cat /etc/machine-id)"',
+        ].join("\n");
+        const wipe = await runWslScript(wslScript, 30000);
+        if (!wipe.ok) throw new Error("清理 / 重置 WSL 身份失败: " + (wipe.err || wipe.out || "").slice(0, 160));
+        const newMachineId = ((wipe.out || "").match(/NEW_MACHINE_ID=([0-9a-f]+)/i) || [])[1] || "";
+
+        // 3) 重启 WSL 让新 hostname / machine-id / 新 keyring 生效（keepalive 与 systemd 会自动拉起服务）
+        try { wslCdpChromeProc?.kill(); } catch {}
+        try { wslNormalChromeProc?.kill(); } catch {}
+        wslCdpChromeProc = null;
+        wslNormalChromeProc = null;
+        await runExecFile("wsl.exe", ["--terminate", "claude"], { timeout: 20000 });
+        await new Promise((r) => setTimeout(r, 2500));
+        let ready = false;
+        const deadline = Date.now() + 45000;
+        while (Date.now() < deadline) {
+          const chk = await runWslScript('systemctl is-active mihomo us-killswitch claude-vnc claude-clip-sse claude-x99-control 2>/dev/null | tr "\\n" " "', 8000);
+          const states = (chk.out || "").trim().split(/\s+/).filter(Boolean);
+          if (states.length === 5 && states.every((s) => s === "active")) { ready = true; break; }
+          await new Promise((r) => setTimeout(r, 2500));
+        }
+        setStatus(
+          ready ? "connected" : "error",
+          ready
+            ? `已重置为独立设备 ${oldHost} → ${newHost}，请在 :99 用另一个 Claude 账号重新登录`
+            : `已重置为独立设备 ${oldHost} → ${newHost}，部分 WSL 服务仍在启动，请稍候重检`
+        );
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, oldHostname: oldHost, newHostname: newHost, newMachineId, removedWin, servicesReady: ready }));
+      } catch (e) {
+        setStatus("error", `独立设备重置失败: ${String(e.message || e).slice(0, 120)}`);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(e.message || e) }));
+      }
     });
     return;
   }

@@ -2582,7 +2582,7 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 统一 Chrome 资料目录：正常模式与 9333 调试模式共用同一 profile，避免同一账号在 Claude 侧出现两套设备指纹。
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
-const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --enable-unsafe-webgpu --enable-features=Vulkan --no-first-run --no-default-browser-check`;
+const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
 
 function isMirroredWslNetworking() {
   try {
@@ -3083,7 +3083,7 @@ async function probeWslBrowserFingerprint(port) {
       : "不可用";
     const chromeVer = (String(info.ua || "").match(/Chrome\/([\d.]+)/) || [])[1] || "?";
     const offsetStr = `UTC${info.offsetMin > 0 ? "-" : "+"}${Math.abs(Number(info.offsetMin) || 0) / 60}`;
-    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && webglOk && webgpuOk && speechOk && !info.webdriver;
+    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && webglOk && speechOk && !info.webdriver;
     return {
       ok,
       detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")} · WebGL=${webglLabel} · WebGPU=${webgpuLabel}${info.speechVoices >= 0 ? ` · 语音=${info.speechVoices}` : ""}`,

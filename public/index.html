@@ -1314,6 +1314,65 @@
     .env-item .ei-body { min-width: 0; flex: 1; }
     .env-item .ei-name { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
     .env-item .ei-detail { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; word-break: break-word; }
+    /* ---- Env modal footer: grouped browser tools + danger action + primary actions ---- */
+    .env-footer {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--th-border);
+    }
+    .env-footer-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .env-footer-spacer { flex: 1 1 auto; }
+    .env-footer-hint {
+      font-size: 11.5px;
+      color: var(--th-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .env-tool-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 11px;
+      background: var(--th-modal-group);
+      border: 1px solid var(--th-border);
+    }
+    .env-tool-btn {
+      font-family: inherit;
+      font-size: 12px;
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--th-text);
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .env-tool-btn:hover { background: var(--th-hover); color: var(--th-text-strong); }
+    .env-tool-btn:active { transform: translateY(0.5px); }
+    .env-tool-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .env-footer .icon-btn { height: 30px; padding: 0 12px; border-radius: 9px; }
+    .env-footer .icon-btn.btn-primary { padding: 0 14px; font-weight: 600; }
+    .env-footer .icon-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .env-footer .icon-btn.env-ghost-btn { background: transparent; border-color: transparent; color: var(--th-muted); }
+    .env-footer .icon-btn.env-ghost-btn:hover { background: var(--th-hover); color: var(--th-text); }
+    .env-footer .icon-btn.btn-danger { background: var(--th-danger-bg); color: var(--th-danger-text); border-color: var(--th-danger-border); }
+    .env-footer .icon-btn.btn-danger:hover { background: var(--th-danger-hover-bg); border-color: var(--th-danger-text); color: var(--th-danger-text); }
     @media (max-width: 640px) {
       .env-list { grid-template-columns: 1fr; }
     }
@@ -2193,15 +2252,20 @@
         <span id="envScore">-- / --</span>
       </div>
       <div id="envList" class="env-list"></div>
-      <div class="modal-actions" style="flex-wrap: wrap; justify-content: space-between; gap: 8px;">
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button id="openChromeNormalBtn" class="icon-btn" type="button" title="正常启动 WSL 纯美区 Chrome（无调试端口，可正常登录 claude.ai）">🌐 美区浏览器</button>
-          <button id="openChromeCdpBtn" class="icon-btn" type="button" title="带调试端口 9333 启动 WSL 美区 Chrome，Windows 本机 CDP 统一入口 http://127.0.0.1:9333">🔧 开 9333</button>
-          <button id="openCheckSitesBtn" class="icon-btn" type="button" title="在 WSL 纯美区 Chrome 中打开 fuck-claude / whoer / ping0 / checkcc">🔍 测纯净度</button>
-          <button id="deviceResetBtn" class="icon-btn" type="button" title="一键把当前 WSL 克隆重置为一台全新的独立设备：更换 hostname / machine-id，清空 Claude 登录态、Keyring、Chrome 资料目录与聊天缓存，并重启 WSL 服务（适合把备份还原成第二台主机后使用）">🆔 独立成第二台</button>
+      <div class="env-footer">
+        <div class="env-footer-row">
+          <div class="env-tool-group" role="group" aria-label="WSL 美区浏览器">
+            <button id="openChromeNormalBtn" class="env-tool-btn" type="button" title="正常启动 WSL 纯美区 Chrome（无调试端口，可正常登录 claude.ai）">🌐 美区浏览器</button>
+            <button id="openChromeCdpBtn" class="env-tool-btn" type="button" title="带调试端口 9333 启动 WSL 美区 Chrome，Windows 本机 CDP 统一入口 http://127.0.0.1:9333">🔧 开 9333</button>
+            <button id="openCheckSitesBtn" class="env-tool-btn" type="button" title="在 WSL 纯美区 Chrome 中打开 fuck-claude / whoer / ping0 / checkcc">🔍 测纯净度</button>
+          </div>
+          <span class="env-footer-spacer"></span>
+          <button id="deviceResetBtn" class="icon-btn btn-danger" type="button" title="一键把当前 WSL 克隆重置为一台全新的独立设备：更换 hostname / machine-id，清空 Claude 登录态、Keyring、Chrome 资料目录与聊天缓存，并重启 WSL 服务（适合把备份还原成第二台主机后使用）">🆔 独立成第二台</button>
         </div>
-        <div style="display:flex; gap:6px;">
-          <button id="closeEnvModal" class="icon-btn" type="button">关闭</button>
+        <div class="env-footer-row">
+          <span class="env-footer-hint">「独立成第二台」将重置当前环境身份（需重新登录）</span>
+          <span class="env-footer-spacer"></span>
+          <button id="closeEnvModal" class="icon-btn env-ghost-btn" type="button">关闭</button>
           <button id="recheckEnvBtn" class="icon-btn" type="button">🔄 重检</button>
           <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button" title="幂等的初始化 / 修复流程：同步 WSL 脚本、补齐依赖、启用并启动服务">⚡ 一键初始化 / 修复</button>
         </div>

@@ -2196,16 +2196,15 @@ async function translateText(text, targetLang = "zh-CN") {
     // Outgoing to Claude (Zh -> En): Provider-level round-robin LLM FIRST, MT chain fallback
     return await translateToEnglishWithGeoGuard(text, cfg);
   } else {
-    // Incoming from Claude (En -> Zh): LLM pool FIRST for natural, colloquial Chinese (chat-style,
-    // like WeChat's in-chat translation); free MT chain as fallback. 原因：Google 免费 gtx 接口
-    // 对口语短句质量很差（如 "Good night! Sleep well." -> "晚安！睡得好。"），只适合兜底。
+    // Incoming from Claude (En -> Zh): 机器翻译优先（译入中文时已改为小牛/百度等国产引擎优先，
+    // Google 免费 gtx 挪后兜底——它对口语短句很生硬，如 "Sleep well." -> "睡得好。"），
+    // 机器翻译全部失败时再用 LLM 池兜底。
     try {
-      const out = (await translateWithLLMPool(text, "zh-CN", cfg) || "").trim();
-      if (out) return out;
-    } catch (llmErr) {
-      console.warn("[llm->zh failed, falling back to mt]", llmErr.message);
+      return await runMachineTranslationChain(text, "zh-CN", cfg);
+    } catch (mtErr) {
+      console.warn("[mt->zh failed, falling back to llm-pool]", mtErr.message);
+      return await translateWithLLMPool(text, "zh-CN", cfg);
     }
-    return await runMachineTranslationChain(text, "zh-CN", cfg);
   }
 }
 

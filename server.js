@@ -2579,6 +2579,10 @@ const CDP_BRIDGE_PORT = 9333;
 // 若 Windows 本机 Chrome 在 mirrored 模式下占用了 9333，则 WSL Chrome 自动避让到 19333，仍由 9333 入口统一访问。
 const WSL_CHROME_PORT = 9333;
 const WSL_CHROME_PORT_ALT = 19333;
+// 统一 Chrome 资料目录：正常模式与 9333 调试模式共用同一 profile，避免同一账号在 Claude 侧出现两套设备指纹。
+// 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
+const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
+const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
 
 function isMirroredWslNetworking() {
   try {
@@ -2924,8 +2928,35 @@ async function probeWslBrowserFingerprint(port) {
       fontHits: [],
       webrtcSupport: typeof RTCPeerConnection !== "undefined",
       candidateTypes: [],
-      leakIps: []
+      leakIps: [],
+      webgl: null,
+      webgl2: null,
+      speechVoices: -1
     };
+    try { if (window.speechSynthesis) speechSynthesis.getVoices(); } catch (e) {}
+    try {
+      const wc = document.createElement("canvas");
+      const wg = wc.getContext("webgl") || wc.getContext("experimental-webgl");
+      if (wg) {
+        const ext = wg.getExtension("WEBGL_debug_renderer_info");
+        out.webgl = {
+          vendor: wg.getParameter(wg.VENDOR),
+          renderer: wg.getParameter(wg.RENDERER),
+          unmaskedVendor: ext ? wg.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null,
+          unmaskedRenderer: ext ? wg.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null
+        };
+      }
+      const wg2 = wc.getContext("webgl2");
+      if (wg2) {
+        const ext2 = wg2.getExtension("WEBGL_debug_renderer_info");
+        out.webgl2 = {
+          vendor: wg2.getParameter(wg2.VENDOR),
+          renderer: wg2.getParameter(wg2.RENDERER),
+          unmaskedVendor: ext2 ? wg2.getParameter(ext2.UNMASKED_VENDOR_WEBGL) : null,
+          unmaskedRenderer: ext2 ? wg2.getParameter(ext2.UNMASKED_RENDERER_WEBGL) : null
+        };
+      }
+    } catch (e) {}
     try {
       const fonts = ["Arial","Times New Roman","Segoe UI","PingFang SC","Microsoft YaHei","SimSun","SimHei","Noto Sans CJK SC","Noto Serif CJK SC","WenQuanYi Micro Hei","Source Han Sans SC","MiSans","HarmonyOS Sans","OPPO Sans"];
       const ctx = document.createElement("canvas").getContext("2d");
@@ -2972,6 +3003,19 @@ async function probeWslBrowserFingerprint(port) {
         });
       } catch (e) {}
     }
+    try {
+      if (window.speechSynthesis) {
+        out.speechVoices = speechSynthesis.getVoices().length;
+        if (!out.speechVoices) {
+          out.speechVoices = await new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (done) return; done = true; resolve(speechSynthesis.getVoices().length); };
+            speechSynthesis.onvoiceschanged = finish;
+            setTimeout(finish, 2500);
+          });
+        }
+      }
+    } catch (e) {}
     return out;
   })()`;
   try {
@@ -3007,12 +3051,18 @@ async function probeWslBrowserFingerprint(port) {
     const zhFonts = (info.fontHits || []).filter((f) => /PingFang|YaHei|SimSun|SimHei|Noto .*CJK|WenQuanYi|Source Han|MiSans|HarmonyOS|OPPO/i.test(f));
     const leaks = info.leakIps || [];
     const webrtcOk = !!info.webrtcSupport && leaks.length === 0;
+    const webglOk = !!info.webgl;
+    const speechOk = Number(info.speechVoices) > 0;
+    const webglRaw = String(info.webgl?.unmaskedRenderer || info.webgl?.renderer || "");
+    const webglLabel = webglOk
+      ? (/llvmpipe/i.test(webglRaw) ? "Mesa llvmpipe" : (/SwiftShader/i.test(webglRaw) ? "SwiftShader" : (webglRaw.slice(0, 48) || "可用")))
+      : "不可用";
     const chromeVer = (String(info.ua || "").match(/Chrome\/([\d.]+)/) || [])[1] || "?";
     const offsetStr = `UTC${info.offsetMin > 0 ? "-" : "+"}${Math.abs(Number(info.offsetMin) || 0) / 60}`;
-    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && !info.webdriver;
+    const ok = langOk && tzOk && zhFonts.length === 0 && webrtcOk && webglOk && speechOk && !info.webdriver;
     return {
       ok,
-      detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")}`,
+      detail: `Chrome=${chromeVer} · 语言=${info.language || "?"} · 时区=${info.tz || "?"}(${offsetStr}) · 中文字体=${zhFonts.length}${zhFonts.length ? `(${zhFonts.join(",")})` : ""} · WebRTC=${!info.webrtcSupport ? "不支持" : (leaks.length ? `泄漏 ${leaks.join(",")}` : "无公网泄漏")} · WebGL=${webglLabel}${info.speechVoices >= 0 ? ` · 语音=${info.speechVoices}` : ""}`,
     };
   } catch (e) {
     return { ok: false, detail: `浏览器指纹探测失败：${e.message || "未知错误"}` };
@@ -3604,18 +3654,35 @@ const server = http.createServer(async (req, res) => {
       ];
 
       if (mode === "normal") {
-        // Pure clean US Chrome (NO --remote-debugging-port, safe for claude.ai login & browsing)
-        const urlsArg = openChecks ? checkUrls.join(" ") : "";
-        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`.trim();
-        wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
-          windowsHide: true,
-          stdio: ["pipe", "ignore", "ignore"],
+        // 统一使用 chrome-cdp 资料目录：若 9333 调试模式已在运行，直接复用当前实例开新标签，避免同 profile 双开冲突；
+        // 若未运行，则以无调试端口方式启动同一个 profile，保持 Claude 侧设备指纹连续。
+        (async () => {
+          const ep = await detectWslChrome();
+          if (ep.running) {
+            const openCmd = openChecks
+              ? checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?${u}" >/dev/null`).join("; ")
+              : `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?about:blank" >/dev/null`;
+            await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { timeout: 8000 });
+            setStatus("connected", `已在当前统一资料目录 WSL Chrome (${ep.port}) 中打开${openChecks ? " 4 大纯净度检测站" : "新标签页"}（调试端口保持开启）`);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: true, chromePort: ep.port, openChecks }));
+          }
+          const urlsArg = openChecks ? checkUrls.join(" ") : "";
+          const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${urlsArg}`.trim();
+          wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+            windowsHide: true,
+            stdio: ["pipe", "ignore", "ignore"],
+          });
+          const normalProc = wslNormalChromeProc;
+          normalProc.on("exit", () => { if (wslNormalChromeProc === normalProc) wslNormalChromeProc = null; });
+          setStatus("connected", "已拉起纯净 WSL 美区浏览器（正常模式 · 统一 chrome-cdp 资料目录 · 无调试端口）");
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: false, openChecks }));
+        })().catch((e) => {
+          setStatus("error", `拉起 WSL 美区浏览器失败: ${e.message}`);
+          try { res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: e.message })); } catch {}
         });
-        const normalProc = wslNormalChromeProc;
-        normalProc.on("exit", () => { if (wslNormalChromeProc === normalProc) wslNormalChromeProc = null; });
-        setStatus("connected", "已拉起纯净 WSL 美区浏览器（正常模式，无调试端口）");
-        res.writeHead(200, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ ok: true, mode: "normal", openChecks }));
+        return;
       }
 
       // 9333 调试模式：先探测 WSL Chrome 实际调试端口（统一 9333，被 Windows 本机 Chrome 占用时避让到 19333），
@@ -3646,11 +3713,11 @@ const server = http.createServer(async (req, res) => {
           }));
         }
 
-        // Launch WSL Chrome on WSLg DISPLAY=:0 with piped stdin (keeps wsl.exe alive so Chrome window stays open!)
-        // 迁移旧版遗留的 9222 调试 Chrome（同 profile 会锁目录，必须先结束），新实例统一使用 9333。
-        const legacyCleanup = `pkill -f "[r]emote-debugging-port=9222" 2>/dev/null || true; sleep 0.6; pkill -9 -f "[r]emote-debugging-port=9222" 2>/dev/null || true; `;
+        // 统一资料目录：无论之前是正常模式（无调试口）还是旧版遗留 9222，都先结束再以调试模式拉起
+        // 注意 pkill 模式必须以 /opt/google/chrome/chrome 开头，避免匹配到当前 bash 命令自身（命令里也含 user-data-dir 字样）
+        const legacyCleanup = `pkill -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; sleep 0.8; pkill -9 -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -9 -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; `;
         const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
-        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; ${legacyCleanup}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} --user-data-dir=/home/claude/.config/chrome-cdp --lang=en-US --no-first-run --no-default-browser-check ${urlsArg}`;
+        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; ${legacyCleanup}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${urlsArg}`;
         wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],
@@ -3713,6 +3780,9 @@ const server = http.createServer(async (req, res) => {
     initSteps.push("sudo chmod +x /usr/local/bin/x99-* /usr/local/bin/claude-web-api.py /usr/local/bin/patch-novnc.py 2>/dev/null || true");
     initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
     initSteps.push("if ! python3 -c 'import gi; gi.require_version(\"Atspi\", \"2.0\")' >/dev/null 2>&1 || ! dpkg -s libatk-adaptor >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-gi gir1.2-atspi-2.0 libatk-adaptor at-spi2-core; fi");
+    initSteps.push("if ! dpkg -s fonts-noto-color-emoji speech-dispatcher espeak-ng >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fonts-noto-color-emoji speech-dispatcher espeak-ng; fi");
+    initSteps.push("fc-cache -f >/dev/null 2>&1 || true");
+    initSteps.push("systemctl --user daemon-reload >/dev/null 2>&1 || true; systemctl --user enable --now speech-dispatcher.socket >/dev/null 2>&1 || true");
     const tplSrc = shQ(`${scriptsDir}/claude-copy-tpl.png`);
     initSteps.push(
       `if [ -f ${tplSrc} ]; then sudo cp ${tplSrc} /usr/local/share/claude-copy-tpl.png; fi`

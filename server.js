@@ -2583,6 +2583,8 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
 const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`;
+// 通过 WSLg /dev/dxg + Mesa D3D12 使用 Windows 真实 GPU（优先 NVIDIA，避免落到 llvmpipe 软件渲染）
+const WSL_CHROME_ENV = `DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`;
 
 function isMirroredWslNetworking() {
   try {
@@ -3076,7 +3078,7 @@ async function probeWslBrowserFingerprint(port) {
     const speechOk = Number(info.speechVoices) > 0;
     const webglRaw = String(info.webgl?.unmaskedRenderer || info.webgl?.renderer || "");
     const webglLabel = webglOk
-      ? (/llvmpipe/i.test(webglRaw) ? "Mesa llvmpipe" : (/SwiftShader/i.test(webglRaw) ? "SwiftShader" : (webglRaw.slice(0, 48) || "可用")))
+      ? (/llvmpipe/i.test(webglRaw) ? "Mesa llvmpipe" : (/SwiftShader/i.test(webglRaw) ? "SwiftShader" : ((webglRaw.match(/D3D12\s*\(([^)]+)\)/i) || [])[1] ? `D3D12 ${webglRaw.match(/D3D12\s*\(([^)]+)\)/i)[1]}` : (webglRaw.slice(0, 48) || "可用"))))
       : "不可用";
     const webgpuLabel = webgpuOk
       ? (/swiftshader/i.test(info.webgpu.architecture || "") ? "SwiftShader" : ([info.webgpu.vendor, info.webgpu.architecture].filter(Boolean).join("/") || "可用"))
@@ -3692,7 +3694,7 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: true, chromePort: ep.port, openChecks }));
           }
           const urlsArg = openChecks ? checkUrls.join(" ") : "";
-          const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${urlsArg}`.trim();
+          const cmd = `export ${WSL_CHROME_ENV}; exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${urlsArg}`.trim();
           wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
             windowsHide: true,
             stdio: ["pipe", "ignore", "ignore"],
@@ -3741,7 +3743,7 @@ const server = http.createServer(async (req, res) => {
         // 注意 pkill 模式必须以 /opt/google/chrome/chrome 开头，避免匹配到当前 bash 命令自身（命令里也含 user-data-dir 字样）
         const legacyCleanup = `pkill -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; sleep 0.8; pkill -9 -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -9 -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; `;
         const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
-        const cmd = `export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000 TZ=America/New_York LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8; ${legacyCleanup}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${urlsArg}`;
+        const cmd = `export ${WSL_CHROME_ENV}; ${legacyCleanup}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${urlsArg}`;
         wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],

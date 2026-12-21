@@ -241,7 +241,7 @@ console.log(data.choices[0].message.content);
 3. **如何判断是排队等太久还是 Claude 生成慢？**
    - 调用 CLI 时加 `-v`（或 `--json`）查看 `queue=<N>ms elapsed=<M>ms`：`queueWaitMs` 是前面并发请求占用串行锁的等待时间，`elapsedMs - queueWaitMs` 则是本次请求在美区 `:99` 实际输入、生成、复制并拿回的耗时。
 4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道 / CDP 桥健康度？**
-   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `12 / 12`，其中第 11 项为 Windows 本机 CDP 调试桥 `127.0.0.1:9333 → WSL Chrome 9333`，第 12 项为 WSL Chrome 浏览器指纹与 WebRTC：语言/时区/0 中文字体/无公网泄漏/`WebGL=Mesa llvmpipe`/`语音>0`/WebGPU 状态展示（默认不可用，不要求可用）；需要 WSL Chrome 以 9333 调试模式运行，否则第 12 项会提示先点「开 9333」）。普通模式与 9333 调试模式共用 `/home/claude/.config/chrome-cdp` 资料目录；9333 已运行时点普通模式会复用现有实例开新标签。
+   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认 `ok: true` 且 `passed === total`（默认 `12 / 12`，其中第 11 项为 Windows 本机 CDP 调试桥 `127.0.0.1:9333 → WSL Chrome 9333`，第 12 项为 WSL Chrome 浏览器指纹与 WebRTC：语言/时区/0 中文字体/无公网泄漏/`WebGL=D3D12 NVIDIA ...`（经 Mesa D3D12 使用真实 GPU）/`语音>0`/WebGPU 状态展示（默认不可用，不要求可用）；需要 WSL Chrome 以 9333 调试模式运行，否则第 12 项会提示先点「开 9333」）。普通模式与 9333 调试模式共用 `/home/claude/.config/chrome-cdp` 资料目录；9333 已运行时点普通模式会复用现有实例开新标签。
 5. **Windows 本机工具 / MCP 如何连接 WSL 美区 Chrome 的 CDP？**
    - 在镜像 UI 的体检弹窗中点击「🔧 开 9333」（或「🔍 测纯净度」），`server.js` 会自动拉起 WSL 美区 Chrome（`--remote-debugging-port=9333`）并在需要时补齐 9333 的同端口转发：NAT 模式用 WSL 内 `socat <WSL_IP>:9333 → 127.0.0.1:9333` 加 Windows `127.0.0.1:9333 → <WSL_IP>:9333` portproxy；mirrored 模式直接共享回环。若 Windows 本机 Chrome 占用 9333，WSL Chrome 会自动避让到 19333，入口仍是 `http://127.0.0.1:9333`。随后本机直接访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。
    - 现成的 `chrome-devtools-mcp`（server 名 `chrome-wsl-9333`）配置、AI 点名方式、速度与排障详见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。

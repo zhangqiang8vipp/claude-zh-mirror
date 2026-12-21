@@ -2074,7 +2074,10 @@ async function translateMicrosoft(text, targetLang, cfg) {
 async function runMachineTranslationChain(text, targetLang, cfg) {
   const mt = cfg.mt || {};
 
-  // 1. Google Translate (优先：先用 gtx，再用 clients5 免费通道)
+  // 1. Google Translate (gtx / clients5 免费通道)。译入中文时改用下面的国产引擎（Niutrans/百度）优先：
+  //    Google 免费接口对口语短句很生硬（"Sleep well." -> "睡得好。"），Niutrans/百度更接近微信翻译的聊天味。
+  const preferCnMt = targetLang !== "en" && (mt.niutrans?.apiKey || mt.baidu?.appId);
+  if (!preferCnMt) {
   try {
     const u2 = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`;
     const r2 = await fetch(u2, { signal: AbortSignal.timeout(10000) });
@@ -2101,6 +2104,7 @@ async function runMachineTranslationChain(text, targetLang, cfg) {
       }
     }
   } catch {}
+  } // end !preferCnMt
 
   // 2. Microsoft Azure Translator (F0 2M/month free；填了 key 才会生效)
   if (mt.microsoft?.key) {
@@ -2192,13 +2196,16 @@ async function translateText(text, targetLang = "zh-CN") {
     // Outgoing to Claude (Zh -> En): Provider-level round-robin LLM FIRST, MT chain fallback
     return await translateToEnglishWithGeoGuard(text, cfg);
   } else {
-    // Incoming from Claude (En -> Zh): Free MT chain FIRST, LLM pool final fallback
+    // Incoming from Claude (En -> Zh): LLM pool FIRST for natural, colloquial Chinese (chat-style,
+    // like WeChat's in-chat translation); free MT chain as fallback. 原因：Google 免费 gtx 接口
+    // 对口语短句质量很差（如 "Good night! Sleep well." -> "晚安！睡得好。"），只适合兜底。
     try {
-      return await runMachineTranslationChain(text, "zh-CN", cfg);
-    } catch (mtErr) {
-      console.warn("[mt->zh failed, falling back to llm-pool]", mtErr.message);
-      return await translateWithLLMPool(text, "zh-CN", cfg);
+      const out = (await translateWithLLMPool(text, "zh-CN", cfg) || "").trim();
+      if (out) return out;
+    } catch (llmErr) {
+      console.warn("[llm->zh failed, falling back to mt]", llmErr.message);
     }
+    return await runMachineTranslationChain(text, "zh-CN", cfg);
   }
 }
 

@@ -197,6 +197,18 @@ def patch_rfb_js():
         this._mouseLastMoveTime = Date.now();
     }""",
         ),
+        (
+            "    // Gets the the size of the available screen\n    _screenSize() {",
+            """    // mirror-ui: request an explicit remote desktop size (used to restore 1280x960 in 1:1 mode)
+    _forceRemoteDesktopSize(w, h) {
+        if (!this._supportsSetDesktopSize || !this._sock) { return; }
+        RFB.messages.setDesktopSize(this._sock, Math.floor(w), Math.floor(h),
+                                    this._screenID, this._screenFlags);
+    }
+
+    // Gets the the size of the available screen
+    _screenSize() {""",
+        ),
     ]
 
     out = src
@@ -308,6 +320,56 @@ def generate_vnc_clean():
     sc.scrollTop = Math.max(0, Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), sc.scrollTop + dy));
   }, { passive: false });
   window.addEventListener('resize', kick);
+
+  // ===== 自适应模式「原画级」清晰：让远程桌面分辨率 = 面板 CSS 尺寸 × devicePixelRatio，
+  //       再把画布按 1:1 物理像素显示（scale = 面板CSS宽 / 远程像素宽），等价于面板里塞了一块原生分辨率屏幕 =====
+  var crispRfb = null;
+  var CRISP_W = 1280, CRISP_H = 960;
+  setInterval(function () {
+    var rfb = window.__rfb;
+    if (!rfb || crispRfb === rfb) return;
+    crispRfb = rfb;
+    var isScale = function () { return rfb.scaleViewport === true; };
+    var origScreenSize = rfb._screenSize ? rfb._screenSize.bind(rfb) : null;
+    function targetSize() {
+      var r = rfb._screen.getBoundingClientRect();
+      var d = window.devicePixelRatio || 1;
+      return { w: Math.round(r.width * d), h: Math.round(r.height * d), cw: r.width, ch: r.height };
+    }
+    // _requestRemoteResize() 会拿 _screenSize() 当远程桌面尺寸：自适应模式下报「设备像素」尺寸
+    rfb._screenSize = function () {
+      if (!isScale()) return origScreenSize ? origScreenSize() : { w: 1, h: 1 };
+      var t = targetSize();
+      var fw = rfb._display.width, fh = rfb._display.height;
+      if (t.cw < 160 || t.ch < 120 || t.w < 1 || t.h < 1 || t.w > 4096 || t.h > 4096) return { w: fw || 1280, h: fh || 960 };
+      return { w: t.w, h: t.h };
+    };
+    // 自适应模式下画布 CSS 尺寸 = 面板 CSS 尺寸（物理像素 1:1，不再做模糊的缩放插值）
+    rfb._updateScale = function () {
+      if (!isScale()) { rfb._display.scale = 1.0; return; }
+      var t = targetSize();
+      var fw = rfb._display.width, fh = rfb._display.height;
+      if (fw > 0 && fh > 0 && t.cw > 0 && t.ch > 0) rfb._display.scale = Math.min(t.cw / fw, t.ch / fh);
+    };
+    if (isScale()) {
+      rfb.resizeSession = true;
+    } else if (typeof rfb._forceRemoteDesktopSize === 'function') {
+      // 1:1 原图模式：若之前自适应把远程桌面改过分辨率，恢复成 1280×960 原画
+      var restored = false;
+      var tryRestore = function () {
+        if (restored) return;
+        restored = true;
+        try {
+          if (rfb._rfbConnectionState === 'connected' && rfb._supportsSetDesktopSize &&
+              (rfb._display.width !== CRISP_W || rfb._display.height !== CRISP_H)) {
+            rfb._forceRemoteDesktopSize(CRISP_W, CRISP_H);
+          }
+        } catch (e) {}
+      };
+      try { rfb.addEventListener('connect', function () { setTimeout(tryRestore, 900); }); } catch (e) {}
+      setTimeout(tryRestore, 2500);
+    }
+  }, 30);
 })();
 </script></head>"""
     assert "</head>" in out, "vnc_lite.html: </head> not found"

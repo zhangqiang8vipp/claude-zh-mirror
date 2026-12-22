@@ -3162,7 +3162,14 @@
     }
 
     const es = new EventSource("/api/events");
+    let esHasOpened = false;
+    es.addEventListener("open", () => {
+      // SSE 断线重连后主动对齐一次当前会话，避免断线期间漏掉回显/翻译事件
+      if (esHasOpened && viewingUuid) setTimeout(() => { refreshCurrentConversationFromCache().catch(() => {}); }, 250);
+      esHasOpened = true;
+    });
     let sessionPollTimer = null;
+    let sessionPollBusy = false;
     let sessionsData = null;
     let viewingUuid = null;
     let currentConversationMessages = [];
@@ -3560,6 +3567,65 @@
       }
     }
 
+    function conversationUiSig(msgs) {
+      return JSON.stringify((msgs || []).filter((m) => m && !m._pending).map((m) => [
+        m.role || "",
+        m.zhText || "",
+        m.enText || "",
+        m.rawEn || "",
+        Array.isArray(m.blocks) ? m.blocks : null,
+        !!m.streaming,
+      ]));
+    }
+
+    // 轮询兜底：不仅触发服务端刷新，还把拉回来的最新消息直接合并进当前视图。
+    // 这样即使 SSE 断线/漏事件，回显翻译和新回复也不会一直卡住不显示。
+    async function refreshCurrentConversationFromCache(opts = {}) {
+      const uuid = viewingUuid;
+      if (!uuid || sessionSwitching || sessionLoadingUuid || sessionPollBusy) return false;
+      sessionPollBusy = true;
+      try {
+        const r = await fetch(`/api/sessions/${uuid}/messages${opts.force ? "?refresh=1" : ""}`, { cache: "no-store" });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok || !Array.isArray(data.messages)) return false;
+        if (viewingUuid !== uuid || sessionSwitching || sessionLoadingUuid) return false;
+        const oldBase = (Array.isArray(currentConversationMessages) ? currentConversationMessages : []).filter((m) => m && !m._pending);
+        // 服务端缓存落后于当前界面时不要倒退回旧快照（等后台读完会再推送/下次轮询补上）
+        if (data.messages.length < oldBase.length) return false;
+        const oldSig = conversationUiSig(oldBase);
+        const newSig = conversationUiSig(data.messages);
+        if (oldSig === newSig) return false;
+        // 尽量保留本地用户气泡的中英对照与逐条「看英文原文」切换状态
+        for (let i = 0; i < data.messages.length; i++) {
+          const m = data.messages[i];
+          const old = oldBase[i];
+          if (!m || !old || m.role !== old.role) continue;
+          if (m.role === "user" && old.enText && m.enText && old.enText.trim() === m.enText.trim()) {
+            if (old.zhText) m.zhText = old.zhText;
+            m.enText = old.enText;
+          } else if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
+            if (!blocksHaveZh(m.blocks) && Array.isArray(old.blocks) && blocksHaveZh(old.blocks)) m.blocks = old.blocks;
+            if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
+            if (old._origBlocks && !blocksHaveZh(old.blocks)) {
+              m._zhBlocks = m.blocks;
+              m._origBlocks = old._origBlocks;
+              m.blocks = old._origBlocks;
+            }
+          }
+        }
+        const shouldFollow = autoFollowBottom;
+        const prevTop = chatScroll.scrollTop;
+        const grew = data.messages.length > oldBase.length;
+        renderConversation({ ...(currentConversationInfo || {}), ...data, uuid }, { scrollBottom: false });
+        restoreScrollAfterMutation(shouldFollow, prevTop, grew && !shouldFollow);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        sessionPollBusy = false;
+      }
+    }
+
     async function fetchSessionsLocal() {
       try {
         const r = await fetch("/api/sessions?local=1", { cache: "no-store", signal: AbortSignal.timeout(12000) });
@@ -3599,8 +3665,8 @@
           }
         }
         if (viewingUuid && currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
-          // 软触发服务端刷新当前会话（缓存立即返回；有新回复时由 SSE session_history_updated 增量推送并自动翻译）
-          fetch(`/api/sessions/${viewingUuid}/messages`, { cache: "no-store" }).catch(() => {});
+          // 轮询同时拉一次当前会话并直接合并到界面（SSE 断线/漏事件时的兜底，防止回显翻译卡住）
+          refreshCurrentConversationFromCache().catch(() => {});
           const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
           convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
         }
@@ -3880,7 +3946,11 @@
         for (const up of d.updates) {
           const idx = Number(up.index);
           const msg = currentConversationMessages[idx];
-          if (!msg || !up.message || msg.role !== up.message.role) continue;
+          if (!msg || !up.message || msg.role !== up.message.role) {
+            // 本地列表缺少该条（比如之前漏了 append 事件）时，直接拉一次完整快照补齐
+            if (!msg) refreshCurrentConversationFromCache().catch(() => {});
+            continue;
+          }
           if (Array.isArray(up.message.blocks) && up.message.blocks.length) {
             if (!msg._origBlocks && !blocksHaveZh(msg.blocks)) msg._origBlocks = msg.blocks;
             msg._zhBlocks = up.message.blocks;
@@ -3904,6 +3974,11 @@
       if (d.delta && Array.isArray(d.messages) && (d.op === "append" || d.op === "replace")) {
         const start = Number.isInteger(d.startIndex) ? d.startIndex : (d.op === "append" ? currentConversationMessages.length : 0);
         const oldMsgs = currentConversationMessages;
+        if (d.op === "append" && start > oldMsgs.length) {
+          // 本地缺少前面的消息（漏事件），不要硬拼出空洞，直接拉快照
+          refreshCurrentConversationFromCache().catch(() => {});
+          return;
+        }
         if (d.op === "append" && start === oldMsgs.length) {
           const ce = chatList.querySelector(".conv-empty");
           if (ce) ce.remove();

@@ -1220,6 +1220,7 @@ function startActiveReplyWatch(uuid) {
   if (!uuid) return;
   const entry = getOrCreateSessionMessageCache(uuid);
   const baseline = lastAssistantComparable(entry?.data);
+  const baselineAssistantCount = (entry?.data?.messages || []).filter((m) => m && m.role === "assistant").length;
   if (replyWatchState && replyWatchState.uuid === uuid && !replyWatchState.finished) {
     replyWatchState.until = Date.now() + 180000;
     return;
@@ -1245,7 +1246,7 @@ function startActiveReplyWatch(uuid) {
   };
   // 主路径：WSL x99-a11y.py watch 监听 AT-SPI 事件，生成中输出 partial 事件，稳定后输出 changed 最终稿
   const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
-  const args = ["-d", "claude", "--", "/usr/local/bin/x99-a11y.py", "watch", "--uuid", uuid, "--timeout", "180"];
+  const args = ["-d", "claude", "--", "/usr/local/bin/x99-a11y.py", "watch", "--uuid", uuid, "--timeout", "180", "--baseline-count", String(baselineAssistantCount)];
   if (conv?.name) args.push("--title", conv.name);
   try {
     const proc = spawn("wsl.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -1644,6 +1645,14 @@ function broadcast(event, data) {
     try { res.write(payload); } catch {}
   }
 }
+
+// SSE 保活心跳：避免 WebView2/系统休眠后连接半死却不再自动重连，导致回显/翻译一直卡住
+const sseHeartbeatTimer = setInterval(() => {
+  for (const res of sseClients) {
+    try { res.write(": heartbeat\n\n"); } catch {}
+  }
+}, 15000);
+if (sseHeartbeatTimer.unref) sseHeartbeatTimer.unref();
 
 function setStatus(state, detail) {
   currentStatus = { state, detail, ts: Date.now() };
@@ -4026,6 +4035,7 @@ const server = http.createServer(async (req, res) => {
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
+    res.write("retry: 2000\n\n");
     res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {}, activeSessionUuid })}\n\n`);
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));

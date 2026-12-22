@@ -59,15 +59,52 @@ function getMousePos() {
   }
 }
 
+function getClaudeWindow() {
+  try {
+    const ids = execFileSync("xdotool", ["search", "--onlyvisible", "--class", "com.anthropic.Claude"], {
+      env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim().split(/\s+/).filter(Boolean);
+    let best = null;
+    for (const id of ids) {
+      let name = "";
+      try {
+        name = execFileSync("xdotool", ["getwindowname", id], { env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      } catch {}
+      if (!name && ids.length > 1) continue;
+      let geom = {};
+      try {
+        const out = execFileSync("xdotool", ["getwindowgeometry", "--shell", id], { env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+        for (const line of out.split(/\r?\n/)) {
+          const kv = line.split("=");
+          if (kv.length === 2) geom[kv[0].trim()] = Number(kv[1].trim());
+        }
+      } catch {}
+      const w = geom.WIDTH || 1280, h = geom.HEIGHT || 960;
+      const isNamed = /— Claude$/.test(name);
+      const score = (isNamed ? 1e9 : 0) + w * h;
+      if (w >= 300 && h >= 300 && (!best || score > best.score)) {
+        best = { id, name, x: geom.X || 0, y: geom.Y || 0, width: w, height: h, score };
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 // Natural mouse entry: if cursor is ALREADY in the Reply box, click in-place without drifting;
-// otherwise sweep smoothly into Claude's bottom Reply box.
-async function humanMouseMoveAndClick() {
+// otherwise sweep smoothly into Claude's bottom Reply box. Coordinates are scaled to the
+// real Claude window (e.g. 1280x920 when the :99 tint2 taskbar is visible).
+async function humanMouseMoveAndClick(win) {
+  const wx = win?.x || 0, wy = win?.y || 0, ww = win?.width || 1280, wh = win?.height || 960;
+  const px = (v) => wx + v * ww / 1280;
+  const py = (v) => wy + v * wh / 960;
   const cur = getMousePos();
   let sx = cur.x > 0 && cur.x < 1275 ? cur.x : rand(520, 760);
   let sy = cur.y > 0 && cur.y < 955 ? cur.y : rand(420, 680);
 
   // If cursor is already inside the bottom Reply input box, NEVER jump/drift away — just click gently!
-  const alreadyInBox = sx >= 420 && sx <= 870 && sy >= 868 && sy <= 922;
+  const alreadyInBox = sx >= px(400) && sx <= px(1160) && sy >= py(830) && sy <= py(885);
   if (alreadyInBox) {
     await sleep(rand(40, 100));
     xdo(["click", "1"]);
@@ -75,9 +112,9 @@ async function humanMouseMoveAndClick() {
     return;
   }
 
-  // Target: ALWAYS inside Claude Desktop's bottom Reply input box on 1280x960 (x: 460..820, y: 882..908)
-  const tx = rand(460, 820);
-  const ty = rand(882, 908);
+  // Target: inside Claude Desktop's bottom Reply input box (scaled from 1280x960 reference)
+  const tx = px(rand(470, 810));
+  const ty = py(rand(883, 907));
 
   // Only when cursor is far away/parked, occasionally (~30%) enter from left/right edge
   if (Math.random() < 0.30) {
@@ -142,8 +179,9 @@ function calcDelay(prev, curr, base, burst) {
   const autoSend = process.argv[4] !== "0";
   const text = Buffer.from(b64, "base64").toString("utf8");
 
+  let win = getClaudeWindow();
   try {
-    const wid = execFileSync("xdotool", ["search", "--name", "Claude"], { env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8" }).trim().split(/\s+/)[0];
+    const wid = win?.id || execFileSync("xdotool", ["search", "--onlyvisible", "--class", "com.anthropic.Claude"], { env: { ...process.env, DISPLAY: ":99" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(/\s+/)[0];
     if (wid) {
       xdo(["windowactivate", wid]);
       xdo(["windowfocus", wid]);
@@ -152,7 +190,7 @@ function calcDelay(prev, curr, base, burst) {
   } catch {}
 
   // Natural Bezier mouse sweep + click input box inside :99 (zero impact on Windows cursor)
-  await humanMouseMoveAndClick();
+  await humanMouseMoveAndClick(win);
 
   const segments = splitSegments(text);
   let didSelfCorrect = false;

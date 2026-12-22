@@ -511,16 +511,39 @@ def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, ho
     return {"from": [sx, sy], "to": [round(tx, 1), round(ty, 1)], "dist": round(dist, 1), "already": already}
 
 
-def click_input_box(inp):
+def _main_rect(main):
+    """Return Claude window rect (x, y, w, h); fall back to full :99 screen."""
+    try:
+        wx = int(main.get("x") or 0)
+        wy = int(main.get("y") or 0)
+        ww = int(main.get("width") or SCREEN_W)
+        wh = int(main.get("height") or SCREEN_H)
+        if ww >= 300 and wh >= 300:
+            return wx, wy, ww, wh
+    except Exception:
+        pass
+    return 0, 0, SCREEN_W, SCREEN_H
+
+
+def click_input_box(inp, rect=None):
+    # Layout coordinates below were measured on a 1280x960 Claude window. Scale
+    # them to the real window rect because the :99 bottom taskbar leaves a
+    # 1280x920 window, moving the composer ~40px upward. Without scaling the
+    # click lands below the composer (footer/blank area) and never focuses it.
+    wx, wy, ww, wh = rect or (0, 0, SCREEN_W, SCREEN_H)
+    def px(v):
+        return wx + v * ww / 1280.0
+    def py(v):
+        return wy + v * wh / 960.0
     sx, sy = inp.pointer()
-    in_box = 420 <= sx <= 870 and 868 <= sy <= 922
+    in_box = px(400) <= sx <= px(1160) and py(830) <= sy <= py(885)
     if in_box:
         # Already in composer: just settle and click in place without drifting away.
         tx = sx + rand_float(-2.5, 2.5)
         ty = sy + rand_float(-1.5, 1.5)
     else:
-        tx = rand_int(470, 810)
-        ty = rand_int(883, 907)
+        tx = px(rand_int(470, 810))
+        ty = py(rand_int(883, 907))
     return human_move_and_click(inp, tx, ty, target_width=180.0, hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95))
 
 
@@ -746,6 +769,7 @@ def human_type(text, base_ms=38.0, auto_send=True, click_input=True, allow_typos
     inp = X99Input()
     try:
         # Focus the real Claude window on :99 (does not affect Windows focus).
+        main = None
         try:
             main, _ = find_main()
             if main:
@@ -753,8 +777,19 @@ def human_type(text, base_ms=38.0, auto_send=True, click_input=True, allow_typos
         except Exception:
             pass
         if click_input:
-            click_input_box(inp)
+            click_input_box(inp, _main_rect(main) if main else None)
             sleep_ms(rand_int(45, 110))
+            # Guard: if a stale/misplaced click changed focus away from Claude,
+            # bring Claude back and click its composer again before typing.
+            try:
+                if main:
+                    active = (xdo("getactivewindow").stdout or "").strip()
+                    if active and active != str(main["id"]):
+                        activate(main["id"])
+                        click_input_box(inp, _main_rect(main))
+                        sleep_ms(rand_int(45, 110))
+            except Exception:
+                pass
 
         segments = _split_segments(text)
         allow_correct = allow_typos and len(text) >= 28 and "```" not in text and random.random() < 0.24

@@ -605,7 +605,7 @@ def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
         time.sleep(0.25)
 
 
-def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
+def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0, baseline_count=None):
     """Event-triggered watcher: emit live partial reply lines while Claude streams,
     then one final changed event after the text has been stable for ~1.2s."""
     from gi.repository import GLib
@@ -636,10 +636,15 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
             pass
 
     base_info = read_once()
-    baseline = base_info["assistant_sig"] if base_info else ()
+    initial_asst = tuple(base_info["assistant_sig"]) if base_info else ()
+    # If a new assistant reply already exists when watch starts (fast reply completed
+    # before Python/AT-SPI finished attaching), treat it as diff from the server's
+    # pre-send baseline instead of silently swallowing it.
+    already_new = baseline_count is not None and len(initial_asst) > max(0, int(baseline_count))
+    baseline = initial_asst[:max(0, int(baseline_count))] if already_new else initial_asst
     state = {"done": False, "last_sig": baseline, "last_emit_text": None,
-             "last_change_at": 0.0, "active": False, "checking": False,
-             "scheduled": False}
+             "last_change_at": time.time() if already_new else 0.0,
+             "active": bool(already_new), "checking": False, "scheduled": False}
     loop = GLib.MainLoop()
     result = {}
 
@@ -716,6 +721,8 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0):
             return
         schedule_tick(160 if state["active"] else 260)
 
+    if already_new:
+        schedule_tick(0)
     listener = Atspi.EventListener.new(on_event)
     for evt in ("object:children-changed", "object:text-changed", "object:property-change", "object:state-changed"):
         try:
@@ -761,7 +768,8 @@ def main(argv):
         elif cmd == "messages":
             res = cmd_messages(arg("--uuid", "active"), arg("--title"), float(arg("--wait", "8")))
         elif cmd == "watch":
-            res = cmd_watch(arg("--uuid", "active"), arg("--title"), float(arg("--timeout", "180")))
+            bc = arg("--baseline-count")
+            res = cmd_watch(arg("--uuid", "active"), arg("--title"), float(arg("--timeout", "180")), int(bc) if bc is not None else None)
         else:
             res = {"ok": False, "error": f"unknown command: {cmd}"}
     except Exception as e:

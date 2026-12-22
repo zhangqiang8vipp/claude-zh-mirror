@@ -33,18 +33,6 @@ cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
       <decor>no</decor>
       <maximized>true</maximized>
     </application>
-    <application name="google-chrome" class="Google-chrome">
-      <decor>yes</decor>
-      <maximized>false</maximized>
-      <position force="yes">
-        <x>140</x>
-        <y>70</y>
-      </position>
-      <size force="yes">
-        <width>1000</width>
-        <height>820</height>
-      </size>
-    </application>
   </applications>
 </openbox_config>
 OBEOF

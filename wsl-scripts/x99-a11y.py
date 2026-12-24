@@ -180,6 +180,65 @@ def collect_sidebar_links(frame):
     return links
 
 
+def collect_sidebar_targets(frame):
+    """Return visible Sidebar conversation links with their current screen rects.
+
+    The sidebar itself can scroll or change height, so callers should click the
+    element's current AT-SPI rect instead of a fixed RECENTS_Y0/DY layout.
+    """
+    sidebar = find_landmark(frame, "Sidebar")
+    if not sidebar:
+        return []
+    targets = []
+    seen = set()
+
+    def walk(node, in_item=False):
+        role = role_of(node)
+        if role == "list item":
+            in_item = True
+        if in_item and role == "link":
+            nm = normalize_text(name_of(node))
+            if nm and nm not in seen:
+                rect = _node_visible_rect(node)
+                if rect:
+                    seen.add(nm)
+                    targets.append({"name": nm, "rect": rect})
+            return
+        for i in range(kids_of(node)):
+            c = child_at(node, i)
+            if c:
+                walk(c, in_item)
+
+    walk(sidebar)
+    return targets
+
+
+def find_sidebar_target(frame, title):
+    """Match a conversation title against visible Sidebar link targets."""
+    want = normalize_text(strip_title(title))
+    if not want:
+        return None
+    targets = collect_sidebar_targets(frame)
+    want_cf = want.casefold()
+    for t in targets:
+        if normalize_text(t["name"]).casefold() == want_cf:
+            return t
+    matches = [t for t in targets if title_matches(want, t["name"])]
+    if matches:
+        matches.sort(key=lambda t: abs(len(normalize_text(t["name"])) - len(want)))
+        return matches[0]
+    return None
+
+
+def find_sidebar_target_by_title(title):
+    """Find a visible Sidebar conversation link using the live Claude frame."""
+    app = find_claude_app(1.5)
+    if not app:
+        return None
+    frame = find_main_frame(app) or app
+    return find_sidebar_target(frame, title)
+
+
 def synth_uuid(name):
     return "a11y-" + hashlib.sha1(name.encode("utf-8", "replace")).hexdigest()[:16]
 
@@ -771,12 +830,16 @@ def _node_visible_rect(acc):
         return None
 
 
-def composer_info():
-    """Locate the real Claude composer entry + any open menu covering it (screen coords on :99)."""
-    app = find_claude_app(1.5)
-    if not app:
-        return {"ok": False, "error": "Claude app not found"}
-    frame = find_main_frame(app) or app
+def _is_focused(acc):
+    try:
+        return bool(acc.get_state_set().contains(Atspi.StateType.FOCUSED))
+    except Exception:
+        return False
+
+
+def _scan_composer(frame):
+    """Return (entry_accessibility_node, entry_rect, menu_rect) for the composer."""
+    entry_acc = None
     entry = None
     entry_focused = False
     menus = []
@@ -790,11 +853,9 @@ def composer_info():
         if role == "entry":
             nm = (name_of(n) or "").strip().lower()
             if entry is None and ("write your prompt" in nm or "reply" in nm or "message" in nm):
+                entry_acc = n
                 entry = rect
-                try:
-                    entry_focused = bool(n.get_state_set().contains(Atspi.StateType.FOCUSED))
-                except Exception:
-                    entry_focused = False
+                entry_focused = _is_focused(n)
         elif role == "menu":
             menus.append(rect)
     menu = None
@@ -806,7 +867,50 @@ def composer_info():
             if not (mx + mw < ix - 30 or mx > ix + iw + 30 or my + mh < iy - 60 or my > iy + ih + 40):
                 if menu is None or mw * mh > menu[2] * menu[3]:
                     menu = m
+    return entry_acc, entry, entry_focused, menu
+
+
+def composer_info():
+    """Locate the real Claude composer entry + any open menu covering it (screen coords on :99)."""
+    app = find_claude_app(1.5)
+    if not app:
+        return {"ok": False, "error": "Claude app not found"}
+    frame = find_main_frame(app) or app
+    _, entry, entry_focused, menu = _scan_composer(frame)
     return {"ok": True, "entry": entry, "focused": entry_focused, "menu": menu}
+
+
+def focus_composer(timeout=0.7):
+    """Focus the real composer through its AT-SPI Component interface (no click).
+
+    Claude Desktop stays untouched/native; this only asks the accessibility tree
+    to focus its existing entry, then verifies the FOCUSED state.
+    """
+    app = find_claude_app(1.5)
+    if not app:
+        return {"ok": False, "error": "Claude app not found"}
+    frame = find_main_frame(app) or app
+    entry_acc, entry, focused, menu = _scan_composer(frame)
+    if entry_acc is None:
+        return {"ok": False, "error": "composer entry not found"}
+    if menu:
+        return {"ok": False, "error": "composer obscured by menu", "entry": entry, "menu": menu}
+    if focused:
+        return {"ok": True, "focused": True, "entry": entry, "method": "a11y-focus"}
+    grab_ok = _safe(lambda: entry_acc.grab_focus(), False)
+    deadline = time.time() + max(0.1, float(timeout))
+    while time.time() < deadline:
+        if _is_focused(entry_acc):
+            return {"ok": True, "focused": True, "entry": entry, "method": "a11y-focus", "grab_focus": bool(grab_ok)}
+        time.sleep(0.04)
+    return {
+        "ok": False,
+        "focused": _is_focused(entry_acc),
+        "entry": entry,
+        "method": "a11y-focus",
+        "grab_focus": bool(grab_ok),
+        "error": "composer did not take focus",
+    }
 
 
 def main(argv):

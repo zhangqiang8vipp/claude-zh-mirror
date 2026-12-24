@@ -2193,12 +2193,12 @@
         <h3>链接打开方式</h3>
         <div class="setting-row">
           <span>回复中的链接 / 新窗口</span>
-          <select id="linkOpenSelect" class="mini-select" title="选择在系统默认浏览器或应用内 WebView 浏览器中打开链接">
-            <option value="system" selected>🌐 系统默认浏览器</option>
-            <option value="webview">🪟 应用内 WebView 浏览器</option>
+          <select id="linkOpenSelect" class="mini-select" title="选择用 WSL 内置美区浏览器打开网页（普通模式或 9333 调试模式）">
+            <option value="wsl" selected>🌐 WSL 美区浏览器</option>
+            <option value="wsl-cdp">🔧 WSL 美区浏览器（9333 调试）</option>
           </select>
         </div>
-        <div style="font-size:12px;line-height:1.55;color:var(--th-soft);padding-top:2px;">系统默认浏览器：交给 Windows 默认浏览器打开；应用内 WebView 浏览器：在 Claude ZH 内新开带导航栏的浏览器窗口。</div>
+        <div style="font-size:12px;line-height:1.55;color:var(--th-soft);padding-top:2px;">所有网页统一用 WSL 内置美区 Chrome 打开，不再调用 Windows 主机浏览器。默认「美区浏览器」（普通模式、无调试端口）；也可切到「9333 调试」模式，供外部 CDP 工具接入。</div>
       </div>
 
       <div class="group">
@@ -2418,15 +2418,16 @@
     if (darkMedia.addEventListener) darkMedia.addEventListener("change", () => { if (themeMode === "system") applyTheme(); });
     applyTheme();
 
-    // Link opening mode: system (Windows default browser) / webview (in-app WebView browser)
-    let linkOpenMode = localStorage.getItem("claude_zh_link_open") || "system";
+    // Link opening mode: wsl = WSL 内置美区浏览器（普通模式，默认） / wsl-cdp = WSL 美区浏览器 9333 调试模式
+    const LINK_OPEN_MODES = ["wsl", "wsl-cdp"];
+    let linkOpenMode = localStorage.getItem("claude_zh_link_open") || "wsl";
     function applyLinkOpenMode(mode, persist = false) {
-      if (!["system", "webview"].includes(mode)) mode = "system";
+      if (!LINK_OPEN_MODES.includes(mode)) mode = "wsl";
       linkOpenMode = mode;
       if (linkOpenSelect) linkOpenSelect.value = mode;
-      if (persist) localStorage.setItem("claude_zh_link_open", mode);
+      localStorage.setItem("claude_zh_link_open", mode);
     }
-    applyLinkOpenMode(linkOpenMode);
+    applyLinkOpenMode(linkOpenMode, true);
     if (linkOpenSelect) {
       linkOpenSelect.onchange = () => {
         applyLinkOpenMode(linkOpenSelect.value, true);
@@ -2765,8 +2766,8 @@
         themeMode = p.theme;
         applyTheme();
       }
-      if (["system", "webview"].includes(p.linkOpenMode)) {
-        applyLinkOpenMode(p.linkOpenMode, !localStorage.getItem("claude_zh_link_open"));
+      if (p.linkOpenMode) {
+        applyLinkOpenMode(p.linkOpenMode, true);
       }
       if (p.mode) modeSelect.value = p.mode;
       if (p.speed) speedSelect.value = p.speed;
@@ -2808,6 +2809,10 @@
       applyViewport(false);
     }
     applySavedPrefs(savedPrefs);
+    if (savedPrefs && savedPrefs.linkOpenMode && !LINK_OPEN_MODES.includes(savedPrefs.linkOpenMode)) {
+      // 旧版 system/webview 自动迁移为默认 WSL 美区浏览器，并回写服务端配置
+      syncUiStateToServer();
+    }
 
     modeSelect.onchange = () => syncUiStateToServer();
     speedSelect.onchange = () => syncUiStateToServer();

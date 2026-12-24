@@ -246,7 +246,7 @@ const DEFAULT_UI_STATE = {
   zhFont: 16.5,
   replyMode: "off",      // 默认纯 SSE，不启用任何 :99 回复抓取引擎
   theme: "system",       // 跟随系统明暗主题
-  linkOpenMode: "system", // 回复中的链接：system=Windows 默认浏览器；webview=应用内 WebView 浏览器
+  linkOpenMode: "wsl",   // 回复中的链接：wsl=WSL 美区浏览器（默认，无调试口）；wsl-cdp=WSL 美区浏览器 9333 调试模式
   prefVersion: 2,
 };
 const DEFAULT_CONFIG = {
@@ -283,7 +283,10 @@ function mergeConfigDefaults(value, defaults) {
 function loadConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8").replace(/^\uFEFF/, ""));
-    return mergeConfigDefaults(raw, DEFAULT_CONFIG);
+    const cfg = mergeConfigDefaults(raw, DEFAULT_CONFIG);
+    // 旧版 system / webview 自动迁移为默认 WSL 美区浏览器；仅 wsl / wsl-cdp 合法
+    if (cfg.uiState && !["wsl", "wsl-cdp"].includes(cfg.uiState.linkOpenMode)) cfg.uiState.linkOpenMode = "wsl";
+    return cfg;
   } catch { return mergeConfigDefaults({}, DEFAULT_CONFIG); }
 }
 
@@ -3697,10 +3700,15 @@ const server = http.createServer(async (req, res) => {
     req.on("end", () => {
       let openChecks = false;
       let mode = "cdp"; // "normal" (clean, no debug port) | "cdp" (with 9333)
+      let openUrl = "";
       try {
         const parsed = JSON.parse(body || "{}");
         openChecks = !!parsed.openChecks;
         if (parsed.mode === "normal") mode = "normal";
+        if (parsed.url) {
+          const u = new URL(String(parsed.url));
+          if (u.protocol === "http:" || u.protocol === "https:") openUrl = u.href;
+        }
       } catch {}
       const checkUrls = [
         "https://fuck-claude.com",
@@ -3708,6 +3716,26 @@ const server = http.createServer(async (req, res) => {
         "https://ping0.cc",
         "https://checkcc.org",
       ];
+      // 在已运行的 WSL Chrome（CDP 调试实例）里新开标签打开指定网页；
+      // 用 Python urllib 发 PUT，URL 完整 URL 编码，避免查询串/特殊字符被 shell 或 curl 截断。
+      const openUrlInRunningChrome = async (port, targetUrl) => {
+        const ub = Buffer.from(targetUrl, "utf8").toString("base64");
+        const py = [
+          "import base64, os, urllib.parse, urllib.request",
+          `url = base64.b64decode(os.environ["U_B64"]).decode("utf-8")`,
+          `q = urllib.parse.quote(url, safe="")`,
+          `req = urllib.request.Request(f"http://127.0.0.1:${port}/json/new?{q}", method="PUT")`,
+          "urllib.request.urlopen(req, timeout=5).read()",
+        ].join("\n");
+        const pyB64 = Buffer.from(py, "utf8").toString("base64");
+        return runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", `export U_B64=${ub}; echo ${pyB64} | base64 -d | python3 -`], { timeout: 9000 });
+      };
+      const openUrlArg = openUrl
+        ? `TARGET_URL=$(echo ${Buffer.from(openUrl, "utf8").toString("base64")} | base64 -d); `
+        : "";
+      // wsl.exe 会对命令行做二次 shell 解析，直接传带 $ / 引号的长脚本会丢失变量与 URL；
+      // 统一把脚本 base64 后交给 WSL 内 bash 解码执行。
+      const wslBashCmd = (script) => `echo ${Buffer.from(script, "utf8").toString("base64")} | base64 -d | bash`;
 
       if (mode === "normal") {
         // 统一使用 chrome-cdp 资料目录：若 9333 调试模式已在运行，直接复用当前实例开新标签，避免同 profile 双开冲突；
@@ -3715,25 +3743,30 @@ const server = http.createServer(async (req, res) => {
         (async () => {
           const ep = await detectWslChrome();
           if (ep.running) {
-            const openCmd = openChecks
-              ? checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?${u}" >/dev/null`).join("; ")
-              : `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?about:blank" >/dev/null`;
-            await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { timeout: 8000 });
-            setStatus("connected", `已在当前统一资料目录 WSL Chrome (${ep.port}) 中打开${openChecks ? " 4 大纯净度检测站" : "新标签页"}（调试端口保持开启）`);
+            if (openUrl) {
+              const r = await openUrlInRunningChrome(ep.port, openUrl);
+              if (!r.ok) throw new Error(r.err || "WSL 美区浏览器新标签打开失败");
+            } else {
+              const openCmd = openChecks
+                ? checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?${u}" >/dev/null`).join("; ")
+                : `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?about:blank" >/dev/null`;
+              await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { timeout: 8000 });
+            }
+            setStatus("connected", openUrl ? `已在 WSL 美区浏览器中打开：${openUrl.slice(0, 80)}` : `已在当前统一资料目录 WSL Chrome (${ep.port}) 中打开${openChecks ? " 4 大纯净度检测站" : "新标签页"}（调试端口保持开启）`);
             res.writeHead(200, { "Content-Type": "application/json" });
-            return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: true, chromePort: ep.port, openChecks }));
+            return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: true, chromePort: ep.port, openChecks, url: openUrl || null }));
           }
-          const urlsArg = openChecks ? checkUrls.join(" ") : "";
-          const cmd = `export ${WSL_CHROME_ENV}; exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${urlsArg}`.trim();
-          wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+          const launchTarget = openUrl ? `"$TARGET_URL"` : (openChecks ? checkUrls.join(" ") : "");
+          const launchScript = `export ${WSL_CHROME_ENV}; ${openUrlArg}exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${launchTarget}`.trim();
+          wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", wslBashCmd(launchScript)], {
             windowsHide: true,
             stdio: ["pipe", "ignore", "ignore"],
           });
           const normalProc = wslNormalChromeProc;
           normalProc.on("exit", () => { if (wslNormalChromeProc === normalProc) wslNormalChromeProc = null; });
-          setStatus("connected", "已拉起纯净 WSL 美区浏览器（正常模式 · 统一 chrome-cdp 资料目录 · 无调试端口）");
+          setStatus("connected", openUrl ? `已拉起 WSL 美区浏览器并打开：${openUrl.slice(0, 80)}` : "已拉起纯净 WSL 美区浏览器（正常模式 · 统一 chrome-cdp 资料目录 · 无调试端口）");
           res.writeHead(200, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: false, openChecks }));
+          return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: false, openChecks, url: openUrl || null }));
         })().catch((e) => {
           setStatus("error", `拉起 WSL 美区浏览器失败: ${e.message}`);
           try { res.writeHead(500, { "Content-Type": "application/json" }); res.end(JSON.stringify({ ok: false, error: e.message })); } catch {}
@@ -3752,7 +3785,11 @@ const server = http.createServer(async (req, res) => {
           : `本机 CDP 映射失败: ${bridge.detail || bridge.socat?.state || "未知"}${portNote}`;
 
         if (ep.running) {
-          if (openChecks) {
+          if (openUrl) {
+            const r = await openUrlInRunningChrome(ep.port, openUrl);
+            if (!r.ok) throw new Error(r.err || "WSL 美区浏览器新标签打开失败");
+            setStatus(bridge.ok ? "connected" : "error", `已在 WSL 美区浏览器 (${ep.port}) 中打开：${openUrl.slice(0, 80)} · ${bridgeNote}`);
+          } else if (openChecks) {
             const openCmd = checkUrls.map((u) => `curl -sf -X PUT "http://127.0.0.1:${ep.port}/json/new?${u}" >/dev/null`).join("; ");
             runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", openCmd], { timeout: 8000 }).catch(() => {});
             setStatus(bridge.ok ? "connected" : "error", `已在当前 WSL 美区 Chrome (${ep.port}) 中打开 4 大纯净度检测站${bridge.ok ? ` · ${bridgeNote}` : `（${bridgeNote}）`}`);
@@ -3764,6 +3801,7 @@ const server = http.createServer(async (req, res) => {
             ok: true,
             alreadyRunning: true,
             openChecks,
+            url: openUrl || null,
             chromePort: ep.port,
             bridge: { ok: bridge.ok, localUrl: bridge.localUrl, wslIp: bridge.wslIp, detail: bridge.detail },
           }));
@@ -3773,8 +3811,9 @@ const server = http.createServer(async (req, res) => {
         // 注意 pkill 模式必须以 /opt/google/chrome/chrome 开头，避免匹配到当前 bash 命令自身（命令里也含 user-data-dir 字样）
         const legacyCleanup = `pkill -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; sleep 0.8; pkill -9 -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -9 -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; `;
         const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
-        const cmd = `export ${WSL_CHROME_ENV}; ${legacyCleanup}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${urlsArg}`;
-        wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], {
+        const launchTarget = openUrl ? `"$TARGET_URL"` : urlsArg;
+        const launchScript = `export ${WSL_CHROME_ENV}; ${legacyCleanup}${openUrlArg}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${launchTarget}`;
+        wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", wslBashCmd(launchScript)], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],
         });
@@ -3784,13 +3823,14 @@ const server = http.createServer(async (req, res) => {
           console.log(`[cdp-chrome] WSL Chrome (${ep.port}) exited code=${code}`);
         });
 
-        const baseMsg = openChecks ? `已拉起 WSL 美区 Chrome (${ep.port}) 并打开 4 大纯净度检测站` : `已拉起 WSL 美区 Chrome (${ep.port})`;
+        const baseMsg = openUrl ? `已拉起 WSL 美区 Chrome (${ep.port}) 并打开：${openUrl.slice(0, 80)}` : (openChecks ? `已拉起 WSL 美区 Chrome (${ep.port}) 并打开 4 大纯净度检测站` : `已拉起 WSL 美区 Chrome (${ep.port})`);
         setStatus(bridge.ok ? "connected" : "error", bridge.ok ? `${baseMsg}${portNote} · ${bridgeNote}` : `${baseMsg}（${bridgeNote}）`);
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({
           ok: true,
           alreadyRunning: false,
           openChecks,
+          url: openUrl || null,
           chromePort: ep.port,
           bridge: { ok: bridge.ok, localUrl: bridge.localUrl, wslIp: bridge.wslIp, detail: bridge.detail },
         }));

@@ -23,14 +23,18 @@ static class LinkOpener
                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
     }
 
-    public static void OpenInSystemBrowser(string url)
+    public static async Task<bool> OpenInWslBrowser(string url, bool cdp = false)
     {
-        if (!IsHttpUrl(url)) return;
+        if (!IsHttpUrl(url)) return false;
         try
         {
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var payload = JsonSerializer.Serialize(new { mode = cdp ? "cdp" : "normal", url });
+            using var body = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var res = await http.PostAsync("http://127.0.0.1:18765/api/open-wsl-chrome", body);
+            return res.IsSuccessStatusCode;
         }
-        catch { }
+        catch { return false; }
     }
 }
 
@@ -326,27 +330,18 @@ class MainForm : Form
             {
                 var root = JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8)) as JsonObject;
                 var mode = root?["uiState"]?["linkOpenMode"]?.GetValue<string>();
-                if (mode == "webview") return "webview";
+                if (mode == "wsl-cdp") return "wsl-cdp";
             }
         }
         catch { }
-        return "system";
+        // 默认统一走 WSL 内置美区浏览器；旧配置 system/webview 自动迁移过来
+        return "wsl";
     }
 
     private void OpenLinkByMode(string url)
     {
         if (!LinkOpener.IsHttpUrl(url)) return;
-        if (GetLinkOpenMode() == "webview" && _webviewEnv != null)
-        {
-            try
-            {
-                var browser = new InAppBrowserForm(_webviewEnv, url, _iconPath);
-                browser.Show(this);
-                return;
-            }
-            catch { }
-        }
-        LinkOpener.OpenInSystemBrowser(url);
+        _ = LinkOpener.OpenInWslBrowser(url, GetLinkOpenMode() == "wsl-cdp");
     }
 
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
@@ -498,7 +493,7 @@ sealed class InAppBrowserForm : Form
         _backBtn = MakeNavButton("←", "后退");
         _forwardBtn = MakeNavButton("→", "前进");
         var reloadBtn = MakeNavButton("↻", "刷新");
-        var externalBtn = MakeNavButton("↗", "在系统默认浏览器中打开");
+        var externalBtn = MakeNavButton("↗", "在 WSL 美区浏览器中打开");
         var closeBtn = MakeNavButton("✕", "关闭");
 
         _backBtn.Enabled = false;
@@ -527,7 +522,7 @@ sealed class InAppBrowserForm : Form
         _backBtn.Click += (_, _) => { try { if (_webView.CoreWebView2?.CanGoBack == true) _webView.CoreWebView2.GoBack(); } catch { } };
         _forwardBtn.Click += (_, _) => { try { if (_webView.CoreWebView2?.CanGoForward == true) _webView.CoreWebView2.GoForward(); } catch { } };
         reloadBtn.Click += (_, _) => { try { _webView.CoreWebView2?.Reload(); } catch { } };
-        externalBtn.Click += (_, _) => LinkOpener.OpenInSystemBrowser(_webView.Source?.AbsoluteUri ?? _addressBox.Text);
+        externalBtn.Click += (_, _) => { _ = LinkOpener.OpenInWslBrowser(_webView.Source?.AbsoluteUri ?? _addressBox.Text); };
         closeBtn.Click += (_, _) => Close();
         _addressBox.KeyDown += (_, e) =>
         {

@@ -2017,7 +2017,7 @@
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="全屏/还原后台屏" aria-label="全屏或还原后台屏">⛶</button>
-          <button id="openNativeViewerBtn" class="vnc-icon-btn" type="button" title="在 Windows 打开可自由缩放的原生 TightVNC 查看窗口（直连 :99，不新开 Claude）" aria-label="在 Windows 打开可缩放原生交互查看">🪟</button>
+          <button id="openNativeViewerBtn" class="vnc-icon-btn" type="button" title="打开 XINGYU View 现代查看窗口（直连 :99，可自由缩放/全屏，不新开 Claude）" aria-label="打开 XINGYU View 现代交互查看窗口">🪟</button>
           <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
           <details class="menu-wrap">
             <summary class="vnc-icon-btn" title="更多后台屏操作" aria-label="更多后台屏操作">⋯</summary>
@@ -2667,8 +2667,8 @@
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         openNativeViewerBtn.textContent = "✓";
         openNativeViewerBtn.title = data.alreadyRunning
-          ? "原生查看窗口已在前台（直连 :99，可自由缩放）"
-          : "已在 Windows 打开可缩放原生查看窗口（直连 :99，拖边框即可放大缩小）";
+          ? "XINGYU View 已在前台（直连 :99，可自由缩放）"
+          : "已打开 XINGYU View 现代查看窗口（直连 :99，拖边框缩放，支持全屏）";
       } catch (e) {
         openNativeViewerBtn.textContent = "⚠";
         openNativeViewerBtn.title = e.message || "打开原生查看窗口失败";

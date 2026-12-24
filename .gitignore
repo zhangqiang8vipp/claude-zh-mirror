@@ -16,6 +16,8 @@ app/
 ocr-bin/
 desktop-shell/bin/
 desktop-shell/obj/
+viewer-shell/bin/
+viewer-shell/obj/
 ocr-tool/bin/
 ocr-tool/obj/
 ocr-tool/.venv/

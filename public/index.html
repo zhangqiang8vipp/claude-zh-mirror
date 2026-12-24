@@ -2017,7 +2017,7 @@
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="全屏/还原后台屏" aria-label="全屏或还原后台屏">⛶</button>
-          <button id="openWslgViewerBtn" class="vnc-icon-btn" type="button" title="在 Windows 桌面只读查看同一个 :99 实例（不新开 Claude）" aria-label="在 Windows 桌面只读查看">🪟</button>
+          <button id="openWslgViewerBtn" class="vnc-icon-btn" type="button" title="在 Windows 桌面打开同一个 :99 实例的交互窗口（1:1 清晰，不新开 Claude）" aria-label="在 Windows 桌面打开交互查看">🪟</button>
           <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
           <details class="menu-wrap">
             <summary class="vnc-icon-btn" title="更多后台屏操作" aria-label="更多后台屏操作">⋯</summary>
@@ -2667,11 +2667,11 @@
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
         openWslgViewerBtn.textContent = "✓";
         openWslgViewerBtn.title = data.alreadyRunning
-          ? "只读查看窗口已在 Windows 桌面（同一 :99 实例）"
-          : "已在 Windows 桌面打开只读查看窗口（关闭窗口即退出）";
+          ? "交互查看窗口已在 Windows 桌面（同一 :99 实例）"
+          : "已在 Windows 桌面打开交互查看窗口（1:1 清晰，关闭窗口即退出）";
       } catch (e) {
         openWslgViewerBtn.textContent = "⚠";
-        openWslgViewerBtn.title = e.message || "打开只读查看窗口失败";
+        openWslgViewerBtn.title = e.message || "打开交互查看窗口失败";
       } finally {
         setTimeout(() => {
           openWslgViewerBtn.textContent = oldText;

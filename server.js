@@ -4049,35 +4049,42 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // 在 Windows 桌面（WSLg :0）打开一个只读 TigerVNC 查看窗口，显示同一个 :99 Claude 实例；
+  // 在 Windows 桌面（WSLg :0）打开一个 TigerVNC 交互查看窗口，显示并直接操作同一个 :99 Claude 实例；
   // 不启动第二个 Claude，关闭窗口即退出，平时不占资源。
   if (req.method === "POST" && url.pathname === "/api/open-wslg-viewer") {
     (async () => {
       try {
         const script = [
           "export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000",
-          "if pgrep -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' >/dev/null 2>&1; then",
+          "REMOTE=$(DISPLAY=:99 xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')",
+          "RW=${REMOTE%x*}; RH=${REMOTE#*x}",
+          "case \"$RW:$RH\" in ''*:|*:'') RW=1280; RH=960;; esac",
+          "GEOM=\"${RW}x${RH}\"",
+          "if pgrep -af '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | grep -q -- \"-geometry ${GEOM}\"; then",
           "  WID=$(DISPLAY=:0 xdotool search --onlyvisible --class 'TigerVNC' 2>/dev/null | head -1 || true)",
           "  [ -n \"$WID\" ] && DISPLAY=:0 xdotool windowactivate \"$WID\" 2>/dev/null || true",
           "  echo VIEWER_ALREADY_RUNNING",
           "else",
+          "  pkill -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' 2>/dev/null || true",
+          "  sleep 0.2",
           "  if [ ! -x /usr/bin/xtigervncviewer ]; then echo VIEWER_MISSING; exit 0; fi",
-          "  nohup setsid /usr/bin/xtigervncviewer -Shared -ViewOnly -SecurityTypes None -geometry 1280x920+80+40 127.0.0.1::5999 </dev/null >/tmp/wslg-viewer.log 2>&1 &",
+          "  # 窗口客户区与 :99 远程分辨率完全一致（1:1 不缩放），并强制全彩无损编码，保证文字清晰；不加 -ViewOnly 以支持直接交互",
+          "  nohup setsid /usr/bin/xtigervncviewer -Shared -SecurityTypes None -FullColor -PreferredEncoding=ZRLE -QualityLevel=9 -RemoteResize=0 -geometry \"${GEOM}+0+0\" 127.0.0.1::5999 </dev/null >/tmp/wslg-viewer.log 2>&1 &",
           "  sleep 1.0",
-          "  pgrep -a -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | head -1",
+          "  pgrep -af '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | head -1",
           "fi",
         ].join("\n");
         const cmd = `echo ${Buffer.from(script, "utf8").toString("base64")} | base64 -d | bash`;
         const r = await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { timeout: 8000 });
         const out = r.out || "";
-        if (out.includes("VIEWER_MISSING")) throw new Error("WSL 未安装只读查看器：请在 WSL 执行 sudo apt-get install -y tigervnc-viewer");
+        if (out.includes("VIEWER_MISSING")) throw new Error("WSL 未安装查看器：请在 WSL 执行 sudo apt-get install -y tigervnc-viewer");
         if (!r.ok || !(out.includes("VIEWER_ALREADY_RUNNING") || /xtigervncviewer/.test(out))) {
-          throw new Error(r.err || "Windows 只读查看窗口未启动（请确认 WSLg 可用）");
+          throw new Error(r.err || "Windows 交互查看窗口未启动（请确认 WSLg 可用）");
         }
         const already = out.includes("VIEWER_ALREADY_RUNNING");
-        setStatus("connected", already ? "只读查看窗口已在 Windows 桌面（同一 :99 实例）" : "已在 Windows 桌面打开只读查看窗口（同一 :99 实例）");
+        setStatus("connected", already ? "交互查看窗口已在 Windows 桌面（同一 :99 实例）" : "已在 Windows 桌面打开交互查看窗口（同一 :99 实例）");
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, alreadyRunning: already }));
+        res.end(JSON.stringify({ ok: true, alreadyRunning: already, interactive: true }));
       } catch (e) {
         setStatus("error", `打开只读查看窗口失败: ${e.message}`);
         try {

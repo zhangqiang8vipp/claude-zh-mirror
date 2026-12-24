@@ -212,7 +212,7 @@ class TopBar : Control
         g.FillEllipse(new SolidBrush(dot), px + 12 * s, cy - ds / 2, ds, ds);
         string st = _state switch
         {
-            "connected" => "已连接 · WSL :99 · 1920×1080",
+            "connected" => "已连接 · WSL :99 · 1600×900",
             "disconnected" => "已断开，自动重连中…",
             _ => "正在连接 WSL :99…"
         };
@@ -353,9 +353,12 @@ class ViewerForm : Form
             try { Icon = new Icon(iconPath); } catch { }
         }
 
+        // 默认让 WebView 内容区正好 1600×900（与 :99 一致，1:1 无黑边、字不缩小），窗口整体在 1920×1080 屏幕内居中。
         var wa = Screen.PrimaryScreen!.WorkingArea;
-        int w = (int)(wa.Width * 0.90), h = (int)(wa.Height * 0.90);
-        Bounds = new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
+        int barH = (int)Math.Round(54 * DeviceDpi / 96f);
+        int cw = Math.Max(960, Math.Min(1600, wa.Width - 80));
+        int ch = Math.Max(600, Math.Min(900, wa.Height - barH - 76));
+        ClientSize = new Size(cw, ch + barH);
 
         _bar = new TopBar { Dock = DockStyle.Top };
         _bar.FitClicked += () => SetFit(true);
@@ -374,6 +377,8 @@ class ViewerForm : Form
 
         Shown += async (s, e) =>
         {
+            var area = Screen.PrimaryScreen!.WorkingArea;
+            Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
             LayoutBar();
             // 从后台服务拉起时 Windows 可能不自动把新窗口置前，这里主动抢一次前台。
             BeginInvoke(new Action(() =>

@@ -37,8 +37,8 @@ cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
 </openbox_config>
 OBEOF
 
-# 1. Start isolated virtual X11 display :99 (1920x1080, AlwaysShared + never idle-disconnect!)
-Xvnc :99 -geometry 1920x1080 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 -AlwaysShared -IdleTimeout=0 -MaxConnectionTime=0 -MaxDisconnectionTime=0 >/tmp/xvnc99.log 2>&1 &
+# 1. Start isolated virtual X11 display :99 (1600x900, AlwaysShared + never idle-disconnect!)
+Xvnc :99 -geometry 1600x900 -depth 24 -SecurityTypes None -localhost yes -rfbport 5999 -AlwaysShared -IdleTimeout=0 -MaxConnectionTime=0 -MaxDisconnectionTime=0 >/tmp/xvnc99.log 2>&1 &
 XVNC_PID=$!
 sleep 1.5
 

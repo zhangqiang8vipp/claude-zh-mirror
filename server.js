@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const net = require("net");
 const crypto = require("crypto");
+const os = require("os");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
@@ -50,6 +51,139 @@ function runOfflineOcr(pngPath) {
       reject(new Error("离线 OCR 引擎未就绪（缺 ocr-tool/.venv 与 win-ocr.exe）"));
     }
   });
+}
+
+// ---------- 实时 OCR 原位置中文覆盖（Windows OCR 快速取框 + 免费翻译链 + 页面叠加层） ----------
+// 整屏识别用 Windows.Media.Ocr（约 0.6s/帧），比 RapidOCR（约 3.5s/帧）更适合实时定位。
+// 结果只包含英文文本行及其像素坐标（基于 1600×900 的 :99 画面），转中文后按同一坐标覆盖在页面上。
+const LIVE_OCR_PNG = path.join(os.tmpdir(), "claude-zh-live-ocr.png");
+const liveOcrCache = new Map(); // 英文原文 -> 中文译文
+let liveOcrInFlight = null;
+let liveOcrLast = { ok: false, items: [], ts: 0, width: 1600, height: 900 };
+
+function captureX99Root(pngPath) {
+  return new Promise((resolve, reject) => {
+    const cmd = `DISPLAY=:99 import -window root '${toWslPath(pngPath)}'`;
+    execFile(
+      "wsl.exe",
+      ["-d", "claude", "--", "bash", "-lc", cmd],
+      { windowsHide: true, timeout: 4000 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error((stderr || err.message || "截取 :99 失败").trim().slice(0, 200)));
+        resolve();
+      }
+    );
+  });
+}
+
+function runWinOcrBoxes(pngPath) {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(OCR_EXE)) return reject(new Error("Windows OCR（win-ocr.exe）未就绪"));
+    execFile(
+      OCR_EXE,
+      ["--json", pngPath],
+      { windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) return reject(new Error((stderr || err.message || "Windows OCR 运行失败").trim().slice(0, 300)));
+        try {
+          const data = JSON.parse(String(stdout || "").trim());
+          resolve(data);
+        } catch (e) {
+          reject(new Error("Windows OCR 返回格式异常"));
+        }
+      }
+    );
+  });
+}
+
+function normalizeLiveOcrText(text) {
+  let t = String(text || "");
+  // 修正 Windows OCR 的常见识别偏差，避免把 "How can I help you today?" 翻坏
+  t = t.replace(/([a-z])O([a-z])/g, "$1o$2");
+  t = t.replace(/\bOW\b/g, "How");
+  t = t.replace(/^\[\s+/, "I ");
+  t = t.replace(/\s+\[\s+/g, " I ");
+  t = t.replace(/\bProJects\b/g, "Projects");
+  t = t.replace(/\bClaud€S\b/gi, "Claude's");
+  return t;
+}
+
+function filterLiveOcrItems(rawItems) {
+  const out = [];
+  for (const it of rawItems || []) {
+    let text = normalizeLiveOcrText(String(it.text || "").replace(/\s+/g, " ").trim());
+    if (text.length < 2) continue;
+    const latin = (text.match(/[A-Za-z]/g) || []).length;
+    const cjk = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+    if (latin < 2 || latin < cjk * 1.2) continue; // 已中文 / 纯图标残字不覆盖
+    if (/^[\W\d_]+$/.test(text)) continue;
+    if (/^\d+\s+(second|minute|hour|day|week|month|year)s?\s+ago\b/i.test(text)) continue;
+    if (/\b\d+\s*(minutes?|min|hours?|hrs?)\s*ago\b/i.test(text)) continue;
+    if (/\b(hoursago|minutesago|secondsago)\b/i.test(text)) continue;
+    const x0 = Math.max(0, Math.min(1600, Number(it.x0) || 0));
+    const y0 = Math.max(0, Math.min(900, Number(it.y0) || 0));
+    const x1 = Math.max(0, Math.min(1600, Number(it.x1) || 0));
+    const y1 = Math.max(0, Math.min(900, Number(it.y1) || 0));
+    if (x1 - x0 < 14 || y1 - y0 < 7) continue;
+    out.push({ text, x0, y0, x1, y1 });
+  }
+  return out;
+}
+
+async function ensureLiveTranslation(text) {
+  const key = String(text || "").trim();
+  if (!key) return "";
+  if (liveOcrCache.has(key)) return liveOcrCache.get(key) || "";
+  let zh = "";
+  try {
+    zh = String((await translateText(key, "zh-CN")) || "").trim();
+  } catch (e) {
+    zh = "";
+  }
+  if (liveOcrCache.size > 2500) liveOcrCache.clear();
+  liveOcrCache.set(key, zh);
+  return zh;
+}
+
+async function runLiveOcrOnce() {
+  const t0 = Date.now();
+  await captureX99Root(LIVE_OCR_PNG);
+  const ocr = await runWinOcrBoxes(LIVE_OCR_PNG);
+  const items = filterLiveOcrItems(ocr.items);
+  const uniq = [...new Set(items.map((it) => it.text))];
+  const missing = uniq.filter((t) => !liveOcrCache.has(t));
+  if (missing.length) {
+    const concurrency = Math.min(4, missing.length);
+    let idx = 0;
+    const worker = async () => {
+      while (idx < missing.length) {
+        const t = missing[idx++];
+        await ensureLiveTranslation(t);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+  const results = [];
+  for (const it of items) {
+    if (/^XINGYU$/i.test(it.text.trim())) continue; // 品牌名保持原样，避免被翻成“星语/星宇”
+    const zh = liveOcrCache.get(it.text) || "";
+    if (!zh || zh === it.text) continue;
+    // 忽略翻译后完全不含中文、也几乎没变化的条目（多为纯专名/乱码）
+    if (!/[\u4e00-\u9fff]/.test(zh)) continue;
+    results.push({ text: it.text, zh, x0: it.x0, y0: it.y0, x1: it.x1, y1: it.y1 });
+  }
+  const payload = {
+    ok: true,
+    width: 1600,
+    height: 900,
+    ts: Date.now(),
+    elapsedMs: Date.now() - t0,
+    translated: missing.length,
+    cached: uniq.length - missing.length,
+    items: results,
+  };
+  liveOcrLast = payload;
+  return payload;
 }
 
 // ---------- 视觉大模型 OCR（输出 Markdown，能还原标题/加粗/列表/代码块/引用块） ----------
@@ -3579,6 +3713,21 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ ok: false, error: e.message, messages: [] }));
       }
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/live-ocr") {
+    try {
+      if (!liveOcrInFlight) {
+        liveOcrInFlight = runLiveOcrOnce().finally(() => { liveOcrInFlight = null; });
+      }
+      const data = await liveOcrInFlight;
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify(data));
+    } catch (e) {
+      console.warn("[live-ocr]", e.message);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ ok: false, error: e.message, items: liveOcrLast.items || [], ts: Date.now() }));
     }
   }
 

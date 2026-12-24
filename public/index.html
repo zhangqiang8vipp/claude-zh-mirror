@@ -1956,15 +1956,24 @@
       color: #8B929E;
       background: rgba(255, 255, 255, .02);
     }
-    /* 大屏模式不再铺满窗口：只占 1600px 给 1:1 画面，其余宽度留给翻译区 */
+    /* 大屏模式不再铺满窗口：默认 1600px 给 1:1 画面，拖中间分隔栏可连续调整宽度 */
     .vnc-pane.expanded {
+      --expanded-vnc-w: 1600px;
       background: #141518 !important;
-      flex: 0 0 1600px !important;
-      width: 1600px !important;
+      flex: 0 0 var(--expanded-vnc-w) !important;
+      width: var(--expanded-vnc-w) !important;
       max-width: calc(100% - 306px) !important;
       min-width: 320px;
       height: 100% !important;
     }
+    .vnc-pane.expanded.expanded-narrow .embed-pill { display: none; }
+    .vnc-pane.expanded.expanded-narrow .vnc-bar { padding: 0 6px 0 10px; }
+    .vnc-pane.expanded.expanded-narrow .vnc-expanded-brand { gap: 5px; font-size: 12px; }
+    .vnc-pane.expanded.expanded-tiny .vnc-expanded-brand .sub { display: none; }
+    .vnc-pane.expanded.expanded-tiny #openNativeViewerBtn { display: none; }
+    body.vnc-expanded .splitter { background: #2A2D35; }
+    body.vnc-expanded .splitter:hover,
+    body.vnc-expanded .splitter.dragging { background: var(--accent); }
     .workspace.layout-vertical .zh-pane,
     .workspace.layout-vertical-swap .zh-pane { min-height: 180px; }
     .workspace.layout-vertical .vnc-pane.expanded,
@@ -2690,25 +2699,65 @@
 
     // Draggable Splitter (saves horizontal & vertical ratios independently)
     let dragging = false;
+    let dragMode = "percent"; // percent = 分栏比例拖拽；expanded = 大屏模式下连续调宽
+    let dragStartX = 0;
+    let dragStartW = 0;
+    let vncExpandedWidth = 1600;
+
+    function expandedWidthMax() {
+      const rect = workspace.getBoundingClientRect();
+      // 至少给翻译区留 306px（含 5px 分隔条），最多 1600px（1:1 上限）
+      return Math.max(320, Math.min(1600, Math.floor(rect.width - 306)));
+    }
+    function applyExpandedWidth(width) {
+      const w = Math.max(320, Math.min(expandedWidthMax(), Math.round(width)));
+      vncExpandedWidth = w;
+      vncPane.style.setProperty("--expanded-vnc-w", w + "px");
+      vncPane.classList.toggle("expanded-narrow", w < 760);
+      vncPane.classList.toggle("expanded-tiny", w < 460);
+      if (window.__vncUpdateLayout) window.__vncUpdateLayout();
+    }
+    function resetExpandedWidth() {
+      vncExpandedWidth = 1600;
+      vncPane.style.removeProperty("--expanded-vnc-w");
+      vncPane.classList.remove("expanded-narrow", "expanded-tiny");
+    }
+
     splitter.addEventListener("mousedown", (e) => {
       e.preventDefault();
-      // 大屏模式下拖动分隔条：先退出固定 1600px 大屏，回到可自由拖拽的分栏
-      if (vncExpanded) {
+      dragging = true;
+      const isVert = currentVp === "tall" || currentVp === "narrow";
+      if (vncExpanded && !isVert) {
+        // 大屏模式下直接滑动中间栏：连续改变 VNC 面板宽度，画面跟着等比缩放，不退出大屏
+        dragMode = "expanded";
+        dragStartX = e.clientX;
+        dragStartW = vncPane.getBoundingClientRect().width;
+      } else if (vncExpanded && isVert) {
+        // 竖排大屏暂不支持直接调高度：先退出大屏再按比例拖拽
         vncExpanded = false;
         vncPane.classList.remove("expanded");
         document.body.classList.remove("vnc-expanded");
+        resetExpandedWidth();
         zhPane.classList.remove("hidden");
         splitter.classList.remove("hidden");
         vncExpandBtn.textContent = "⛶";
         vncExpandBtn.title = "展开为 1600×900 大屏（保留翻译区）";
         if (window.__vncUpdateLayout) window.__vncUpdateLayout();
         if (window.__vncSync) window.__vncSync();
+        dragMode = "percent";
+      } else {
+        dragMode = "percent";
       }
-      dragging = true;
       splitter.classList.add("dragging"); document.body.classList.add("resizing");
     });
     window.addEventListener("mousemove", (e) => {
       if (!dragging) return;
+      if (dragMode === "expanded") {
+        const delta = e.clientX - dragStartX;
+        const next = isSwapped ? dragStartW - delta : dragStartW + delta;
+        applyExpandedWidth(next);
+        return;
+      }
       const rect = workspace.getBoundingClientRect();
       const isVert = currentVp === "tall" || currentVp === "narrow";
       if (isVert) {
@@ -2725,14 +2774,21 @@
     window.addEventListener("mouseup", () => {
       if (!dragging) return;
       dragging = false;
+      const wasExpandedDrag = dragMode === "expanded";
+      dragMode = "percent";
       splitter.classList.remove("dragging"); document.body.classList.remove("resizing");
-      syncUiStateToServer();
+      if (wasExpandedDrag) {
+        if (window.__vncUpdateLayout) window.__vncUpdateLayout();
+      } else {
+        syncUiStateToServer();
+      }
     });
 
     // VNC Controls & Smart Loader
     vncToggleBtn.onclick = () => {
       vncExpanded = false;
       vncPane.classList.remove("expanded");
+      resetExpandedWidth();
       document.body.classList.remove("vnc-expanded");
       zhPane.classList.remove("hidden");
       const hidden = vncPane.classList.toggle("hidden");
@@ -2747,6 +2803,7 @@
     };
     vncExpandBtn.onclick = () => {
       vncExpanded = !vncExpanded;
+      resetExpandedWidth();
       vncPane.classList.toggle("expanded", vncExpanded);
       document.body.classList.toggle("vnc-expanded", vncExpanded);
       // 不隐藏顶栏和翻译区：大屏只用 1600px，其余宽度留给翻译 / 会话区

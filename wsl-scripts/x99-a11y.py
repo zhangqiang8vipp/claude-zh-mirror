@@ -522,9 +522,13 @@ def extract_blocks_from_article(article):
                     for j in range(kids_of(ch)):
                         cell = child_at(ch, j)
                         if cell:
-                            cells.append(normalize_text(leaf_text(cell)))
+                            txt = re.sub(r"\s+", " ", normalize_text(leaf_text(cell))).strip()
+                            cells.append(txt.replace("|", "\\|"))
                     if any(cells):
                         rows.append("| " + " | ".join(cells) + " |")
+                        # GFM 表格必须有表头分隔行；AT-SPI 行结构里没有，这里自动补上。
+                        if len(rows) == 1:
+                            rows.append("| " + " | ".join(["---"] * max(1, len(cells))) + " |")
             if rows:
                 blocks.append(("table", rows))
             return

@@ -1936,7 +1936,7 @@
 
     /* ===== 原生嵌入大屏：主窗口内铺满的 XINGYU View（1600×900 1:1 居中，暗色极简） ===== */
     .vnc-expanded-brand {
-      display: none;
+      display: flex;
       align-items: center;
       gap: 7px;
       color: #ECEEF2;
@@ -1990,18 +1990,24 @@
     body.vnc-expanded .zh-pane #convTranslateAllBtn { padding: 3px 7px; font-size: 11px; }
     body.vnc-expanded .zh-pane .conv-title { font-size: 13px; }
     body.vnc-expanded .zh-pane .conv-meta { font-size: 10px; }
-    .vnc-pane.expanded .vnc-label { display: none !important; }
-    .vnc-pane.expanded .vnc-expanded-brand { display: flex; }
-    .vnc-pane.expanded .vnc-bar {
+    /* XINGYU View 顶栏常驻后台屏：普通分栏与大屏共用同一套深色栏，展开/还原只改变宽度与右侧按钮 */
+    .vnc-pane .vnc-label { display: none !important; }
+    .vnc-pane .vnc-expanded-brand { display: flex; }
+    .vnc-pane .vnc-bar {
       height: 40px;
-      padding: 0 8px 0 14px;
+      padding: 0 6px 0 14px;
       background: linear-gradient(180deg, #16171B, #111215);
       border-bottom: 1px solid #22242B;
       color: #969DA8;
     }
-    .vnc-pane.expanded .vnc-actions { gap: 4px; }
-    .vnc-pane.expanded .vnc-actions .vnc-icon-btn,
-    .vnc-pane.expanded .vnc-actions .menu-wrap > summary {
+    .vnc-pane .vnc-stage { background: #141518; }
+    .vnc-pane .vnc-frame {
+      border-color: #24262C;
+      box-shadow: 0 8px 26px rgba(0, 0, 0, .35);
+    }
+    .vnc-pane .vnc-actions { gap: 4px; }
+    .vnc-pane .vnc-actions .vnc-icon-btn,
+    .vnc-pane .vnc-actions .menu-wrap > summary {
       height: 28px !important;
       min-width: 38px;
       width: auto;
@@ -2015,22 +2021,22 @@
       justify-content: center;
       font-size: 12px;
     }
-    .vnc-pane.expanded .vnc-actions .vnc-icon-btn:hover,
-    .vnc-pane.expanded .vnc-actions .menu-wrap > summary:hover {
+    .vnc-pane .vnc-actions .vnc-icon-btn:hover,
+    .vnc-pane .vnc-actions .menu-wrap > summary:hover {
       background: #23252C !important;
       border-color: transparent !important;
       color: #F0F2F5 !important;
     }
-    .vnc-pane.expanded .vnc-actions #vncExpandBtn {
+    .vnc-pane .vnc-actions #vncExpandBtn {
       order: 9;
       min-width: 56px;
       padding: 0 10px;
       color: #E6E8EC !important;
       border-color: #2B2E36 !important;
     }
-    .vnc-pane.expanded .vnc-actions #vncExpandBtn:hover { background: #2C2F37 !important; }
-    .vnc-pane.expanded #openNativeViewerBtn { font-size: 0 !important; }
-    .vnc-pane.expanded #openNativeViewerBtn::before { content: "⤢"; font-size: 15px; line-height: 1; }
+    .vnc-pane .vnc-actions #vncExpandBtn:hover { background: #2C2F37 !important; }
+    .vnc-pane #openNativeViewerBtn { font-size: 0 !important; }
+    .vnc-pane #openNativeViewerBtn::before { content: "⤢"; font-size: 15px; line-height: 1; }
     .vnc-pane.expanded .vnc-stage {
       padding: 0;
       background: #141518;
@@ -2050,14 +2056,17 @@
       box-shadow: 0 0 0 1px #24262C, 0 18px 48px rgba(0, 0, 0, .38);
       background: #181818;
     }
+    .vnc-pane .vnc-loader {
+      background: #141518;
+      border-color: #22242B;
+      color: #E6E8EC;
+    }
+    .vnc-pane .vnc-loader-sub { color: #8B929E; }
+    .vnc-pane .vnc-viewer-notice { border-color: #22242B; }
     .vnc-pane.expanded .vnc-loader {
       inset: 0;
       border-radius: 0;
-      border-color: #22242B;
-      background: #141518;
-      color: #E6E8EC;
     }
-    .vnc-pane.expanded .vnc-loader-sub { color: #8B929E; }
     .vnc-pane.expanded .vnc-viewer-notice {
       inset: 0;
       border-radius: 0;
@@ -2189,7 +2198,7 @@
   <div id="workspace" class="workspace">
     <section id="vncPane" class="vnc-pane">
       <div class="vnc-bar">
-        <span class="vnc-expanded-brand"><span class="vnc-spark">✳</span><b>XINGYU</b><span class="sub">View</span><span class="embed-pill">原生嵌入 · 1600×900</span></span>
+        <span class="vnc-expanded-brand"><span class="vnc-spark">✳</span><b>XINGYU</b><span class="sub">View</span><span class="embed-pill">后台屏 :99 · 1600×900</span></span>
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="展开为 1600×900 大屏（保留翻译区）" aria-label="展开或还原大屏">⛶</button>
@@ -2956,6 +2965,9 @@
     }
     const vncStageEl = vncPane.querySelector(".vnc-stage");
     function updateVncFrameLayout() {
+      const paneW = vncPane.getBoundingClientRect().width;
+      vncPane.classList.toggle("expanded-narrow", paneW > 0 && paneW < 760);
+      vncPane.classList.toggle("expanded-tiny", paneW > 0 && paneW < 460);
       if (!vncExpanded) {
         vncFrame.style.width = "";
         vncFrame.style.height = "";

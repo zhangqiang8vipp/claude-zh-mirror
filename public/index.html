@@ -576,6 +576,37 @@
       margin: 12px 0;
       color: var(--text-muted);
     }
+    .md-table-wrap {
+      margin: 14px 0;
+      overflow-x: auto;
+      border: 1px solid rgba(205, 186, 160, 0.68);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.42);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+    }
+    .md-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92em;
+      line-height: 1.55;
+    }
+    .md-table th, .md-table td {
+      padding: 9px 12px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid rgba(205, 186, 160, 0.42);
+      border-right: 1px solid rgba(205, 186, 160, 0.30);
+    }
+    .md-table th {
+      background: rgba(201, 100, 66, 0.085);
+      font-weight: 650;
+      color: #141413;
+      white-space: nowrap;
+    }
+    .md-table tbody tr:last-child td { border-bottom: none; }
+    .md-table th:last-child, .md-table td:last-child { border-right: none; }
+    .md-table tbody tr:nth-child(even) td { background: rgba(255, 250, 241, 0.35); }
+    .md-table .en-sub { margin-top: 3px; font-size: 12px; line-height: 1.45; }
     .msg-assistant code.inline {
       font-family: "JetBrains Mono", Consolas, monospace;
       font-size: 0.86em;
@@ -2669,6 +2700,7 @@
   </div>
 
   <script src="/vendor/highlight.min.js"></script>
+  <script src="/vendor/markdown-it.min.js"></script>
   <script>
     const chatList = document.getElementById("chatList");
     const chatScroll = document.getElementById("chatScroll");
@@ -3818,14 +3850,30 @@
     const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(((?:https?:\/\/)(?:[^\s()<>]+|\([^\s()<>]*\))+)\)/g;
     const AUTO_URL_RE = /(^|[^"'>])(https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)/g;
     const LINK_STYLE = 'target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;"';
-    function formatInline(str) {
-      const normalized = String(str)
+    const mdInline = window.markdownit ? window.markdownit({ html: false, linkify: true, breaks: false, typographer: false }) : null;
+    if (mdInline) {
+      mdInline.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+        tokens[idx].attrSet("target", "_blank");
+        tokens[idx].attrSet("rel", "noopener");
+        tokens[idx].attrSet("style", "color:#C66444;text-decoration:underline;text-underline-offset:2px;");
+        return self.renderToken(tokens, idx, options);
+      };
+      mdInline.renderer.rules.code_inline = (tokens, idx) => `<code class="inline">${esc(tokens[idx].content)}</code>`;
+    }
+    function normalizeInlineMarkdown(str) {
+      return String(str == null ? "" : str)
         .replace(/［([^］]+)］\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
         .replace(/【([^】]+)】\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
         .replace(/\[([^\]]+)\]\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
         .replace(/［([^］]+)］\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
         .replace(/【([^】]+)】\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
         .replace(/（\s*(https?:\/\/[^）\s]+)\s*）/g, "($1)");
+    }
+    function formatInline(str) {
+      const normalized = normalizeInlineMarkdown(str);
+      if (mdInline) {
+        try { return mdInline.renderInline(normalized); } catch (e) {}
+      }
       return esc(normalized)
         .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
@@ -3840,8 +3888,25 @@
       for (const b of blocks || []) {
         if (b.zhBody || b.zhLead) return true;
         if (b.type === "list" && (b.items || []).some((it) => it.zhBody || it.zhLead)) return true;
+        if (b.type === "table") {
+          if ((b.header || []).some((c) => c && c.zhBody)) return true;
+          if ((b.rows || []).some((row) => (row || []).some((c) => c && c.zhBody))) return true;
+        }
       }
       return false;
+    }
+    function blocksHaveTable(blocks) {
+      return (blocks || []).some((b) => b && b.type === "table");
+    }
+    function tableToMarkdown(b, useZh) {
+      const cellText = (c) => String((useZh ? (c && (c.zhBody || c.body)) : (c && c.body)) || "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ").trim();
+      const header = Array.isArray(b.header) ? b.header : [];
+      const rows = Array.isArray(b.rows) ? b.rows : [];
+      const cols = Math.max(1, header.length, ...rows.map((r) => (r || []).length));
+      const line = (cells) => "| " + Array.from({ length: cols }, (_, i) => cellText((cells || [])[i]) || " ").join(" | ") + " |";
+      const out = [line(header), "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |"];
+      for (const r of rows) out.push(line(r));
+      return out.join("\n");
     }
 
     async function translateMessageObject(msg) {
@@ -3970,6 +4035,33 @@
           const q = document.createElement("blockquote");
           q.innerHTML = `${formatInline(b.zhBody || b.body)}<div class="en-sub">${formatInline(b.body)}</div>`;
           wrap.appendChild(q);
+        } else if (b.type === "table") {
+          const tableWrap = document.createElement("div");
+          tableWrap.className = "md-table-wrap";
+          const table = document.createElement("table");
+          table.className = "md-table";
+          const aligns = Array.isArray(b.align) ? b.align : [];
+          const buildRow = (cells, tag) => {
+            const tr = document.createElement("tr");
+            for (let ci = 0; ci < Math.max((b.header || []).length, ...(b.rows || []).map((r) => (r || []).length), (cells || []).length); ci++) {
+              const cell = (cells || [])[ci] || {};
+              const el = document.createElement(tag);
+              if (aligns[ci]) el.style.textAlign = aligns[ci];
+              const zh = cell.zhBody || cell.body || "";
+              const en = cell.body || "";
+              el.innerHTML = `${formatInline(zh)}${en && en !== zh ? `<div class="en-sub">${formatInline(en)}</div>` : ""}`;
+              tr.appendChild(el);
+            }
+            return tr;
+          };
+          const thead = document.createElement("thead");
+          thead.appendChild(buildRow(b.header || [], "th"));
+          table.appendChild(thead);
+          const tbody = document.createElement("tbody");
+          for (const r of b.rows || []) tbody.appendChild(buildRow(r, "td"));
+          table.appendChild(tbody);
+          tableWrap.appendChild(table);
+          wrap.appendChild(tableWrap);
         } else {
           const p = document.createElement("p");
           const zhLead = (b.zhLead || b.lead) ? `<strong>${esc(b.zhLead || b.lead)}</strong> ` : "";
@@ -4000,6 +4092,7 @@
       copyZhBtn.onclick = (e) => {
         const plain = (msg.blocks || []).map((b) => {
           if (b.type === "code") return b.text;
+          if (b.type === "table") return tableToMarkdown(b, true);
           if (b.type === "list") return (b.items || []).map((i) => `- ${i.zhLead || i.lead || ""} ${i.zhBody || i.body || ""}`).join("\n");
           return `${b.zhLead || b.lead || ""} ${b.zhBody || b.body || ""}`;
         }).join("\n\n");
@@ -4031,6 +4124,23 @@
         }
       }
       wrap.appendChild(foot);
+      // 兜底：服务端 SSE 漏推或自动翻译失败时，前端发现整条回复仍无中文，自动补译一次（只试一次，失败仍可手动点按钮）。
+      const hasTranslatableBlock = (msg.blocks || []).some((b) => b && b.type !== "code");
+      if (!hasZh && hasTranslatableBlock && msg.rawEn && !msg._origBlocks && !msg._autoTranslateTried) {
+        msg._autoTranslateTried = true;
+        setTimeout(async () => {
+          if (!msg || msg.streaming || msg._translating || msg._origBlocks || blocksHaveZh(msg.blocks)) return;
+          msg._translating = true;
+          try {
+            await translateMessageObject(msg);
+            if (msg._dom && msg._dom.isConnected) refreshMessageNode(msg);
+          } catch (e) {
+            msg._autoTranslateTried = false;
+          } finally {
+            msg._translating = false;
+          }
+        }, 1200);
+      }
       msg._dom = wrap;
       return wrap;
     }
@@ -4534,7 +4644,7 @@
             if (old.zhText) m.zhText = old.zhText;
             m.enText = old.enText;
           } else if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
-            if (!blocksHaveZh(m.blocks) && Array.isArray(old.blocks) && blocksHaveZh(old.blocks)) m.blocks = old.blocks;
+            if (!blocksHaveZh(m.blocks) && Array.isArray(old.blocks) && blocksHaveZh(old.blocks) && blocksHaveTable(m.blocks) === blocksHaveTable(old.blocks)) m.blocks = old.blocks;
             if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
             if (old._origBlocks && !blocksHaveZh(old.blocks)) {
               m._zhBlocks = m.blocks;
@@ -4877,8 +4987,15 @@
           const idx = Number(up.index);
           const msg = currentConversationMessages[idx];
           if (!msg || !up.message || msg.role !== up.message.role) {
-            // 本地列表缺少该条（比如之前漏了 append 事件）时，直接拉一次完整快照补齐
-            if (!msg) refreshCurrentConversationFromCache().catch(() => {});
+            // 本地列表缺少该条（比如漏了 append 事件 / 索引错位）时，拉一次完整快照补齐，避免译文落到错的条目上。
+            refreshCurrentConversationFromCache().catch(() => {});
+            continue;
+          }
+          const upRaw = String(up.message.rawEn || "").trim();
+          const msgRaw = String(msg.rawEn || "").trim();
+          const rawMatches = !upRaw || !msgRaw || upRaw === msgRaw || upRaw.startsWith(msgRaw) || msgRaw.startsWith(upRaw);
+          if (!rawMatches) {
+            refreshCurrentConversationFromCache().catch(() => {});
             continue;
           }
           if (Array.isArray(up.message.blocks) && up.message.blocks.length) {
@@ -4922,7 +5039,7 @@
             const old = oldMsgs[start + i];
             if (old && old.role === m.role) {
               if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
-                if (!blocksHaveZh(m.blocks) && old.blocks && blocksHaveZh(old.blocks)) m.blocks = old.blocks;
+                if (!blocksHaveZh(m.blocks) && old.blocks && blocksHaveZh(old.blocks) && blocksHaveTable(m.blocks) === blocksHaveTable(old.blocks)) m.blocks = old.blocks;
                 if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
               } else if (m.role === "user") {
                 const sameEn = old.enText && m.enText && old.enText.trim() === m.enText.trim();

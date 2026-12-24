@@ -9,6 +9,8 @@ const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
 const { controlHealth, controlSelect, controlNew, controlType, controlDesktop, controlActivate, controlLaunch, isControlUnavailable } = require("./x99-control-client");
+const MarkdownIt = require("./public/vendor/markdown-it.min.js");
+const mdParser = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
 
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -648,8 +650,50 @@ function sessionMessagesSig(data) {
   }));
 }
 
+function eachTableBlockCells(block, fn) {
+  if (!block || block.type !== "table") return;
+  for (const cell of block.header || []) if (cell) fn(cell);
+  for (const row of block.rows || []) for (const cell of row || []) if (cell) fn(cell);
+}
+
 function blocksHaveZhServer(blocks) {
-  return (blocks || []).some((b) => b && (b.zhBody || b.zhLead || (Array.isArray(b.items) && b.items.some((it) => it && (it.zhBody || it.zhLead)))));
+  return (blocks || []).some((b) => {
+    if (!b) return false;
+    if (b.zhBody || b.zhLead) return true;
+    if (Array.isArray(b.items) && b.items.some((it) => it && (it.zhBody || it.zhLead))) return true;
+    let has = false;
+    eachTableBlockCells(b, (cell) => { if (cell.zhBody) has = true; });
+    return has;
+  });
+}
+
+function blocksNeedTableRepair(rawEn, blocks) {
+  return rawHasMarkdownTable(rawEn) && !(Array.isArray(blocks) && blocks.some((b) => b && b.type === "table"));
+}
+
+function blocksFullyTranslatedServer(blocks) {
+  if (!Array.isArray(blocks) || !blocks.length) return false;
+  for (const b of blocks) {
+    if (!b) continue;
+    if (b.type === "code") continue;
+    if (b.type === "list") {
+      for (const it of b.items || []) {
+        if (!it) continue;
+        if (it.lead && !shouldSkipIncomingTranslation(it.lead) && !it.zhLead) return false;
+        if (it.body && !shouldSkipIncomingTranslation(it.body) && !it.zhBody) return false;
+      }
+    } else if (b.type === "table") {
+      let ok = true;
+      eachTableBlockCells(b, (cell) => {
+        if (cell.body && !shouldSkipIncomingTranslation(cell.body) && !cell.zhBody) ok = false;
+      });
+      if (!ok) return false;
+    } else {
+      if (b.lead && !shouldSkipIncomingTranslation(b.lead) && !b.zhLead) return false;
+      if (b.body && !shouldSkipIncomingTranslation(b.body) && !b.zhBody) return false;
+    }
+  }
+  return true;
 }
 
 function userHasZhTranslation(m) {
@@ -676,7 +720,7 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
       }
       return m;
     }
-    if (m.role === "assistant" && blocksHaveZhServer(o.blocks)) {
+    if (m.role === "assistant" && blocksFullyTranslatedServer(o.blocks) && !blocksNeedTableRepair(m.rawEn || o.rawEn, o.blocks)) {
       return { ...m, id: o.id || m.id, blocks: o.blocks, rawEn: o.rawEn || m.rawEn, ts: o.ts || m.ts };
     }
     if (m.role === "user") {
@@ -844,7 +888,12 @@ function translationHash(text) {
 function getCachedTranslation(text) {
   if (!String(text || "").trim()) return null;
   const hit = translationCache.get(translationHash(text));
-  return hit && Array.isArray(hit.blocks) ? hit.blocks : null;
+  const blocks = hit && Array.isArray(hit.blocks) ? hit.blocks : null;
+  if (!blocks) return null;
+  // 旧版缓存把 Markdown 表格压成段落；遇到表格或未完整翻译的缓存视为失效，重新按新解析器翻译。
+  if (blocksNeedTableRepair(text, blocks)) return null;
+  if (!blocksFullyTranslatedServer(blocks)) return null;
+  return blocks;
 }
 
 function applyTranslationToCachedSessions(rawEn, blocks) {
@@ -899,6 +948,11 @@ function normalizeZhLinkBlocks(blocks) {
         if (it.zhBody) it.zhBody = normalizeZhLinkSyntax(it.zhBody);
         if (it.zhLead) it.zhLead = normalizeZhLinkSyntax(it.zhLead);
       }
+    }
+    if (b.type === "table") {
+      eachTableBlockCells(b, (cell) => {
+        if (cell.zhBody) cell.zhBody = normalizeZhLinkSyntax(cell.zhBody);
+      });
     }
   }
   return blocks;
@@ -1537,10 +1591,13 @@ function scheduleAutoTranslateMessages(messages) {
     if (!m || m.role !== "assistant") return false;
     if (m.streaming) return false; // 流式输出中不翻译半截内容，等最终稳定快照再翻
     const raw = String(m.rawEn || "").trim();
-    if (!raw || blocksHaveZhServer(m.blocks)) return false;
+    if (!raw) return false;
+    if (blocksFullyTranslatedServer(m.blocks) && !blocksNeedTableRepair(raw, m.blocks)) return false;
     if (!looksLikeEnglish(raw)) return false;
     const h = translationHash(raw);
-    return !translationCache.has(h) && !autoTranslatingHashes.has(h);
+    const cached = translationCache.get(h);
+    if (cached && Array.isArray(cached.blocks) && blocksFullyTranslatedServer(cached.blocks) && !blocksNeedTableRepair(raw, cached.blocks)) return false;
+    return !autoTranslatingHashes.has(h);
   });
   if (!targets.length) return;
   targets.reverse(); // 最新回复优先翻译，历史旧消息排后面
@@ -1548,7 +1605,9 @@ function scheduleAutoTranslateMessages(messages) {
     for (const m of targets) {
       const rawEn = String(m.rawEn || "").trim();
       const hash = translationHash(rawEn);
-      if (!rawEn || translationCache.has(hash) || autoTranslatingHashes.has(hash)) continue;
+      const cached = translationCache.get(hash);
+      if (!rawEn || autoTranslatingHashes.has(hash)) continue;
+      if (cached && Array.isArray(cached.blocks) && blocksFullyTranslatedServer(cached.blocks) && !blocksNeedTableRepair(rawEn, cached.blocks)) continue;
       autoTranslatingHashes.add(hash);
       try {
         const blocks = parseMarkdownToBlocks(rawEn);
@@ -2040,59 +2099,126 @@ function setStatus(state, detail) {
   broadcast("status", currentStatus);
 }
 
-// ---------- Markdown Parser (Preserves Headings, Bold Lead-ins, Lists, Quotes, Code Blocks) ----------
+// ---------- Markdown Parser (markdown-it + block schema for bilingual rendering) ----------
 function splitBoldLead(line) {
-  const m = line.match(/^\*\*(.+?)\*\*\s*(.*)$/);
+  const m = String(line || "").match(/^\*\*(.+?)\*\*\s*(.*)$/);
   if (m) return { lead: m[1].trim(), body: m[2].trim() };
-  return { lead: "", body: line.trim() };
+  return { lead: "", body: String(line || "").trim() };
 }
 
-function parseMarkdownToBlocks(md) {
-  const lines = md.replace(/\r\n/g, "\n").split("\n");
+function pipeTableCells(line) {
+  let s = String(line || "").trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  let escaped = false;
+  for (const ch of s) {
+    if (escaped) { cur += "\\" + ch; escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === "|") { cells.push(cur.trim()); cur = ""; } else cur += ch;
+  }
+  if (escaped) cur += "\\";
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isPipeTableRow(line) {
+  const s = String(line || "").trim();
+  if (!s.startsWith("|") || !s.endsWith("|")) return false;
+  return (s.match(/\|/g) || []).length >= 2;
+}
+
+function isMarkdownTableDelimiter(line) {
+  const cells = pipeTableCells(line);
+  return cells.length >= 1 && cells.every((c) => /^:?-{1,}:?$/.test(String(c || "").trim()));
+}
+
+function normalizeMarkdownTables(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let fenceChar = "", fenceLen = 0;
+  let i = 0;
+  while (i < lines.length) {
+    const fm = lines[i].match(/^\s*(\x60{3,}|~{3,})(.*)$/);
+    if (fm) {
+      const marker = fm[1];
+      if (!fenceChar) {
+        fenceChar = marker[0]; fenceLen = marker.length;
+        out.push(lines[i]); i++; continue;
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && !fm[2].trim()) {
+        fenceChar = ""; fenceLen = 0;
+        out.push(lines[i]); i++; continue;
+      }
+    }
+    if (fenceChar) { out.push(lines[i]); i++; continue; }
+    if (!isPipeTableRow(lines[i])) { out.push(lines[i]); i++; continue; }
+    const run = [];
+    while (i < lines.length && isPipeTableRow(lines[i])) { run.push(lines[i].trim()); i++; }
+    if (run.length < 2) { out.push(...run); continue; }
+    let tableLines;
+    if (isMarkdownTableDelimiter(run[1])) {
+      tableLines = run;
+    } else {
+      const cols = Math.max(1, pipeTableCells(run[0]).length);
+      tableLines = [run[0], "| " + Array.from({ length: cols }, () => "---").join(" | ") + " |", ...run.slice(1)];
+    }
+    if (out.length && out[out.length - 1].trim()) out.push("");
+    out.push(...tableLines);
+    if (i < lines.length && lines[i].trim()) out.push("");
+  }
+  return out.join("\n");
+}
+
+function rawHasMarkdownTable(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+  let run = 0, fenceChar = "", fenceLen = 0;
+  for (const line of lines) {
+    const fm = line.match(/^\s*(\x60{3,}|~{3,})(.*)$/);
+    if (fm) {
+      const marker = fm[1];
+      if (!fenceChar) { fenceChar = marker[0]; fenceLen = marker.length; run = 0; continue; }
+      if (marker[0] === fenceChar && marker.length >= fenceLen && !fm[2].trim()) { fenceChar = ""; fenceLen = 0; run = 0; continue; }
+    }
+    if (fenceChar) { run = 0; continue; }
+    if (isPipeTableRow(line)) {
+      run++;
+      if (run >= 2) return true;
+    } else run = 0;
+  }
+  return false;
+}
+
+function normalizeInlineSource(s) {
+  return String(s == null ? "" : s).replace(/\s*\n\s*/g, " ").trim();
+}
+
+function parseMarkdownToBlocksLegacy(md) {
+  const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
   let i = 0;
-
   while (i < lines.length) {
     const line = lines[i];
-
-    // Fenced code block
-    const fence = line.match(/^```([\w+-]*)\s*$/);
+    const fence = line.match(/^\x60\x60\x60([\w+-]*)\s*$/);
     if (fence) {
       const lang = fence[1] || "";
       const codeLines = [];
       i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
-        codeLines.push(lines[i]);
-        i++;
-      }
+      while (i < lines.length && !/^\x60\x60\x60\s*$/.test(lines[i])) { codeLines.push(lines[i]); i++; }
       if (i < lines.length) i++;
       blocks.push({ type: "code", lang, text: codeLines.join("\n") });
       continue;
     }
-
-    // Blank line
     if (!line.trim()) { i++; continue; }
-
-    // Heading
     const hm = line.match(/^(#{1,6})\s+(.+)$/);
-    if (hm) {
-      blocks.push({ type: "heading", level: hm[1].length, lead: "", body: hm[2].trim() });
-      i++;
-      continue;
-    }
-
-    // Blockquote
+    if (hm) { blocks.push({ type: "heading", level: hm[1].length, lead: "", body: hm[2].trim() }); i++; continue; }
     if (/^>\s?/.test(line)) {
       const qLines = [];
-      while (i < lines.length && /^>\s?/.test(lines[i])) {
-        qLines.push(lines[i].replace(/^>\s?/, ""));
-        i++;
-      }
+      while (i < lines.length && /^>\s?/.test(lines[i])) { qLines.push(lines[i].replace(/^>\s?/, "")); i++; }
       blocks.push({ type: "quote", lead: "", body: qLines.join("\n").trim() });
       continue;
     }
-
-    // Unordered or Ordered List
     if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\.\s+/.test(line);
       const items = [];
@@ -2104,25 +2230,122 @@ function parseMarkdownToBlocks(md) {
       blocks.push({ type: "list", ordered, items });
       continue;
     }
-
-    // Paragraph (merge consecutive plain lines)
     const pLines = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() &&
-      !/^```/.test(lines[i]) &&
-      !/^#{1,6}\s+/.test(lines[i]) &&
-      !/^>\s?/.test(lines[i]) &&
-      !/^\s*([-*+]|\d+\.)\s+/.test(lines[i])
-    ) {
-      pLines.push(lines[i].trim());
-      i++;
+    while (i < lines.length && lines[i].trim() && !/^\x60\x60\x60/.test(lines[i]) && !/^#{1,6}\s+/.test(lines[i]) && !/^>\s?/.test(lines[i]) && !/^\s*([-*+]|\d+\.)\s+/.test(lines[i])) {
+      pLines.push(lines[i].trim()); i++;
     }
     const para = pLines.join(" ");
     if (para) blocks.push({ type: "p", ...splitBoldLead(para) });
   }
-
   return blocks;
+}
+
+function parseMarkdownToBlocks(md) {
+  const src = normalizeMarkdownTables(md);
+  try {
+    const tokens = mdParser.parse(src, {});
+    const blocks = [];
+    let i = 0;
+    while (i < tokens.length) {
+      const t = tokens[i];
+      if (t.type === "fence" || t.type === "code_block") {
+        const lang = t.type === "fence" ? String(t.info || "").trim().split(/\s+/)[0] || "" : "";
+        blocks.push({ type: "code", lang, text: String(t.content || "").replace(/\n$/, "") });
+        i++; continue;
+      }
+      if (t.type === "heading_open") {
+        const inline = tokens[i + 1] && tokens[i + 1].type === "inline" ? tokens[i + 1] : null;
+        const level = Number(String(t.tag || "h2").slice(1)) || 2;
+        blocks.push({ type: "heading", level, lead: "", body: normalizeInlineSource(inline && inline.content) });
+        i += 3; continue;
+      }
+      if (t.type === "blockquote_open") {
+        let depth = 1, j = i + 1;
+        const parts = [];
+        while (j < tokens.length && depth > 0) {
+          const tt = tokens[j];
+          if (tt.type === "blockquote_open") depth++;
+          else if (tt.type === "blockquote_close") depth--;
+          if (depth > 0 && tt.type === "inline") {
+            const txt = normalizeInlineSource(tt.content);
+            if (txt) parts.push(txt);
+          }
+          j++;
+        }
+        if (parts.length) blocks.push({ type: "quote", lead: "", body: parts.join("\n").trim() });
+        i = j; continue;
+      }
+      if (t.type === "bullet_list_open" || t.type === "ordered_list_open") {
+        const ordered = t.type === "ordered_list_open";
+        let depth = 1, j = i + 1;
+        const items = [];
+        let current = null;
+        while (j < tokens.length && depth > 0) {
+          const tt = tokens[j];
+          if (tt.type === "bullet_list_open" || tt.type === "ordered_list_open") depth++;
+          else if (tt.type === "bullet_list_close" || tt.type === "ordered_list_close") depth--;
+          else if (tt.type === "list_item_open") current = [];
+          else if (tt.type === "list_item_close") {
+            if (current) {
+              const text = current.join(" ").trim();
+              if (text) items.push(splitBoldLead(text));
+              current = null;
+            }
+          } else if (tt.type === "inline" && current) {
+            const txt = normalizeInlineSource(tt.content);
+            if (txt) current.push(txt);
+          }
+          j++;
+        }
+        if (items.length) blocks.push({ type: "list", ordered, items });
+        i = j; continue;
+      }
+      if (t.type === "table_open") {
+        let j = i + 1, depth = 1, inHead = false;
+        const headerRows = [], bodyRows = [], aligns = [];
+        let row = null, cellText = "";
+        while (j < tokens.length) {
+          const tt = tokens[j];
+          if (tt.type === "table_open") depth++;
+          else if (tt.type === "table_close") { depth--; if (depth <= 0) { j++; break; } }
+          else if (tt.type === "thead_open") inHead = true;
+          else if (tt.type === "thead_close") inHead = false;
+          else if (tt.type === "tr_open") row = [];
+          else if (tt.type === "tr_close") {
+            if (row && row.length) (headerRows.length === 0 || inHead ? headerRows : bodyRows).push(row);
+            row = null;
+          } else if (tt.type === "th_open" || tt.type === "td_open") {
+            cellText = "";
+            if (tt.type === "th_open") {
+              const style = tt.attrGet ? tt.attrGet("style") : "";
+              const m = style && style.match(/text-align\s*:\s*(left|center|right)/i);
+              if (m) aligns[row ? row.length : 0] = m[1].toLowerCase();
+            }
+          } else if (tt.type === "inline") {
+            cellText = normalizeInlineSource(tt.content);
+          } else if (tt.type === "th_close" || tt.type === "td_close") {
+            if (row) row.push({ body: cellText, zhBody: "" });
+          }
+          j++;
+        }
+        const header = headerRows[0] || [];
+        const rows = headerRows.concat(bodyRows).slice(header.length ? 1 : 0).filter((r) => r.length);
+        if (header.length || rows.length) blocks.push({ type: "table", header, rows, align: aligns });
+        i = j; continue;
+      }
+      if (t.type === "paragraph_open") {
+        const inline = tokens[i + 1] && tokens[i + 1].type === "inline" ? tokens[i + 1] : null;
+        const text = normalizeInlineSource(inline && inline.content);
+        if (text) blocks.push({ type: "p", ...splitBoldLead(text) });
+        i += 3; continue;
+      }
+      i++;
+    }
+    if (blocks.length) return blocks;
+  } catch (e) {
+    console.warn("[markdown] markdown-it parse failed, fallback:", e.message);
+  }
+  return parseMarkdownToBlocksLegacy(md);
 }
 
 // ---------- Provider-Level Round-Robin LLM Translation (1 fail -> immediately skip to NEXT provider) ----------
@@ -2707,6 +2930,10 @@ async function translateBlocks(blocks) {
         if (it.lead && !shouldSkipIncomingTranslation(it.lead)) { refs.push({ obj: it, key: "zhLead" }); queue.push(it.lead); }
         if (it.body && !shouldSkipIncomingTranslation(it.body)) { refs.push({ obj: it, key: "zhBody" }); queue.push(it.body); }
       }
+    } else if (b.type === "table") {
+      eachTableBlockCells(b, (cell) => {
+        if (cell.body && !shouldSkipIncomingTranslation(cell.body)) { refs.push({ obj: cell, key: "zhBody" }); queue.push(cell.body); }
+      });
     } else {
       if (b.lead && !shouldSkipIncomingTranslation(b.lead)) { refs.push({ obj: b, key: "zhLead" }); queue.push(b.lead); }
       if (b.body && !shouldSkipIncomingTranslation(b.body)) { refs.push({ obj: b, key: "zhBody" }); queue.push(b.body); }
@@ -3762,6 +3989,11 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && url.pathname === "/vendor/highlight.min.js") {
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=86400" });
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "highlight.min.js")));
+  }
+
+  if (req.method === "GET" && url.pathname === "/vendor/markdown-it.min.js") {
+    res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=86400" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "vendor", "markdown-it.min.js")));
   }
 
   const vendorFonts = new Set([

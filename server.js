@@ -2763,7 +2763,7 @@ async function findRunningNativeVncViewer() {
   return m ? { pid: Number(m[1]) } : null;
 }
 
-async function focusNativeVncViewer(pid) {
+async function focusNativeVncViewer(pid, maximize = false) {
   const csharp = [
     "using System;",
     "using System.Text;",
@@ -2779,7 +2779,7 @@ async function focusNativeVncViewer(pid) {
     '  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);',
     '  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);',
     '  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);',
-    "  public static bool Focus(uint targetPid) {",
+    "  public static bool Focus(uint targetPid, bool maximize) {",
     "    IntPtr found = IntPtr.Zero;",
     "    EnumWindows((h, l) => {",
     "      uint pid; GetWindowThreadProcessId(h, out pid);",
@@ -2790,7 +2790,9 @@ async function focusNativeVncViewer(pid) {
     "      return true;",
     "    }, IntPtr.Zero);",
     "    if (found == IntPtr.Zero) return false;",
-    "    if (IsIconic(found)) ShowWindow(found, 9); else ShowWindow(found, 5);",
+    "    if (maximize) ShowWindow(found, 3);",
+    "    else if (IsIconic(found)) ShowWindow(found, 9);",
+    "    else ShowWindow(found, 5);",
     "    SwitchToThisWindow(found, true);",
     "    SetWindowPos(found, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);",
     "    SetWindowPos(found, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);",
@@ -2805,7 +2807,7 @@ async function focusNativeVncViewer(pid) {
     csharp,
     `'@`,
     `$ok = $false`,
-    `for ($i = 0; $i -lt 20; $i++) { if ([WinVncFocus]::Focus(${pid})) { $ok = $true; break }; Start-Sleep -Milliseconds 200 }`,
+    `for ($i = 0; $i -lt 20; $i++) { if ([WinVncFocus]::Focus(${pid}, ${maximize ? "$true" : "$false"})) { $ok = $true; break }; Start-Sleep -Milliseconds 200 }`,
   ].join("\n");
   const enc = Buffer.from(ps, "utf16le").toString("base64");
   await runExecFile("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc], { timeout: 5000 });
@@ -4167,7 +4169,7 @@ const server = http.createServer(async (req, res) => {
       const child = spawn(viewer, args, { detached: true, stdio: "ignore", windowsHide: false });
       child.on("error", () => {});
       child.unref();
-      setTimeout(() => { focusNativeVncViewer(child.pid).catch(() => {}); }, 150);
+      setTimeout(() => { focusNativeVncViewer(child.pid, true).catch(() => {}); }, 150);
       // 旧版 WSLg 查看器若还在运行，顺手关闭，避免两个窗口显示同一个 :99。
       execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
       setStatus("connected", "已在 Windows 桌面打开原生查看窗口（直连 :99，1:1）");

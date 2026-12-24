@@ -525,11 +525,61 @@ def _main_rect(main):
     return 0, 0, SCREEN_W, SCREEN_H
 
 
+_A11Y_MOD = None
+_COMPOSER_CACHE = {"ts": 0.0, "info": None}
+
+def _get_composer_info(force=False):
+    """动态读取真实 Claude 输入框与遮挡弹层坐标；失败时返回 None 让调用方回退旧布局。"""
+    global _A11Y_MOD
+    now = time.time()
+    if not force and now - _COMPOSER_CACHE["ts"] < 0.8:
+        return _COMPOSER_CACHE["info"]
+    info = None
+    try:
+        import importlib.util
+        if _A11Y_MOD is None:
+            here = os.path.dirname(os.path.abspath(__file__))
+            for cand in (os.path.join(here, "x99-a11y.py"), "/usr/local/bin/x99-a11y.py"):
+                if os.path.exists(cand):
+                    spec = importlib.util.spec_from_file_location("x99_a11y", cand)
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _A11Y_MOD = mod
+                    break
+        if _A11Y_MOD is not None:
+            res = _A11Y_MOD.composer_info()
+            if res and res.get("ok"):
+                info = res
+    except Exception:
+        info = None
+    _COMPOSER_CACHE["ts"] = now
+    _COMPOSER_CACHE["info"] = info
+    return info
+
+
 def click_input_box(inp, rect=None):
-    # Layout coordinates below were measured on a 1280x960 Claude window. Scale
-    # them to the real window rect because the :99 bottom taskbar leaves a
-    # 1280x920 window, moving the composer ~40px upward. Without scaling the
-    # click lands below the composer (footer/blank area) and never focuses it.
+    # 优先用 AT-SPI 动态定位真实输入框：开了右侧 artifact 面板后聊天气泡列会变窄，
+    # 写死的 1280 布局坐标会点到右侧预览区；同时避免模型选择器等弹层挡住点击。
+    info = _get_composer_info()
+    if info and info.get("menu"):
+        inp.tap_code(inp.k_escape, hold_ms=rand_int(35, 60))
+        sleep_ms(rand_int(120, 190))
+        info = _get_composer_info(force=True)
+    if info and info.get("entry"):
+        ex, ey, ew, eh = info["entry"]
+        sx, sy = inp.pointer()
+        if ex - 10 <= sx <= ex + ew + 10 and ey - 10 <= sy <= ey + eh + 10:
+            tx = sx + rand_float(-2.0, 2.0)
+            ty = sy + rand_float(-1.0, 1.0)
+        else:
+            tx = ex + rand_float(0.22, 0.78) * ew
+            ty = ey + rand_float(0.35, 0.65) * eh
+        return human_move_and_click(
+            inp, tx, ty,
+            target_width=max(90.0, min(180.0, float(ew) * 0.8)),
+            hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95),
+        )
+    # Fallback for the full-width chat layout when a11y is unavailable.
     wx, wy, ww, wh = rect or (0, 0, SCREEN_W, SCREEN_H)
     def px(v):
         return wx + v * ww / 1280.0
@@ -779,6 +829,14 @@ def human_type(text, base_ms=38.0, auto_send=True, click_input=True, allow_typos
         if click_input:
             click_input_box(inp, _main_rect(main) if main else None)
             sleep_ms(rand_int(45, 110))
+            # 动态坐标点击后二次确认输入框真的拿到焦点（例如弹层刚关闭时首击可能只关弹层）
+            try:
+                info_after = _get_composer_info(force=True)
+                if info_after and info_after.get("entry") and not info_after.get("focused"):
+                    click_input_box(inp, _main_rect(main) if main else None)
+                    sleep_ms(rand_int(70, 130))
+            except Exception:
+                pass
             # Guard: if a stale/misplaced click changed focus away from Claude,
             # bring Claude back and click its composer again before typing.
             try:

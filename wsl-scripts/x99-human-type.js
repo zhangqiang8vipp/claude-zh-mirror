@@ -92,19 +92,44 @@ function getClaudeWindow() {
   }
 }
 
+function getComposerInfo() {
+  try {
+    const out = execFileSync("/usr/bin/python3", ["/usr/local/bin/x99-a11y.py", "composer-rect"], {
+      env: { ...process.env, DISPLAY: ":99" },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 2500,
+    }).trim();
+    const line = out.split(/\r?\n/).filter(Boolean).pop() || "{}";
+    const j = JSON.parse(line);
+    return j && j.ok ? j : null;
+  } catch {
+    return null;
+  }
+}
+
 // Natural mouse entry: if cursor is ALREADY in the Reply box, click in-place without drifting;
-// otherwise sweep smoothly into Claude's bottom Reply box. Coordinates are scaled to the
-// real Claude window (e.g. 1280x920 when the :99 tint2 taskbar is visible).
+// otherwise sweep smoothly into Claude's bottom Reply box. Prefer live AT-SPI composer rect
+// (works when the right artifact panel narrows the chat column), fallback to scaled 1280 layout.
 async function humanMouseMoveAndClick(win) {
   const wx = win?.x || 0, wy = win?.y || 0, ww = win?.width || 1280, wh = win?.height || 960;
   const px = (v) => wx + v * ww / 1280;
   const py = (v) => wy + v * wh / 960;
+  let info = getComposerInfo();
+  if (info && info.menu) {
+    try { xdo(["key", "Escape"]); } catch {}
+    await sleep(rand(130, 190));
+    info = getComposerInfo();
+  }
+  const entry = info && Array.isArray(info.entry) ? info.entry : null;
   const cur = getMousePos();
   let sx = cur.x > 0 && cur.x < 1275 ? cur.x : rand(520, 760);
   let sy = cur.y > 0 && cur.y < 955 ? cur.y : rand(420, 680);
 
   // If cursor is already inside the bottom Reply input box, NEVER jump/drift away — just click gently!
-  const alreadyInBox = sx >= px(400) && sx <= px(1160) && sy >= py(830) && sy <= py(885);
+  const alreadyInBox = entry
+    ? (sx >= entry[0] - 10 && sx <= entry[0] + entry[2] + 10 && sy >= entry[1] - 10 && sy <= entry[1] + entry[3] + 10)
+    : (sx >= px(400) && sx <= px(1160) && sy >= py(830) && sy <= py(885));
   if (alreadyInBox) {
     await sleep(rand(40, 100));
     xdo(["click", "1"]);
@@ -112,9 +137,9 @@ async function humanMouseMoveAndClick(win) {
     return;
   }
 
-  // Target: inside Claude Desktop's bottom Reply input box (scaled from 1280x960 reference)
-  const tx = px(rand(470, 810));
-  const ty = py(rand(883, 907));
+  // Target: inside the detected composer entry, else scaled 1280x960 reference
+  const tx = entry ? entry[0] + (0.22 + Math.random() * 0.56) * entry[2] : px(rand(470, 810));
+  const ty = entry ? entry[1] + (0.35 + Math.random() * 0.30) * entry[3] : py(rand(883, 907));
 
   // Only when cursor is far away/parked, occasionally (~30%) enter from left/right edge
   if (Math.random() < 0.30) {

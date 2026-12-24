@@ -749,9 +749,59 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0, baseline_c
     return result
 
 
+def _node_visible_rect(acc):
+    try:
+        st = acc.get_state_set()
+        if not (st.contains(Atspi.StateType.SHOWING) and st.contains(Atspi.StateType.VISIBLE)):
+            return None
+        e = acc.get_extents(Atspi.CoordType.SCREEN)
+        r = [int(e.x), int(e.y), int(e.width), int(e.height)]
+        return r if r[2] > 0 and r[3] > 0 else None
+    except Exception:
+        return None
+
+
+def composer_info():
+    """Locate the real Claude composer entry + any open menu covering it (screen coords on :99)."""
+    app = find_claude_app(1.5)
+    if not app:
+        return {"ok": False, "error": "Claude app not found"}
+    frame = find_main_frame(app) or app
+    entry = None
+    entry_focused = False
+    menus = []
+    for n in iter_nodes(frame, 6000):
+        role = role_of(n)
+        if role not in ("entry", "menu"):
+            continue
+        rect = _node_visible_rect(n)
+        if not rect:
+            continue
+        if role == "entry":
+            nm = (name_of(n) or "").strip().lower()
+            if entry is None and ("write your prompt" in nm or "reply" in nm or "message" in nm):
+                entry = rect
+                try:
+                    entry_focused = bool(n.get_state_set().contains(Atspi.StateType.FOCUSED))
+                except Exception:
+                    entry_focused = False
+        elif role == "menu":
+            menus.append(rect)
+    menu = None
+    if entry:
+        ix, iy, iw, ih = entry
+        for m in menus:
+            mx, my, mw, mh = m
+            # 弹层与输入框 / 输入容器相交即视为遮挡（如模型选择器）
+            if not (mx + mw < ix - 30 or mx > ix + iw + 30 or my + mh < iy - 60 or my > iy + ih + 40):
+                if menu is None or mw * mh > menu[2] * menu[3]:
+                    menu = m
+    return {"ok": True, "entry": entry, "focused": entry_focused, "menu": menu}
+
+
 def main(argv):
     if len(argv) < 2:
-        print(json.dumps({"ok": False, "error": "usage: x99-a11y.py <snapshot|messages|watch> ..."}))
+        print(json.dumps({"ok": False, "error": "usage: x99-a11y.py <snapshot|messages|watch|composer-rect> ..."}))
         return 1
     cmd = argv[1]
 
@@ -767,6 +817,8 @@ def main(argv):
             res = cmd_snapshot()
         elif cmd == "messages":
             res = cmd_messages(arg("--uuid", "active"), arg("--title"), float(arg("--wait", "8")))
+        elif cmd == "composer-rect":
+            res = composer_info()
         elif cmd == "watch":
             bc = arg("--baseline-count")
             res = cmd_watch(arg("--uuid", "active"), arg("--title"), float(arg("--timeout", "180")), int(bc) if bc is not None else None)

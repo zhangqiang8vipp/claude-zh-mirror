@@ -1956,8 +1956,31 @@
       color: #8B929E;
       background: rgba(255, 255, 255, .02);
     }
-    body.vnc-expanded header { display: none !important; }
-    .vnc-pane.expanded { background: #141518 !important; }
+    /* 大屏模式不再铺满窗口：只占 1600px 给 1:1 画面，其余宽度留给翻译区 */
+    .vnc-pane.expanded {
+      background: #141518 !important;
+      flex: 0 0 1600px !important;
+      width: 1600px !important;
+      max-width: calc(100% - 306px) !important;
+      min-width: 320px;
+      height: 100% !important;
+    }
+    .workspace.layout-vertical .zh-pane,
+    .workspace.layout-vertical-swap .zh-pane { min-height: 180px; }
+    .workspace.layout-vertical .vnc-pane.expanded,
+    .workspace.layout-vertical-swap .vnc-pane.expanded {
+      flex: 1 1 55% !important;
+      width: 100% !important;
+      max-width: none !important;
+      height: auto !important;
+      min-height: 240px;
+    }
+    /* 大屏展开时翻译区只有约 315px：隐藏次要阅读按钮，保证会话标题和译文可读 */
+    body.vnc-expanded .zh-pane .reading-group { display: none !important; }
+    body.vnc-expanded .zh-pane .conv-header { padding-left: 8px; padding-right: 6px; gap: 4px; }
+    body.vnc-expanded .zh-pane #convTranslateAllBtn { padding: 3px 7px; font-size: 11px; }
+    body.vnc-expanded .zh-pane .conv-title { font-size: 13px; }
+    body.vnc-expanded .zh-pane .conv-meta { font-size: 10px; }
     .vnc-pane.expanded .vnc-label { display: none !important; }
     .vnc-pane.expanded .vnc-expanded-brand { display: flex; }
     .vnc-pane.expanded .vnc-bar {
@@ -2012,9 +2035,10 @@
       height: 900px;
       max-width: 100%;
       max-height: 100%;
-      border: 1px solid #24262C;
+      /* border:0 保证 iframe 内容区严格 1600×900，noVNC 1:1 不缩放；描边改用 box-shadow */
+      border: 0;
       border-radius: 10px;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, .38);
+      box-shadow: 0 0 0 1px #24262C, 0 18px 48px rgba(0, 0, 0, .38);
       background: #181818;
     }
     .vnc-pane.expanded .vnc-loader {
@@ -2159,7 +2183,7 @@
         <span class="vnc-expanded-brand"><span class="vnc-spark">✳</span><b>XINGYU</b><span class="sub">View</span><span class="embed-pill">原生嵌入 · 1600×900</span></span>
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
-          <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="展开为原生嵌入大屏（1600×900 1:1）" aria-label="展开或还原原生嵌入大屏">⛶</button>
+          <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="展开为 1600×900 大屏（保留翻译区）" aria-label="展开或还原大屏">⛶</button>
           <button id="openNativeViewerBtn" class="vnc-icon-btn" type="button" title="拿出来：在独立 XINGYU View 窗口查看（同进程秒开，可缩放/全屏）" aria-label="在独立 XINGYU View 窗口打开">🪟</button>
           <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
           <details class="menu-wrap">
@@ -2667,7 +2691,20 @@
     // Draggable Splitter (saves horizontal & vertical ratios independently)
     let dragging = false;
     splitter.addEventListener("mousedown", (e) => {
-      e.preventDefault(); dragging = true;
+      e.preventDefault();
+      // 大屏模式下拖动分隔条：先退出固定 1600px 大屏，回到可自由拖拽的分栏
+      if (vncExpanded) {
+        vncExpanded = false;
+        vncPane.classList.remove("expanded");
+        document.body.classList.remove("vnc-expanded");
+        zhPane.classList.remove("hidden");
+        splitter.classList.remove("hidden");
+        vncExpandBtn.textContent = "⛶";
+        vncExpandBtn.title = "展开为 1600×900 大屏（保留翻译区）";
+        if (window.__vncUpdateLayout) window.__vncUpdateLayout();
+        if (window.__vncSync) window.__vncSync();
+      }
+      dragging = true;
       splitter.classList.add("dragging"); document.body.classList.add("resizing");
     });
     window.addEventListener("mousemove", (e) => {
@@ -2703,7 +2740,7 @@
       splitter.classList.toggle("hidden", hidden);
       vncToggleBtn.classList.toggle("active", !hidden);
       vncExpandBtn.textContent = "⛶";
-      vncExpandBtn.title = "展开为原生嵌入大屏（1600×900 1:1）";
+      vncExpandBtn.title = "展开为 1600×900 大屏（保留翻译区）";
       if (window.__vncUpdateLayout) window.__vncUpdateLayout();
       syncUiStateToServer({ userForcedVnc });
       if (window.__vncSync) window.__vncSync();
@@ -2712,11 +2749,13 @@
       vncExpanded = !vncExpanded;
       vncPane.classList.toggle("expanded", vncExpanded);
       document.body.classList.toggle("vnc-expanded", vncExpanded);
-      zhPane.classList.toggle("hidden", vncExpanded);
-      splitter.classList.toggle("hidden", vncExpanded);
+      // 不隐藏顶栏和翻译区：大屏只用 1600px，其余宽度留给翻译 / 会话区
+      zhPane.classList.remove("hidden");
+      splitter.classList.remove("hidden");
       vncExpandBtn.textContent = vncExpanded ? "还原" : "⛶";
-      vncExpandBtn.title = vncExpanded ? "还原分栏视图" : "展开为原生嵌入大屏（1600×900 1:1）";
+      vncExpandBtn.title = vncExpanded ? "还原分栏视图" : "展开为 1600×900 大屏（保留翻译区）";
       if (window.__vncUpdateLayout) window.__vncUpdateLayout();
+      requestAnimationFrame(() => { if (window.__vncUpdateLayout) window.__vncUpdateLayout(); });
       if (window.__vncSync) window.__vncSync();
     };
     vncScaleBtn.onclick = () => {

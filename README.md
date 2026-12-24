@@ -295,16 +295,16 @@ curl http://127.0.0.1:9333/json/version
 
 ## 八、工作台整体搬迁与桌面壳重建
 
-工作台不绑定盘符：`server.js` 的资源全部走 `path.join(__dirname, ...)`，启动脚本用 `%~dp0`，桌面壳 `ClaudeZH.exe` 从自身所在目录（`app\`）向上一级找 `server.js`，`/api/env-init` 用当前目录现算 `/mnt/<盘符>/...` 路径。整个目录可以直接移动。
+工作台不绑定盘符：`server.js` 的资源全部走 `path.join(__dirname, ...)`，启动脚本用 `%~dp0`，桌面壳 `ClaudeZH.exe` 从自身所在目录（`app\`）向上一级找 `server.js`。`/api/env-init` 通过 stdin 的 tar 流把 `wsl-scripts` 送进 WSL 的 `/tmp/env-init`，不依赖 `/mnt` 挂载。整个目录可以直接移动。
 
-> WSL2 发行版镜像（`ext4.vhdx`）仍在 `D:\dev\wsl\claude`，不随工作台目录搬迁；工作台移动后 WSL 会从新位置经 `/mnt/...` 读取 `wsl-scripts`。
+> WSL2 发行版镜像（`ext4.vhdx`）仍在 `D:\dev\wsl\claude`，不随工作台目录搬迁。WSL 已禁用 `/mnt` 自动挂载与 Windows 互操作，只通过 WSL 内部临时目录和标准输入/输出传输文件。
 
 ### 1. 搬迁步骤
 
 1. 托盘右键退出 Claude ZH（或结束 `ClaudeZH.exe` 进程）。
 2. 把整个工作台目录移到目标位置，目录内不要出现嵌套的同名子目录。
 3. 双击 `启动-Claude中文镜像.bat`（内容是 `%~dp0app\ClaudeZH.exe`），或直接运行 `app\ClaudeZH.exe`。
-4. 需要重新向 WSL 部署脚本 / systemd 单元时，点体检弹窗的「一键初始化」（`POST /api/env-init`），它会按当前位置重新换算路径。
+4. 需要重新向 WSL 部署脚本 / systemd 单元时，点体检弹窗的「一键初始化」（`POST /api/env-init`），它会把当前目录下的 `wsl-scripts` 打包后经 stdin 送进 WSL 部署。
 5. 仓库外只有两处引用要手动同步：
    - `D:\dev\tools\bin\claude-us.cmd` 里的 `node "<工作台根目录>\cli\claude-us.js"`（包装器在 PATH 目录里，无法相对定位）；
    - 其他 MCP 宿主配置里若填过 `<工作台根目录>\cli\mcp-server.js` 的绝对路径。
@@ -430,11 +430,7 @@ D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
 tests\run-x99-tests.bat
 ```
 
-或在 WSL 内：
-
-```bash
-bash /mnt/d/ai/mirror-ui/tests/run-x99-tests.sh
-```
+或在 WSL 内手动运行前，先把 `tests` 与 `wsl-scripts` 传入 WSL；推荐直接在 Windows 下运行上面的 `tests\run-x99-tests.bat`（它会自动打包经 stdin 送入 WSL 临时目录执行）。
 
 或单独运行模拟 SSE 流式分片 UI 回归测试（需程序后端正在运行）：
 

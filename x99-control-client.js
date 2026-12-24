@@ -58,7 +58,7 @@ function controlActivate(id, timeoutMs = 6000) {
   return controlRequest("/activate", { id }, timeoutMs);
 }
 
-function controlLaunch(app, timeoutMs = 10000) {
+function controlLaunch(app, timeoutMs = 14000) {
   return controlRequest("/launch", { app }, timeoutMs);
 }
 

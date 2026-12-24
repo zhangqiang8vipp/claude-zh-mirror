@@ -50,6 +50,14 @@ function controlType({ text, baseDelay = 38, autoSend = true, clickInput = true 
   return controlRequest("/type", { text, baseDelay, autoSend, clickInput }, 90000);
 }
 
+function controlDesktop(timeoutMs = 3000) {
+  return controlRequest("/desktop", undefined, timeoutMs);
+}
+
+function controlActivate(id, timeoutMs = 6000) {
+  return controlRequest("/activate", { id }, timeoutMs);
+}
+
 function isControlUnavailable(e) {
   return !!(e && (e.code === "CONTROL_UNAVAILABLE" || e.code === "CONTROL_BAD_RESPONSE"));
 }
@@ -61,5 +69,7 @@ module.exports = {
   controlSelect,
   controlNew,
   controlType,
+  controlDesktop,
+  controlActivate,
   isControlUnavailable,
 };

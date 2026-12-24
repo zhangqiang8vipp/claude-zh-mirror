@@ -23,6 +23,7 @@ import os
 import random
 import subprocess
 import time
+import datetime
 import urllib.request
 import ctypes
 from ctypes import c_int, c_uint, c_ulong, c_ubyte, c_void_p, c_char_p, POINTER, byref
@@ -261,6 +262,125 @@ def list_windows():
         x, y, w, h = get_geom(wid)
         out.append({"id": wid, "name": name, "x": x, "y": y, "width": w, "height": h})
     return out
+
+
+# ---------- Desktop window switcher + WSL clock (for XINGYU View top bar) ----------
+_DESKTOP_WIN_CACHE = {"at": 0.0, "data": None}
+
+
+def _xprop_out(args, timeout=1.2):
+    try:
+        r = subprocess.run(
+            ["xprop", *[str(a) for a in args]],
+            env=ENV99,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=timeout,
+        )
+        return (r.stdout or "").strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _quote_strings(line):
+    # xprop WM_CLASS(STRING) = "com.anthropic.claude", "com.anthropic.Claude"
+    return [p.strip() for p in str(line or "").split('"')[1::2] if p.strip()]
+
+
+def desktop_windows(force=False):
+    """List openbox-managed normal app windows on DISPLAY=:99 via EWMH."""
+    now = time.time()
+    cached = _DESKTOP_WIN_CACHE
+    if not force and cached["data"] is not None and now - cached["at"] < 0.65:
+        return cached["data"]
+
+    root_list = _xprop_out(["-root", "_NET_CLIENT_LIST"])
+    active_line = _xprop_out(["-root", "_NET_ACTIVE_WINDOW"])
+    active_hex = active_line.split("#")[-1].strip() if "#" in active_line else ""
+    raw_ids = [x.strip() for x in root_list.split("#")[-1].split(",") if x.strip()] if "#" in root_list else []
+    wins = []
+    for wid in raw_ids:
+        wtype = _xprop_out(["-id", wid, "_NET_WM_WINDOW_TYPE"])
+        if any(t in wtype for t in (
+            "_NET_WM_WINDOW_TYPE_DOCK",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_TOOLTIP",
+            "_NET_WM_WINDOW_TYPE_MENU",
+            "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+            "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+            "_NET_WM_WINDOW_TYPE_SPLASH",
+            "_NET_WM_WINDOW_TYPE_NOTIFICATION",
+            "_NET_WM_WINDOW_TYPE_UTILITY",
+        )):
+            continue
+        name = get_name(wid)
+        wm_class = _quote_strings(_xprop_out(["-id", wid, "WM_CLASS"]))
+        if not name and not wm_class:
+            continue
+        x, y, w, h = get_geom(wid)
+        if w < 120 or h < 80:
+            continue
+        state = _xprop_out(["-id", wid, "_NET_WM_STATE"])
+        if "_NET_WM_STATE_HIDDEN" in state:
+            continue
+        wins.append({
+            "id": wid,
+            "title": name,
+            "wmClass": wm_class,
+            "x": x,
+            "y": y,
+            "width": w,
+            "height": h,
+            "active": wid == active_hex,
+        })
+    data = {"ok": True, "active": active_hex, "windows": wins}
+    cached["at"] = now
+    cached["data"] = data
+    return data
+
+
+def desktop_info():
+    info = dict(desktop_windows())
+    now = time.time()
+    local = datetime.datetime.now().astimezone()
+    tz = ""
+    try:
+        with open("/etc/timezone", "r", encoding="utf-8") as f:
+            tz = f.read().strip()
+    except Exception:
+        tz = getattr(local.tzinfo, "key", "") or ""
+    info.update({
+        "nowMs": int(now * 1000),
+        "time": local.strftime("%H:%M:%S"),
+        "date": local.strftime("%Y-%m-%d"),
+        "tz": tz,
+        "tzAbbr": local.tzname() or "",
+        "utcOffsetSec": int((local.utcoffset() or datetime.timedelta()).total_seconds()),
+    })
+    return info
+
+
+def activate_window(wid):
+    wid = str(wid or "").strip()
+    if not wid:
+        return {"ok": False, "error": "缺少窗口 id"}
+    geo = xdo("getwindowgeometry", "--shell", wid)
+    if geo.returncode != 0:
+        return {"ok": False, "error": f"窗口不存在: {wid}"}
+    before = get_name(wid)
+    xdo("windowraise", wid)
+    ok = activate(wid)
+    if not ok:
+        xdo("windowactivate", "--sync", wid)
+        xdo("windowfocus", wid)
+    _DESKTOP_WIN_CACHE["at"] = 0.0
+    return {
+        "ok": True,
+        "id": wid,
+        "title": get_name(wid) or before,
+        "active": True,
+    }
 
 
 _MAIN_CACHE = {"win": None}

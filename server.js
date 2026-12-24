@@ -2727,6 +2727,22 @@ function runExecFile(file, args, opts = {}) {
 
 const NATIVE_VNC_TARGET = "127.0.0.1::5999";
 
+// 现代版独立查看器（WebView2 + noVNC）：原生 Windows 进程、圆角暗色工具栏、自由缩放、支持全屏。
+function findModernVncViewer() {
+  const candidates = [
+    process.env.MIRROR_MODERN_VIEWER,
+    path.join(__dirname, "app", "viewer", "MirrorViewer.exe"),
+    path.join(__dirname, "app", "MirrorViewer.exe"),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || "";
+}
+
+async function isProcessRunning(imageName) {
+  const r = await runExecFile("tasklist.exe", ["/FI", `IMAGENAME eq ${imageName}`, "/FO", "CSV", "/NH"], { timeout: 2500 });
+  const esc = imageName.replace(".", "\\.");
+  return new RegExp(`^"${esc}"`, "im").test(r.out || "");
+}
+
 function findWindowsVncViewer() {
   const custom = process.env.MIRROR_VNC_VIEWER || "";
   const customIsTight = custom && /tvnviewer/i.test(path.basename(custom));
@@ -4172,10 +4188,30 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // 在 Windows 桌面打开原生 VNC 查看器，直连 WSL :99 的 5999 端口（单跳 RFB，不经 WSLg 二次编码）；
-  // 优先 TightVNC（原生窗口可自由缩放，-scale=auto 随窗口自动适配），TigerVNC 作为兜底。
+  // 在 Windows 桌面打开原生交互查看窗口，直连 WSL :99 的 5999 端口；
+  // 优先使用现代版 XINGYU View（独立 WebView2 进程，样式现代、可自由缩放/全屏），TightVNC/TigerVNC 作为兜底。
   async function handleOpenNativeVncViewer(req, res) {
     try {
+      const modern = findModernVncViewer();
+      if (modern) {
+        if (!(await isTcpPortOpen("127.0.0.1", 5999))) {
+          throw new Error("WSL 后台屏 :99 未就绪（127.0.0.1:5999 无法连接）");
+        }
+        const already = await isProcessRunning("MirrorViewer.exe");
+        if (!already) {
+          // 切换到现代查看器时，关掉旧的 TightVNC/TigerVNC 窗口，避免同时显示两个 :99。
+          for (const legacy of ["tvnviewer.exe", "vncviewer.exe"]) {
+            execFile("taskkill.exe", ["/IM", legacy, "/F"], { windowsHide: true, timeout: 2500 }, () => {});
+          }
+          execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
+        }
+        const child = spawn(modern, [], { detached: true, stdio: "ignore", windowsHide: false });
+        child.on("error", () => {});
+        child.unref();
+        setStatus("connected", already ? "XINGYU View 已在前台（直连 :99）" : "已打开 XINGYU View 现代查看窗口（直连 :99）");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, alreadyRunning: already, interactive: true, mode: "xingyu-modern-viewer", kind: "xingyu-view", target: NATIVE_VNC_TARGET }));
+      }
       const viewer = findWindowsVncViewer();
       if (!viewer) {
         throw new Error("未找到 Windows 原生 VNC 查看器（请安装 TightVNC，或设置 MIRROR_VNC_VIEWER 指向 tvnviewer.exe）");

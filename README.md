@@ -56,7 +56,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 | **Claude 全家桶** | `@anthropic-ai/claude-code`、`claude-desktop`（Anthropic 官方 Ubuntu APT 源） | 官方命令行 + 官方 Linux 桌面版 |
 | **密钥加密** | `gnome-keyring` + `/usr/local/bin/claude-desktop` 包装脚本 | 自动解锁钥匙串并传 `--password-store=gnome-libsecret` |
 | **浏览器与自动化** | `google-chrome-stable`、`playwright` | 美区环境检测与网页自动化 |
-| **后台虚拟屏** | `tigervnc-standalone-server`、`openbox`、`novnc`、`websockify`、`xdotool`、`xclip` | 跑独立后台 `DISPLAY=:99`（`1280×960`）、内嵌网页实时画面、完全不抢 Windows 键鼠 |
+| **后台虚拟屏** | `tigervnc-standalone-server`、`openbox`、`novnc`、`websockify`、`xdotool`、`xclip` | 跑独立后台 `DISPLAY=:99`（`1920×1080`）、内嵌网页实时画面、完全不抢 Windows 键鼠 |
 
 ---
 
@@ -114,7 +114,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
 2. 在 WSL 内安装：
    - Node.js 22 LTS、@anthropic-ai/claude-code、官方 APT 源的 claude-desktop（配 gnome-keyring + --password-store=gnome-libsecret 包装脚本）、Google Chrome、Playwright；
    - 后台虚拟屏套件：tigervnc-standalone-server、openbox（配置窗口无边框最大化）、novnc、websockify（127.0.0.1:6080）、xdotool、xclip、python3-pil、python3-numpy；
-   - 将 claude-desktop 运行在独立后台屏 DISPLAY=:99（1280x960，加 --disable-gpu），使其与 Windows 物理键鼠 100% 隔离。
+   - 将 claude-desktop 运行在独立后台屏 DISPLAY=:99（1920x1080，加 --disable-gpu），使其与 Windows 物理键鼠 100% 隔离。
 
 3. 在 Windows 侧用纯 Node.js（零第三方 npm 依赖）+ 原生 HTML/CSS + 轻量 Win32 C# 搭建 Claude ZH 镜像工作台（端口 18765）：
    - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；回复中的链接可在设置里选择「系统默认浏览器」或「应用内 WebView 浏览器」；

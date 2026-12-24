@@ -66,6 +66,28 @@ async function triggerNewChatOnX99() {
   });
 }
 
+function flattenTableBlock(b) {
+  const escapeCell = (value) =>
+    String(value == null ? "" : value)
+      .replace(/\|/g, "\\|")
+      .replace(/\r?\n/g, "<br>")
+      .trim();
+  const cellText = (cell) => escapeCell(cell ? (cell.zhBody || cell.body) : "");
+  const header = (b.header || []).map(cellText);
+  const rows = (b.rows || []).map((r) => (r || []).map(cellText));
+  const cols = Math.max(header.length, ...rows.map((r) => r.length), 0);
+  if (!cols) return "";
+  const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
+  const aligns = b.align || [];
+  const separator = Array.from({ length: cols }, (_, i) => {
+    const a = aligns[i];
+    return a === "center" ? ":---:" : a === "right" ? "---:" : a === "left" ? ":---" : "---";
+  });
+  return [pad(header), separator, ...rows.map(pad)]
+    .map((r) => `| ${r.join(" | ")} |`)
+    .join("\n");
+}
+
 function flattenTranslatedBlocks(blocks) {
   return (blocks || [])
     .map((b) => {
@@ -75,10 +97,12 @@ function flattenTranslatedBlocks(blocks) {
           .map((it, idx) => `${b.ordered ? `${idx + 1}.` : "-"} ${it.zhLead ? `**${it.zhLead}** ` : ""}${it.zhBody || it.body}`)
           .join("\n");
       }
+      if (b.type === "table") return flattenTableBlock(b);
       if (b.type === "heading") return `${"#".repeat(b.level || 2)} ${b.zhBody || b.body}`;
       if (b.type === "quote") return `> ${b.zhBody || b.body}`;
       return `${b.zhLead ? `**${b.zhLead}** ` : ""}${b.zhBody || b.body}`;
     })
+    .filter((text) => text !== "")
     .join("\n\n")
     .trim();
 }
@@ -421,4 +445,4 @@ function createAgentBridge(deps) {
   };
 }
 
-module.exports = { createAgentBridge };
+module.exports = { createAgentBridge, flattenTranslatedBlocks };

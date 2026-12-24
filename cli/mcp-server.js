@@ -30,13 +30,24 @@ const TOOLS = [
       type: "object",
       properties: {
         prompt: { type: "string", description: "Prompt text in English, Chinese, or mixed with code." },
-        new_chat: { type: "boolean", description: "Start a fresh Claude chat first (default false)." },
         files: {
           type: "array",
           items: { type: "string" },
           description: "Optional local Windows file paths to attach as fenced code blocks.",
         },
-        return_zh: { type: "boolean", description: "Return Chinese translation instead of raw English (default false)." },
+        session: {
+          type: "string",
+          description: "Optional conversation to switch to before asking (title substring, uuid prefix, #N, or list index). Cannot be combined with new_chat.",
+        },
+        new_chat: { type: "boolean", description: "Start a fresh Claude chat first (default false). Alias: newChat." },
+        return_zh: { type: "boolean", description: "Return Chinese translation instead of raw English (default false). Alias: returnZh." },
+        prefer_free_mt: { type: "boolean", description: "Prefer free machine translation over LLM rewrite for Chinese prose (default true). Alias: preferFreeMt." },
+        timeout_ms: {
+          type: "integer",
+          minimum: 15000,
+          maximum: 300000,
+          description: "Wait timeout in milliseconds (15000-300000, default 180000). Alias: timeoutMs.",
+        },
       },
       required: ["prompt"],
     },
@@ -53,11 +64,19 @@ const TOOLS = [
       type: "object",
       properties: {
         prompt: { type: "string", description: "Prompt text to inspect." },
+        prefer_free_mt: { type: "boolean", description: "Prefer free machine translation over LLM rewrite (default true). Alias: preferFreeMt." },
       },
       required: ["prompt"],
     },
   },
 ];
+
+function pickDefined(args, keys) {
+  for (const key of keys) {
+    if (args[key] !== undefined && args[key] !== null) return args[key];
+  }
+  return undefined;
+}
 
 async function handleRequest(msg) {
   const { id, method, params } = msg;
@@ -89,10 +108,12 @@ async function handleRequest(msg) {
         return reply({ content: [{ type: "text", text: d.ok ? "Started new US Claude conversation." : "Failed" }], isError: !d.ok });
       }
       if (name === "preview_us_english_prompt") {
+        const preferFreeMtRaw = pickDefined(args, ["prefer_free_mt", "preferFreeMt"]);
+        const preferFreeMt = preferFreeMtRaw === undefined ? true : !!preferFreeMtRaw;
         const r = await fetch(`${BASE_URL}/api/agent/translate-preview`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: String(args.prompt || ""), preferFreeMt: true }),
+          body: JSON.stringify({ prompt: String(args.prompt || ""), preferFreeMt }),
           signal: AbortSignal.timeout(25000),
         });
         const d = await r.json();
@@ -109,16 +130,28 @@ async function handleRequest(msg) {
           }
         }
         const fullPrompt = parts.filter(Boolean).join("\n\n");
+        const newChat = !!pickDefined(args, ["new_chat", "newChat"]);
+        const sessionRaw = pickDefined(args, ["session"]);
+        const session = sessionRaw === undefined ? "" : String(sessionRaw).trim();
+        if (newChat && session) throw new Error("Cannot combine new_chat with session");
+        const returnZh = !!pickDefined(args, ["return_zh", "returnZh"]);
+        const preferFreeMtRaw = pickDefined(args, ["prefer_free_mt", "preferFreeMt"]);
+        const preferFreeMt = preferFreeMtRaw === undefined ? true : !!preferFreeMtRaw;
+        const timeoutRaw = pickDefined(args, ["timeout_ms", "timeoutMs"]);
+        const timeoutMs = Math.max(15000, Math.min(300000, Number(timeoutRaw) || 180000));
+        const body = {
+          prompt: fullPrompt,
+          newChat,
+          returnZh,
+          preferFreeMt,
+          timeoutMs,
+        };
+        if (session) body.session = session;
         const r = await fetch(`${BASE_URL}/api/agent/ask`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: fullPrompt,
-            newChat: !!args.new_chat,
-            returnZh: !!args.return_zh,
-            preferFreeMt: true,
-          }),
-          signal: AbortSignal.timeout(195000),
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs + 15000),
         });
         const d = await r.json();
         return reply({

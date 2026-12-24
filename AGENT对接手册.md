@@ -226,9 +226,10 @@ console.log(data.choices[0].message.content);
 > 工作台内部已全部按相对路径定位，整个目录可任意搬迁；`<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。搬迁步骤、`D:\dev\tools\bin\claude-us.cmd` 包装器同步与桌面壳重建命令见 [README.md](./README.md) 第八节。
 
 暴露的 3 个标准 MCP 工具：
-1. `ask_us_claude`：向美区 `:99` Claude Desktop 提问并等待拿回结果（支持 `prompt`、`newChat`、`returnZh`、`preferFreeMt`、`timeoutMs`）。
+1. `ask_us_claude`：向美区 `:99` Claude Desktop 提问并等待拿回结果。参数：`prompt`（必填）、`files`（可选本地文件路径数组）、`session`（可以前先切到标题子串 / uuid 前缀 / `#序号` 对应的真实会话，与 `new_chat` 互斥）、`new_chat`（兼容 `newChat`）、`return_zh`（兼容 `returnZh`）、`prefer_free_mt`（默认 `true`，兼容 `preferFreeMt`）、`timeout_ms`（15000–300000，默认 180000，兼容 `timeoutMs`）。
 2. `new_us_claude_chat`：在 `:99` 开启一条全新的 Claude 对话。
-3. `preview_us_english_prompt`：仅预览规则级局部翻译拼接结果与省流比例（不发送到 `:99`）。
+3. `preview_us_english_prompt`：仅预览规则级局部翻译拼接结果与省流比例（不发送到 `:99`）；支持 `prompt` 与 `prefer_free_mt`（兼容 `preferFreeMt`）。
+> CLI（`--zh`）、MCP（`return_zh`）与 OpenAI 兼容接口（`return_zh: true`）已统一保留 Markdown 表格输出（含中文表头/单元格与管道符转义）。
 
 ---
 

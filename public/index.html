@@ -2005,6 +2005,39 @@
       border-color: #24262C;
       box-shadow: 0 8px 26px rgba(0, 0, 0, .35);
     }
+    /* ===== 实时 OCR 原位置中文覆盖层 ===== */
+    .live-ocr-layer {
+      position: absolute;
+      z-index: 3;
+      pointer-events: none;
+      overflow: hidden;
+      display: none;
+    }
+    .live-ocr-layer.active { display: block; }
+    .live-ocr-chip {
+      position: absolute;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: rgba(13, 14, 17, .95);
+      border: 1px solid rgba(224, 122, 95, .62);
+      color: #F7F3EC;
+      font-weight: 500;
+      letter-spacing: .1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      line-height: 1;
+      box-shadow: 0 1px 5px rgba(0, 0, 0, .48);
+    }
+    .vnc-pane .vnc-actions #liveOcrBtn.active {
+      background: rgba(224, 122, 95, .18) !important;
+      border-color: rgba(224, 122, 95, .58) !important;
+      color: #F3B6A2 !important;
+    }
+    .vnc-pane .vnc-actions #liveOcrBtn.loading { color: #E07A5F !important; opacity: .72; }
     .vnc-pane .vnc-actions { gap: 4px; }
     .vnc-pane .vnc-actions .vnc-icon-btn,
     .vnc-pane .vnc-actions .menu-wrap > summary {
@@ -2202,6 +2235,7 @@
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="展开为 1600×900 大屏（保留翻译区）" aria-label="展开或还原大屏">⛶</button>
+          <button id="liveOcrBtn" class="vnc-icon-btn" type="button" title="实时中文原位置覆盖（OCR）" aria-label="实时中文原位置覆盖">译</button>
           <button id="openNativeViewerBtn" class="vnc-icon-btn" type="button" title="拿出来：在独立 XINGYU View 窗口查看（同进程秒开，可缩放/全屏）" aria-label="在独立 XINGYU View 窗口打开">🪟</button>
           <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
           <details class="menu-wrap">
@@ -2234,6 +2268,7 @@
           <div id="vncLoaderSub" class="vnc-loader-sub">自动检测 noVNC (6080)，就绪后自动呈现画面</div>
         </div>
         <iframe id="vncFrame" class="vnc-frame" src="about:blank"></iframe>
+        <div id="liveOcrLayer" class="live-ocr-layer" aria-hidden="true"></div>
         <div id="vncViewerNotice" class="vnc-viewer-notice">
           <div class="vnc-viewer-notice-icon">🪟</div>
           <div class="vnc-viewer-notice-title">后台屏 :99 正在 XINGYU View 窗口中显示</div>
@@ -2971,6 +3006,7 @@
       if (!vncExpanded) {
         vncFrame.style.width = "";
         vncFrame.style.height = "";
+        if (window.__liveOcrUpdateLayout) window.__liveOcrUpdateLayout();
         return;
       }
       const r = vncStageEl.getBoundingClientRect();
@@ -2981,6 +3017,7 @@
       const h = Math.max(90, Math.round(900 * scale));
       vncFrame.style.width = w + "px";
       vncFrame.style.height = h + "px";
+      if (window.__liveOcrUpdateLayout) window.__liveOcrUpdateLayout();
     }
     window.__vncUpdateLayout = updateVncFrameLayout;
     if (typeof ResizeObserver !== "undefined") {
@@ -2998,6 +3035,146 @@
       vncFrameLive = true;
       vncFrame.src = buildVncUrl();
     };
+
+    // ===== 实时 OCR 原位置中文覆盖 =====
+    const liveOcrBtn = document.getElementById("liveOcrBtn");
+    const liveOcrLayer = document.getElementById("liveOcrLayer");
+    let liveOcrOn = localStorage.getItem("claude_zh_live_ocr") === "1";
+    let liveOcrItems = [];
+    let liveOcrTimer = null;
+    let liveOcrAbort = null;
+    let liveOcrSig = "";
+
+    function liveOcrGeometry() {
+      const stageRect = vncStageEl.getBoundingClientRect();
+      const fr = vncFrame.getBoundingClientRect();
+      const contentW = vncFrame.clientWidth || fr.width;
+      const contentH = vncFrame.clientHeight || fr.height;
+      if (!contentW || !contentH) return null;
+      // noVNC scaleViewport：1600×900 等比缩放后贴左上角显示（flex 默认 flex-start）
+      const scale = Math.min(contentW / 1600, contentH / 900);
+      return {
+        left: fr.left + vncFrame.clientLeft - stageRect.left,
+        top: fr.top + vncFrame.clientTop - stageRect.top,
+        width: 1600 * scale,
+        height: 900 * scale,
+        scale,
+      };
+    }
+
+    function renderLiveOcrItems() {
+      if (!liveOcrOn || !liveOcrItems.length) {
+        liveOcrLayer.replaceChildren();
+        liveOcrSig = "";
+        return;
+      }
+      const g = liveOcrGeometry();
+      if (!g) return;
+      const sig = `${Math.round(g.width)}x${Math.round(g.height)}|` + liveOcrItems.map(it => `${it.x0},${it.y0},${it.x1},${it.y1},${it.zh}`).join(";");
+      if (sig === liveOcrSig) return;
+      liveOcrSig = sig;
+      liveOcrLayer.style.left = g.left + "px";
+      liveOcrLayer.style.top = g.top + "px";
+      liveOcrLayer.style.width = g.width + "px";
+      liveOcrLayer.style.height = g.height + "px";
+      const frag = document.createDocumentFragment();
+      for (const it of liveOcrItems) {
+        const x = Math.max(0, it.x0) * g.scale;
+        const y = Math.max(0, it.y0) * g.scale;
+        const rawW = (it.x1 - it.x0) * g.scale;
+        const w = Math.max(16, rawW * 1.32 + 8);
+        const h = Math.max(12, (it.y1 - it.y0) * g.scale + 4);
+        const el = document.createElement("div");
+        el.className = "live-ocr-chip";
+        el.textContent = it.zh;
+        el.style.left = Math.max(0, x - 2) + "px";
+        el.style.top = Math.max(0, y - 2) + "px";
+        el.style.width = w + "px";
+        el.style.height = h + "px";
+        el.style.fontSize = Math.max(10, Math.min(24, Math.round(h * 0.78))) + "px";
+        frag.appendChild(el);
+      }
+      liveOcrLayer.replaceChildren(frag);
+    }
+
+    function updateLiveOcrLayerBounds() {
+      if (!liveOcrOn || !canRunVncInline()) {
+        liveOcrLayer.classList.remove("active");
+        return;
+      }
+      const g = liveOcrGeometry();
+      if (!g) return;
+      liveOcrLayer.style.left = g.left + "px";
+      liveOcrLayer.style.top = g.top + "px";
+      liveOcrLayer.style.width = g.width + "px";
+      liveOcrLayer.style.height = g.height + "px";
+      liveOcrLayer.classList.add("active");
+      renderLiveOcrItems();
+    }
+    window.__liveOcrUpdateLayout = updateLiveOcrLayerBounds;
+
+    function stopLiveOcrPolling() {
+      if (liveOcrTimer) { clearTimeout(liveOcrTimer); liveOcrTimer = null; }
+      if (liveOcrAbort) { try { liveOcrAbort.abort(); } catch {} liveOcrAbort = null; }
+      liveOcrBtn.classList.remove("loading");
+    }
+
+    async function pollLiveOcr() {
+      if (!liveOcrOn) return;
+      if (!canRunVncInline()) {
+        liveOcrLayer.classList.remove("active");
+        liveOcrTimer = setTimeout(pollLiveOcr, 900);
+        return;
+      }
+      liveOcrBtn.classList.add("loading");
+      const ctrl = new AbortController();
+      liveOcrAbort = ctrl;
+      try {
+        const res = await fetch("/api/live-ocr?t=" + Date.now(), { cache: "no-store", signal: ctrl.signal });
+        const data = await res.json();
+        if (liveOcrOn && data && Array.isArray(data.items)) {
+          liveOcrItems = data.items;
+          updateLiveOcrLayerBounds();
+          const secs = data.elapsedMs ? (data.elapsedMs / 1000).toFixed(1) + "s" : "";
+          liveOcrBtn.title = `实时中文原位置覆盖已开启（${data.items.length} 处${secs ? " · " + secs : ""}），点击关闭`;
+        }
+      } catch (e) {
+      } finally {
+        liveOcrBtn.classList.remove("loading");
+        liveOcrAbort = null;
+      }
+      if (liveOcrOn) liveOcrTimer = setTimeout(pollLiveOcr, 500);
+    }
+
+    function startLiveOcr() {
+      if (!liveOcrOn) return;
+      liveOcrBtn.classList.add("active");
+      liveOcrBtn.title = "实时中文原位置覆盖已开启（识别中…），点击关闭";
+      updateLiveOcrLayerBounds();
+      stopLiveOcrPolling();
+      pollLiveOcr();
+    }
+    function stopLiveOcr() {
+      liveOcrOn = false;
+      localStorage.setItem("claude_zh_live_ocr", "0");
+      stopLiveOcrPolling();
+      liveOcrItems = [];
+      liveOcrSig = "";
+      liveOcrLayer.replaceChildren();
+      liveOcrLayer.classList.remove("active");
+      liveOcrBtn.classList.remove("active");
+      liveOcrBtn.title = "实时中文原位置覆盖（OCR）";
+    }
+    liveOcrBtn.onclick = () => {
+      if (liveOcrOn) { stopLiveOcr(); return; }
+      liveOcrOn = true;
+      localStorage.setItem("claude_zh_live_ocr", "1");
+      startLiveOcr();
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      try { new ResizeObserver(() => updateLiveOcrLayerBounds()).observe(vncFrame); } catch {}
+    }
+    if (liveOcrOn) startLiveOcr();
 
     reloadVncBtn.onclick = () => {
       if (xingyuViewerActive) {

@@ -11,6 +11,7 @@ Endpoints:
   GET  /status
   GET  /desktop   -> WSL clock + openbox window list (for XINGYU View top bar)
   POST /activate  {"id": "0x..."} -> switch/focus a :99 window
+  POST /launch    {"app": "chrome|claude|terminal|files"} -> focus or launch app on :99
   POST /select  {"title":..., "index":0, "uuid":...}
   POST /new     {}
   POST /type    {"text":"...", "baseDelay":38, "autoSend":true, "clickInput":true}
@@ -98,6 +99,14 @@ class Handler(BaseHTTPRequestHandler):
                     res = core.activate_window(wid)
                 res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                 return self._send(200 if res.get("ok") else 404, res)
+
+            if self.path == "/launch":
+                app_key = str(data.get("app") or "").strip().lower()
+                if not app_key:
+                    return self._send(400, {"ok": False, "error": "缺少 app"})
+                res = core.launch_app(app_key)
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 500, res)
 
             if self.path == "/select":
                 title = str(data.get("title") or "")

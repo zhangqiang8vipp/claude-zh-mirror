@@ -8,7 +8,7 @@ const readline = require("readline");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
-const { controlHealth, controlSelect, controlNew, controlType, controlDesktop, controlActivate, isControlUnavailable } = require("./x99-control-client");
+const { controlHealth, controlSelect, controlNew, controlType, controlDesktop, controlActivate, controlLaunch, isControlUnavailable } = require("./x99-control-client");
 
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3727,6 +3727,13 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "icon.png")));
   }
 
+  const wslIcons = new Set(["google-chrome.png", "claude.png", "terminal.png", "files.png"]);
+  if (req.method === "GET" && url.pathname.startsWith("/wsl-icons/") && wslIcons.has(path.basename(url.pathname))) {
+    const iconFile = path.basename(url.pathname);
+    res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" });
+    return res.end(fs.readFileSync(path.join(PUBLIC_DIR, "wsl-icons", iconFile)));
+  }
+
   if (req.method === "GET" && url.pathname === "/manifest.json") {
     res.writeHead(200, { "Content-Type": "application/manifest+json; charset=utf-8" });
     return res.end(JSON.stringify({
@@ -4004,6 +4011,29 @@ const server = http.createServer(async (req, res) => {
         const d = await controlActivate(id, 6000);
         res.writeHead(d && d.ok ? 200 : 404, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify(d || { ok: false, error: "切换窗口失败" }));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-launch") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsed = {};
+        try { parsed = JSON.parse(body || "{}"); } catch {}
+        const app = String(parsed.app || "").trim().toLowerCase();
+        if (!app) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "缺少 app" }));
+        }
+        const d = await controlLaunch(app, 11000);
+        res.writeHead(d && d.ok ? 200 : 500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify(d || { ok: false, error: "启动应用失败" }));
       } catch (e) {
         res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify({ ok: false, error: e.message }));

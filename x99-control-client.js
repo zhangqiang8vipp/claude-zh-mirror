@@ -58,6 +58,10 @@ function controlActivate(id, timeoutMs = 6000) {
   return controlRequest("/activate", { id }, timeoutMs);
 }
 
+function controlLaunch(app, timeoutMs = 10000) {
+  return controlRequest("/launch", { app }, timeoutMs);
+}
+
 function isControlUnavailable(e) {
   return !!(e && (e.code === "CONTROL_UNAVAILABLE" || e.code === "CONTROL_BAD_RESPONSE"));
 }
@@ -71,5 +75,6 @@ module.exports = {
   controlType,
   controlDesktop,
   controlActivate,
+  controlLaunch,
   isControlUnavailable,
 };

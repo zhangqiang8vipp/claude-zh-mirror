@@ -2728,14 +2728,28 @@ function runExecFile(file, args, opts = {}) {
 const NATIVE_VNC_TARGET = "127.0.0.1::5999";
 
 function findWindowsVncViewer() {
-  const candidates = [
-    process.env.MIRROR_VNC_VIEWER,
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "TigerVNC", "vncviewer.exe"),
-    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "TigerVNC", "vncviewer.exe"),
-    path.join(process.env.LOCALAPPDATA || "", "Programs", "TigerVNC", "vncviewer.exe"),
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "RealVNC", "VNC Viewer", "vncviewer.exe"),
+  const custom = process.env.MIRROR_VNC_VIEWER || "";
+  const customIsTight = custom && /tvnviewer/i.test(path.basename(custom));
+  const pfiles = process.env.ProgramFiles || "C:\\Program Files";
+  const pfiles86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+  const local = process.env.LOCALAPPDATA || "";
+  const tight = [
+    customIsTight ? custom : "",
+    local && path.join(local, "Programs", "TightVNC", "PFiles", "TightVNC", "tvnviewer.exe"),
+    local && path.join(local, "Programs", "TightVNC", "tvnviewer.exe"),
+    path.join(pfiles, "TightVNC", "tvnviewer.exe"),
+    path.join(pfiles86, "TightVNC", "tvnviewer.exe"),
   ].filter(Boolean);
-  return candidates.find((p) => fs.existsSync(p)) || "";
+  for (const p of tight) if (fs.existsSync(p)) return { path: p, kind: "tightvnc" };
+  const tiger = [
+    custom && !customIsTight ? custom : "",
+    path.join(pfiles, "TigerVNC", "vncviewer.exe"),
+    path.join(pfiles86, "TigerVNC", "vncviewer.exe"),
+    local && path.join(local, "Programs", "TigerVNC", "vncviewer.exe"),
+    path.join(pfiles, "RealVNC", "VNC Viewer", "vncviewer.exe"),
+  ].filter(Boolean);
+  for (const p of tiger) if (fs.existsSync(p)) return { path: p, kind: "tigervnc" };
+  return null;
 }
 
 function isTcpPortOpen(host, port, timeout = 800) {
@@ -2756,41 +2770,61 @@ function isTcpPortOpen(host, port, timeout = 800) {
 }
 
 async function findRunningNativeVncViewer() {
-  const r = await runExecFile("tasklist.exe", ["/FI", "IMAGENAME eq vncviewer.exe", "/FO", "CSV", "/NH"], { timeout: 2500 });
-  const line = (r.out || "").split(/\r?\n/).find((l) => /^"vncviewer\.exe"/i.test(l));
-  if (!line) return null;
-  const m = line.match(/^"[^"]+","(\d+)"/);
-  return m ? { pid: Number(m[1]) } : null;
+  for (const name of ["tvnviewer.exe", "vncviewer.exe"]) {
+    const r = await runExecFile("tasklist.exe", ["/FI", `IMAGENAME eq ${name}`, "/FO", "CSV", "/NH"], { timeout: 2500 });
+    const line = (r.out || "").split(/\r?\n/).find((l) => new RegExp(`^"${name.replace(".", "\\.")}"`, "i").test(l));
+    if (!line) continue;
+    const m = line.match(/^"[^"]+","(\d+)"/);
+    if (m) return { pid: Number(m[1]), name, kind: name === "tvnviewer.exe" ? "tightvnc" : "tigervnc" };
+  }
+  return null;
 }
 
-async function focusNativeVncViewer(pid, maximize = false) {
+async function focusNativeVncViewer(pid, opts = {}) {
+  const maximize = !!opts.maximize;
+  const fitPercent = Number(opts.fitPercent) || 0;
   const csharp = [
     "using System;",
     "using System.Text;",
     "using System.Runtime.InteropServices;",
     "public static class WinVncFocus {",
     "  delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+    "  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }",
     '  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);',
     '  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
     '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int n);',
     '  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);',
     '  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int n);',
+    '  [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hWnd, int x, int y, int w, int h, bool repaint);',
+    '  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint param, out RECT rect, uint winIni);',
     '  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);',
     '  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);',
     '  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);',
     '  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);',
-    "  public static bool Focus(uint targetPid, bool maximize) {",
+    "  public static bool Focus(uint targetPid, bool maximize, int fitPercent) {",
     "    IntPtr found = IntPtr.Zero;",
     "    EnumWindows((h, l) => {",
     "      uint pid; GetWindowThreadProcessId(h, out pid);",
     "      if (pid == targetPid) {",
     "        var sb = new StringBuilder(512); GetWindowText(h, sb, 512);",
-    '        if (sb.Length > 0 && sb.ToString().Contains("TigerVNC")) { found = h; return false; }',
+    "        string title = sb.ToString();",
+    '        if (title.Length > 0 && (title.Contains("TightVNC") || title.Contains("TigerVNC"))) { found = h; return false; }',
     "      }",
     "      return true;",
     "    }, IntPtr.Zero);",
     "    if (found == IntPtr.Zero) return false;",
     "    if (maximize) ShowWindow(found, 3);",
+    "    else if (fitPercent > 0) {",
+    "      ShowWindow(found, 9);",
+    "      RECT work;",
+    "      if (SystemParametersInfo(0x0030, 0, out work, 0)) {",
+    "        int ww = work.R - work.L, wh = work.B - work.T;",
+    "        int w = Math.Max(640, (int)(ww * fitPercent / 100.0));",
+    "        int h = Math.Max(400, (int)(wh * fitPercent / 100.0));",
+    "        int x = work.L + (ww - w) / 2, y = work.T + (wh - h) / 2;",
+    "        MoveWindow(found, x, y, w, h, true);",
+    "      }",
+    "    }",
     "    else if (IsIconic(found)) ShowWindow(found, 9);",
     "    else ShowWindow(found, 5);",
     "    SwitchToThisWindow(found, true);",
@@ -2807,10 +2841,10 @@ async function focusNativeVncViewer(pid, maximize = false) {
     csharp,
     `'@`,
     `$ok = $false`,
-    `for ($i = 0; $i -lt 20; $i++) { if ([WinVncFocus]::Focus(${pid}, ${maximize ? "$true" : "$false"})) { $ok = $true; break }; Start-Sleep -Milliseconds 200 }`,
+    `for ($i = 0; $i -lt 25; $i++) { if ([WinVncFocus]::Focus(${pid}, ${maximize ? "$true" : "$false"}, ${fitPercent})) { $ok = $true; break }; Start-Sleep -Milliseconds 200 }`,
   ].join("\n");
   const enc = Buffer.from(ps, "utf16le").toString("base64");
-  await runExecFile("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc], { timeout: 5000 });
+  await runExecFile("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc], { timeout: 7000 });
 }
 
 function getWslIp() {
@@ -4138,43 +4172,49 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // 在 Windows 桌面打开原生 TigerVNC 查看器，直连 WSL :99 的 5999 端口（单跳 RFB，不经 WSLg 二次编码）；
-  // 显示并直接操作同一个 :99 Claude 实例，不启动第二个 Claude，关闭窗口即退出，平时不占资源。
+  // 在 Windows 桌面打开原生 VNC 查看器，直连 WSL :99 的 5999 端口（单跳 RFB，不经 WSLg 二次编码）；
+  // 优先 TightVNC（原生窗口可自由缩放，-scale=auto 随窗口自动适配），TigerVNC 作为兜底。
   async function handleOpenNativeVncViewer(req, res) {
     try {
       const viewer = findWindowsVncViewer();
       if (!viewer) {
-        throw new Error("未找到 Windows 原生 VNC 查看器（请安装 TigerVNC，或设置 MIRROR_VNC_VIEWER 指向 vncviewer.exe）");
+        throw new Error("未找到 Windows 原生 VNC 查看器（请安装 TightVNC，或设置 MIRROR_VNC_VIEWER 指向 tvnviewer.exe）");
       }
       const running = await findRunningNativeVncViewer();
       if (running) {
         try { await focusNativeVncViewer(running.pid); } catch {}
         setStatus("connected", "原生查看窗口已在前台（直连 :99）");
         res.writeHead(200, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ ok: true, alreadyRunning: true, interactive: true, mode: "windows-native-rfb", target: NATIVE_VNC_TARGET }));
+        return res.end(JSON.stringify({ ok: true, alreadyRunning: true, interactive: true, mode: "windows-native-rfb", kind: running.kind, target: NATIVE_VNC_TARGET }));
       }
       if (!(await isTcpPortOpen("127.0.0.1", 5999))) {
         throw new Error("WSL 后台屏 :99 未就绪（127.0.0.1:5999 无法连接）");
       }
-      const args = [
-        NATIVE_VNC_TARGET,
-        "-Shared",
-        "-SecurityTypes", "None",
-        "-FullColor",
-        "-PreferredEncoding=ZRLE",
-        "-QualityLevel=9",
-        "-RemoteResize=0",
-        "-Geometry", "+0+0",
-      ];
-      const child = spawn(viewer, args, { detached: true, stdio: "ignore", windowsHide: false });
+      const isTight = viewer.kind === "tightvnc";
+      const args = isTight
+        ? [NATIVE_VNC_TARGET, "-scale=auto", "-encoding=zrle"]
+        : [
+            NATIVE_VNC_TARGET,
+            "-Shared",
+            "-SecurityTypes", "None",
+            "-FullColor",
+            "-PreferredEncoding=ZRLE",
+            "-QualityLevel=9",
+            "-RemoteResize=0",
+            "-Geometry", "+0+0",
+          ];
+      const child = spawn(viewer.path, args, { detached: true, stdio: "ignore", windowsHide: false });
       child.on("error", () => {});
       child.unref();
-      setTimeout(() => { focusNativeVncViewer(child.pid, true).catch(() => {}); }, 150);
+      setTimeout(() => {
+        if (isTight) focusNativeVncViewer(child.pid, { fitPercent: 90 }).catch(() => {});
+        else focusNativeVncViewer(child.pid, { maximize: true }).catch(() => {});
+      }, 150);
       // 旧版 WSLg 查看器若还在运行，顺手关闭，避免两个窗口显示同一个 :99。
       execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
-      setStatus("connected", "已在 Windows 桌面打开原生查看窗口（直连 :99，1:1）");
+      setStatus("connected", isTight ? "已在 Windows 打开可缩放原生查看窗口（直连 :99，TightVNC）" : "已在 Windows 桌面打开原生查看窗口（直连 :99，1:1）");
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, alreadyRunning: false, interactive: true, mode: "windows-native-rfb", target: NATIVE_VNC_TARGET }));
+      res.end(JSON.stringify({ ok: true, alreadyRunning: false, interactive: true, mode: isTight ? "windows-native-rfb-resizable" : "windows-native-rfb", kind: viewer.kind, target: NATIVE_VNC_TARGET }));
     } catch (e) {
       setStatus("error", `打开原生查看窗口失败: ${e.message}`);
       try {

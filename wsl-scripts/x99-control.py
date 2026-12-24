@@ -104,7 +104,8 @@ class Handler(BaseHTTPRequestHandler):
                 app_key = str(data.get("app") or "").strip().lower()
                 if not app_key:
                     return self._send(400, {"ok": False, "error": "缺少 app"})
-                res = core.launch_app(app_key)
+                with ACTION_LOCK:
+                    res = core.launch_app(app_key)
                 res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                 return self._send(200 if res.get("ok") else 500, res)
 

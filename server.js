@@ -1037,6 +1037,10 @@ function scheduleTitleTranslations(conversations) {
   }
 }
 
+function isValidSessionMessagesData(data) {
+  return !!(data && data.ok !== false && Array.isArray(data.messages));
+}
+
 function loadSessionCache() {
   let dbOk = false;
   try {
@@ -1045,7 +1049,7 @@ function loadSessionCache() {
       for (const row of rows) {
         try {
           const data = JSON.parse(row.data);
-          if (data && Array.isArray(data.messages)) {
+          if (isValidSessionMessagesData(data)) {
             sessionMessagesCache.set(row.uuid, { at: Number(row.saved_at) || 0, data, sig: sessionMessagesSig(data), refreshing: null });
           }
         } catch {}
@@ -1097,7 +1101,7 @@ function loadSessionCache() {
       const raw = JSON.parse(fs.readFileSync(SESSION_CACHE_PATH, "utf8").replace(/^\uFEFF/, ""));
       const entries = raw?.entries || {};
       for (const [uuid, v] of Object.entries(entries)) {
-        if (!v?.data || !Array.isArray(v.data.messages)) continue;
+        if (!v?.data || !isValidSessionMessagesData(v.data)) continue;
         if (!sessionMessagesCache.has(uuid)) {
           sessionMessagesCache.set(uuid, { at: Number(v.at) || 0, data: v.data, sig: sessionMessagesSig(v.data), refreshing: null });
         }
@@ -1140,6 +1144,7 @@ function loadSessionCache() {
 
 function persistSessionCache(uuid) {
   const entry = uuid ? sessionMessagesCache.get(uuid) : null;
+  if (!isValidSessionMessagesData(entry?.data)) return;
   if (sessionCacheUpsertStmt && entry?.data) {
     try {
       sessionCacheUpsertStmt.run(uuid, entry.at || Date.now(), JSON.stringify(entry.data));
@@ -1152,7 +1157,7 @@ function persistSessionCache(uuid) {
   try {
     const entries = {};
     for (const [id, v] of sessionMessagesCache) {
-      if (v?.data && Array.isArray(v.data.messages)) entries[id] = { at: v.at || 0, data: v.data };
+      if (isValidSessionMessagesData(v?.data)) entries[id] = { at: v.at || 0, data: v.data };
     }
     writeJsonAtomic(SESSION_CACHE_PATH, { version: 1, savedAt: Date.now(), entries });
   } catch {}
@@ -1665,8 +1670,20 @@ function scheduleMessagesRefresh(uuid) {
   const conv = findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid);
   entry.refreshing = readSessionMessagesFromA11y(uuid, conv)
     .then(({ data, changed, delta }) => {
+      if (!isValidSessionMessagesData(data)) throw new Error("会话消息快照无效，未写入缓存");
+      entry.lastError = null;
+      entry.lastRefreshAt = Date.now();
       if (changed && delta) broadcastHistoryDelta(uuid, data, delta);
       return data;
+    })
+    .catch((err) => {
+      // 失败结果绝不写入 entry.data：保留上一份有效历史，下次请求会自然重试
+      entry.lastError = String(err?.message || err || "读取会话消息失败");
+      if (isValidSessionMessagesData(entry.data)) {
+        console.warn(`[messages-refresh] 保留缓存并稍后重试 ${uuid}: ${entry.lastError}`);
+        return { ...entry.data, stale: true, refreshError: entry.lastError };
+      }
+      throw err;
     })
     .finally(() => { entry.refreshing = null; });
   return entry.refreshing;
@@ -1674,7 +1691,7 @@ function scheduleMessagesRefresh(uuid) {
 
 async function fetchSessionMessagesEnriched(uuid, force = false) {
   const entry = getOrCreateSessionMessageCache(uuid);
-  if (!force && entry.data && Array.isArray(entry.data.messages)) {
+  if (!force && isValidSessionMessagesData(entry.data)) {
     // Cached history is returned immediately; refresh from the rendered window only
     // when it is stale, and push an SSE update if the canonical content changed.
     scheduleAutoTranslateMessages(entry.data.messages);
@@ -4556,6 +4573,13 @@ const server = http.createServer(async (req, res) => {
       `if [ -f ${gcWrapper} ]; then tr -d '\\r' < ${gcWrapper} > /tmp/google-chrome-wsl && sudo mv /tmp/google-chrome-wsl /usr/local/bin/google-chrome-wsl && sudo chmod +x /usr/local/bin/google-chrome-wsl; fi`,
       `if [ -f ${gcDesktop} ]; then mkdir -p /home/claude/.local/share/applications && tr -d '\\r' < ${gcDesktop} > /home/claude/.local/share/applications/google-chrome.desktop; fi`,
       `if [ -f ${tint2Cfg} ]; then mkdir -p /home/claude/.config/tint2 && tr -d '\\r' < ${tint2Cfg} > /home/claude/.config/tint2/tint2rc; fi`
+    );
+    // Thunar 启动时会同步等 xdg-desktop-portal；用户 systemd 默认没有 DISPLAY，
+    // portal-gtk 激活失败会让 D-Bus StartServiceByName 卡满 25 秒。固定写入 DISPLAY=:99。
+    initSteps.push(
+      "mkdir -p /home/claude/.config/systemd/user/xdg-desktop-portal-gtk.service.d",
+      "printf '[Service]\\nEnvironment=DISPLAY=:99\\nEnvironment=GDK_BACKEND=x11\\n' > /home/claude/.config/systemd/user/xdg-desktop-portal-gtk.service.d/10-display.conf",
+      "systemctl --user daemon-reload >/dev/null 2>&1 || true; systemctl --user reset-failed xdg-desktop-portal-gtk >/dev/null 2>&1 || true; systemctl --user start xdg-desktop-portal-gtk >/dev/null 2>&1 || true"
     );
     if (!syncOnly) {
       initSteps.push("if ! dpkg -s tint2 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tint2; fi");

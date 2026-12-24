@@ -437,6 +437,8 @@ def _app_windows(app_key, windows):
 
 _APP_LAUNCH_LOCKS = {}
 _APP_LAUNCH_LOCKS_GUARD = threading.Lock()
+_APP_LAUNCH_PENDING = {}          # app_key -> {"pid": int, "started": float}
+_APP_LAUNCH_PENDING_TTL = 25.0    # 冷启动超过等待期后仍复用同一 PID，避免排队点击再 spawn
 
 
 def _app_launch_lock(app_key):
@@ -448,11 +450,46 @@ def _app_launch_lock(app_key):
         return lock
 
 
+def _pid_alive(pid):
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def _get_app_pending(app_key):
+    with _APP_LAUNCH_LOCKS_GUARD:
+        item = _APP_LAUNCH_PENDING.get(app_key)
+        return dict(item) if item else None
+
+
+def _set_app_pending(app_key, pid, started):
+    with _APP_LAUNCH_LOCKS_GUARD:
+        _APP_LAUNCH_PENDING[app_key] = {"pid": int(pid), "started": float(started)}
+
+
+def _clear_app_pending(app_key):
+    with _APP_LAUNCH_LOCKS_GUARD:
+        _APP_LAUNCH_PENDING.pop(app_key, None)
+
+
 def launch_app(app_key):
-    """Serialize launches per app so rapid double-clicks never spawn duplicate windows."""
+    """Serialize launches per app and with the shared :99 action lock."""
     key = str(app_key or "").strip().lower()
-    with _app_launch_lock(key):
-        return _launch_app_locked(key)
+    with _lock_ctx():
+        with _app_launch_lock(key):
+            return _launch_app_locked(key)
 
 
 def _launch_app_locked(app_key):
@@ -463,6 +500,7 @@ def _launch_app_locked(app_key):
         return {"ok": False, "error": f"不支持的应用: {app_key}"}
     existing = _app_windows(app_key, desktop_windows(force=True).get("windows"))
     if existing:
+        _clear_app_pending(app_key)
         # 如果该应用当前没有激活窗口，优先切到第一个/当前窗口
         target = existing[0]
         res = activate_window(target["id"])
@@ -471,22 +509,39 @@ def _launch_app_locked(app_key):
             return res
 
     log_path = f"/tmp/x99-launch-{app_key}.log"
-    try:
-        log = open(log_path, "ab")
-        proc = subprocess.Popen(
-            spec["cmd"],
-            env=_desktop_env(),
-            cwd="/home/claude",
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            close_fds=True,
-        )
-    except Exception as e:
-        return {"ok": False, "error": f"启动 {app_key} 失败: {e}"}
+    now = time.time()
+    pending = _get_app_pending(app_key)
+    adopted = False
+    proc = None
+    if pending:
+        started = float(pending.get("started") or 0.0)
+        if now - started > _APP_LAUNCH_PENDING_TTL or not _pid_alive(pending.get("pid")):
+            _clear_app_pending(app_key)
+            pending = None
+    if pending:
+        # 上一次启动还在进行（可能只是窗口出现得慢）：复用同一进程等待，绝不再启一个
+        pid = int(pending["pid"])
+        adopted = True
+        deadline = time.time() + 10.0
+    else:
+        try:
+            log = open(log_path, "ab")
+            proc = subprocess.Popen(
+                spec["cmd"],
+                env=_desktop_env(),
+                cwd="/home/claude",
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception as e:
+            return {"ok": False, "error": f"启动 {app_key} 失败: {e}"}
+        pid = proc.pid
+        _set_app_pending(app_key, pid, time.time())
+        deadline = time.time() + 12.0
 
-    deadline = time.time() + 12.0
     found = None
     while time.time() < deadline:
         time.sleep(0.25)
@@ -495,13 +550,25 @@ def _launch_app_locked(app_key):
         if matches:
             found = matches[0]
             break
-        if proc.poll() is not None and time.time() > deadline - 5.0:
+        if not adopted and proc is not None and proc.poll() is not None and time.time() > deadline - 5.0:
             # 进程退出后仍给已有单实例一点时间把窗口拉起来
             pass
     if not found:
-        return {"ok": False, "app": app_key, "error": f"{app_key} 已启动但窗口未出现（详见 {log_path}）", "pid": proc.pid}
+        alive = _pid_alive(pid)
+        if not alive:
+            _clear_app_pending(app_key)
+        state = "正在启动" if alive else "已启动"
+        return {
+            "ok": False,
+            "app": app_key,
+            "error": f"{app_key} {state}但窗口未出现（详见 {log_path}）",
+            "pid": pid,
+            "still_starting": bool(alive),
+            "adopted_pending": adopted,
+        }
+    _clear_app_pending(app_key)
     res = activate_window(found["id"])
-    res.update({"app": app_key, "launched": True, "pid": proc.pid})
+    res.update({"app": app_key, "launched": True, "pid": pid, "adopted_pending": adopted})
     return res
 
 

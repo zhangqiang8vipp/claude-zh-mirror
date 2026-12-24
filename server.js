@@ -4,6 +4,7 @@ const path = require("path");
 const net = require("net");
 const crypto = require("crypto");
 const os = require("os");
+const readline = require("readline");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
@@ -108,6 +109,114 @@ function normalizeLiveOcrText(text) {
   return t;
 }
 
+// ---------- 常驻 RapidOCR（PP-OCRv6 small + DirectML GPU）实时识别 ----------
+// Windows OCR 很快但会把 O/0、I/l 认混；RapidOCR PP-OCRv6 准确率高得多，DirectML 下整屏约 0.5~0.8s。
+const RAPID_LIVE_WORKER = path.join(__dirname, "ocr-tool", "live_ocr_worker.py");
+let rapidWorker = null;
+let rapidWorkerEngine = "";
+let rapidWorkerStderr = "";
+let rapidReqSeq = 0;
+const rapidPending = new Map();
+let rapidIdleTimer = null;
+const RAPID_IDLE_MS = 120000;
+
+function rapidLiveAvailable() {
+  return fs.existsSync(OCR_PY) && fs.existsSync(RAPID_LIVE_WORKER);
+}
+
+function stopRapidWorker(reason) {
+  if (rapidIdleTimer) { clearTimeout(rapidIdleTimer); rapidIdleTimer = null; }
+  const child = rapidWorker;
+  if (!child) return;
+  rapidWorker = null;
+  rapidWorkerEngine = "";
+  try { child.stdin.write(JSON.stringify({ cmd: "quit" }) + "\n"); } catch {}
+  try { child.kill(); } catch {}
+  for (const [, p] of rapidPending) {
+    clearTimeout(p.timer);
+    p.reject(new Error("RapidOCR worker 已停止（" + reason + "）"));
+  }
+  rapidPending.clear();
+}
+
+function scheduleRapidIdleStop() {
+  if (rapidIdleTimer) clearTimeout(rapidIdleTimer);
+  rapidIdleTimer = setTimeout(() => {
+    if (rapidPending.size === 0) stopRapidWorker("idle");
+  }, RAPID_IDLE_MS);
+  if (rapidIdleTimer.unref) rapidIdleTimer.unref();
+}
+
+function ensureRapidWorker() {
+  if (rapidWorker) return rapidWorker;
+  const child = spawn(OCR_PY, ["-u", RAPID_LIVE_WORKER], {
+    cwd: __dirname,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", PYTHONWARNINGS: "ignore" },
+  });
+  rapidWorker = child;
+  rapidWorkerEngine = "";
+  rapidWorkerStderr = "";
+  child.stderr.on("data", (d) => {
+    rapidWorkerStderr = (rapidWorkerStderr + String(d || "")).slice(-800);
+  });
+  const rl = readline.createInterface({ input: child.stdout });
+  rl.on("line", (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg && msg.ready !== undefined) {
+      if (msg.ready) rapidWorkerEngine = msg.engine || "ppocrv6";
+      return;
+    }
+    if (msg && msg.id != null && rapidPending.has(msg.id)) {
+      const p = rapidPending.get(msg.id);
+      rapidPending.delete(msg.id);
+      clearTimeout(p.timer);
+      if (msg.ok && Array.isArray(msg.items)) {
+        if (msg.engine) rapidWorkerEngine = msg.engine;
+        p.resolve(msg);
+      } else {
+        p.reject(new Error(msg.error || "RapidOCR 识别失败"));
+      }
+      if (rapidPending.size === 0) scheduleRapidIdleStop();
+    }
+  });
+  const failAll = (err) => {
+    if (rapidWorker === child) { rapidWorker = null; rapidWorkerEngine = ""; }
+    for (const [, p] of rapidPending) {
+      clearTimeout(p.timer);
+      p.reject(err);
+    }
+    rapidPending.clear();
+  };
+  child.on("error", (err) => failAll(new Error("RapidOCR worker 启动失败: " + err.message)));
+  child.on("exit", (code) => failAll(new Error("RapidOCR worker 退出 (" + code + ")" + (rapidWorkerStderr ? ": " + rapidWorkerStderr.slice(-200) : ""))));
+  return child;
+}
+
+function runRapidLiveOcr(pngPath, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    if (!rapidLiveAvailable()) return reject(new Error("RapidOCR 常驻环境未就绪"));
+    const child = ensureRapidWorker();
+    const id = ++rapidReqSeq;
+    if (rapidIdleTimer) { clearTimeout(rapidIdleTimer); rapidIdleTimer = null; }
+    const timer = setTimeout(() => {
+      rapidPending.delete(id);
+      reject(new Error("RapidOCR 识别超时"));
+      if (rapidPending.size === 0) stopRapidWorker("timeout");
+    }, timeoutMs || 15000);
+    rapidPending.set(id, { resolve, reject, timer });
+    try {
+      child.stdin.write(JSON.stringify({ id, path: pngPath }) + "\n");
+    } catch (e) {
+      rapidPending.delete(id);
+      clearTimeout(timer);
+      reject(new Error("RapidOCR 请求写入失败: " + e.message));
+    }
+  });
+}
+
 function filterLiveOcrItems(rawItems) {
   const out = [];
   for (const it of rawItems || []) {
@@ -130,6 +239,26 @@ function filterLiveOcrItems(rawItems) {
   return out;
 }
 
+const liveOcrTranslating = new Set();
+function kickLiveTranslations(texts) {
+  const todo = texts.filter((t) => !liveOcrCache.has(t) && !liveOcrTranslating.has(t));
+  if (!todo.length) return 0;
+  for (const t of todo) liveOcrTranslating.add(t);
+  let idx = 0;
+  const worker = async () => {
+    while (idx < todo.length) {
+      const t = todo[idx++];
+      try {
+        await ensureLiveTranslation(t);
+      } finally {
+        liveOcrTranslating.delete(t);
+      }
+    }
+  };
+  Promise.all(Array.from({ length: Math.min(4, todo.length) }, () => worker())).catch(() => {});
+  return todo.length;
+}
+
 async function ensureLiveTranslation(text) {
   const key = String(text || "").trim();
   if (!key) return "";
@@ -145,24 +274,15 @@ async function ensureLiveTranslation(text) {
   return zh;
 }
 
-async function runLiveOcrOnce() {
-  const t0 = Date.now();
-  await captureX99Root(LIVE_OCR_PNG);
-  const ocr = await runWinOcrBoxes(LIVE_OCR_PNG);
-  const items = filterLiveOcrItems(ocr.items);
+let liveOcrFrameHash = "";
+let liveOcrFrameItems = [];
+let liveOcrFrameEngine = "windows-ocr";
+
+function buildLiveOcrPayload(items, engine, t0, frameCached) {
   const uniq = [...new Set(items.map((it) => it.text))];
+  // 新出现的文本在后台并发翻译，不阻塞当前帧返回；下一帧轮询时缓存命中即可原位覆盖
   const missing = uniq.filter((t) => !liveOcrCache.has(t));
-  if (missing.length) {
-    const concurrency = Math.min(4, missing.length);
-    let idx = 0;
-    const worker = async () => {
-      while (idx < missing.length) {
-        const t = missing[idx++];
-        await ensureLiveTranslation(t);
-      }
-    };
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  }
+  const kicked = kickLiveTranslations(missing);
   const results = [];
   for (const it of items) {
     if (/^XINGYU$/i.test(it.text.trim())) continue; // 品牌名保持原样，避免被翻成“星语/星宇”
@@ -178,12 +298,42 @@ async function runLiveOcrOnce() {
     height: 900,
     ts: Date.now(),
     elapsedMs: Date.now() - t0,
-    translated: missing.length,
+    frameCached: !!frameCached,
+    translated: kicked,
+    pending: kicked,
     cached: uniq.length - missing.length,
+    engine,
     items: results,
   };
   liveOcrLast = payload;
   return payload;
+}
+
+async function runLiveOcrOnce() {
+  const t0 = Date.now();
+  await captureX99Root(LIVE_OCR_PNG);
+  const hash = crypto.createHash("md5").update(fs.readFileSync(LIVE_OCR_PNG)).digest("hex");
+  if (hash === liveOcrFrameHash && liveOcrFrameItems.length) {
+    return buildLiveOcrPayload(liveOcrFrameItems, liveOcrFrameEngine, t0, true);
+  }
+  let ocr;
+  let engine = "windows-ocr";
+  if (rapidLiveAvailable()) {
+    try {
+      ocr = await runRapidLiveOcr(LIVE_OCR_PNG);
+      engine = ocr.engine || "ppocrv6";
+    } catch (e) {
+      console.warn("[live-ocr] RapidOCR 失败，回退 Windows OCR:", e.message);
+      ocr = await runWinOcrBoxes(LIVE_OCR_PNG);
+    }
+  } else {
+    ocr = await runWinOcrBoxes(LIVE_OCR_PNG);
+  }
+  const items = filterLiveOcrItems(ocr.items);
+  liveOcrFrameHash = hash;
+  liveOcrFrameItems = items;
+  liveOcrFrameEngine = engine;
+  return buildLiveOcrPayload(items, engine, t0, false);
 }
 
 // ---------- 视觉大模型 OCR（输出 Markdown，能还原标题/加粗/列表/代码块/引用块） ----------

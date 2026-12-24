@@ -2019,8 +2019,8 @@
       box-sizing: border-box;
       display: flex;
       align-items: center;
-      padding: 0 4px;
-      border-radius: 4px;
+      padding: 0 3px;
+      border-radius: 3px;
       background: rgba(13, 14, 17, .95);
       border: 1px solid rgba(224, 122, 95, .62);
       color: #F7F3EC;
@@ -3082,16 +3082,17 @@
         const x = Math.max(0, it.x0) * g.scale;
         const y = Math.max(0, it.y0) * g.scale;
         const rawW = (it.x1 - it.x0) * g.scale;
-        const w = Math.max(16, rawW * 1.32 + 8);
-        const h = Math.max(12, (it.y1 - it.y0) * g.scale + 4);
+        const rawH = (it.y1 - it.y0) * g.scale;
+        const w = Math.max(14, rawW * 1.08 + 4);
+        const h = Math.max(11, rawH + 1);
         const el = document.createElement("div");
         el.className = "live-ocr-chip";
         el.textContent = it.zh;
-        el.style.left = Math.max(0, x - 2) + "px";
-        el.style.top = Math.max(0, y - 2) + "px";
+        el.style.left = Math.max(0, x - 1) + "px";
+        el.style.top = Math.max(0, y - 0.5) + "px";
         el.style.width = w + "px";
         el.style.height = h + "px";
-        el.style.fontSize = Math.max(10, Math.min(24, Math.round(h * 0.78))) + "px";
+        el.style.fontSize = Math.max(9, Math.min(22, Math.round(h * 0.84))) + "px";
         frag.appendChild(el);
       }
       liveOcrLayer.replaceChildren(frag);
@@ -3136,7 +3137,8 @@
           liveOcrItems = data.items;
           updateLiveOcrLayerBounds();
           const secs = data.elapsedMs ? (data.elapsedMs / 1000).toFixed(1) + "s" : "";
-          liveOcrBtn.title = `实时中文原位置覆盖已开启（${data.items.length} 处${secs ? " · " + secs : ""}），点击关闭`;
+          const engineLabel = /ppocr/i.test(data.engine || "") ? "PP-OCRv6" : "Windows OCR";
+          liveOcrBtn.title = `实时中文原位置覆盖已开启（${data.items.length} 处${secs ? " · " + secs : ""} · ${engineLabel}），点击关闭`;
         }
       } catch (e) {
       } finally {

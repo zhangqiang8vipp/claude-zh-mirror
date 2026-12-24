@@ -4608,9 +4608,16 @@
               if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
                 if (!blocksHaveZh(m.blocks) && old.blocks && blocksHaveZh(old.blocks)) m.blocks = old.blocks;
                 if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
-              } else if (m.role === "user" && old.enText && m.enText && old.enText.trim() === m.enText.trim()) {
-                if (old.zhText) m.zhText = old.zhText;
-                m.enText = old.enText;
+              } else if (m.role === "user") {
+                const sameEn = old.enText && m.enText && old.enText.trim() === m.enText.trim();
+                const hasZh = (s) => /[\u4e00-\u9fff]/.test(String(s || ""));
+                if (sameEn) {
+                  if (old.zhText) m.zhText = old.zhText;
+                  m.enText = old.enText;
+                } else if (hasZh(old.zhText) && !hasZh(m.zhText)) {
+                  m.zhText = old.zhText;
+                  if (!m.enText && old.enText) m.enText = old.enText;
+                }
               }
             }
             next.push(m);
@@ -4636,9 +4643,16 @@
           if (m.role === "assistant" && old.rawEn && m.rawEn && old.rawEn.trim() === m.rawEn.trim()) {
             if (old._zhBlocks) m._zhBlocks = old._zhBlocks;
             if (old.blocks) m.blocks = old.blocks;
-          } else if (m.role === "user" && old.enText && m.enText && old.enText.trim() === m.enText.trim()) {
-            if (old.zhText) m.zhText = old.zhText;
-            m.enText = old.enText;
+          } else if (m.role === "user") {
+            const sameEn = old.enText && m.enText && old.enText.trim() === m.enText.trim();
+            const hasZh = (s) => /[\u4e00-\u9fff]/.test(String(s || ""));
+            if (sameEn) {
+              if (old.zhText) m.zhText = old.zhText;
+              m.enText = old.enText;
+            } else if (hasZh(old.zhText) && !hasZh(m.zhText)) {
+              m.zhText = old.zhText;
+              if (!m.enText && old.enText) m.enText = old.enText;
+            }
           }
         });
       }

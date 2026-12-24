@@ -13,6 +13,7 @@ or from Windows:
 import importlib.util
 import json
 import math
+import os
 import random
 import statistics
 import sys
@@ -21,6 +22,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -309,6 +311,30 @@ class MouseModelTest(unittest.TestCase):
         self.assertGreaterEqual(score, 95)
 
 
+class AppLaunchPendingTest(unittest.TestCase):
+    """A launch that timed out but is still starting must be adopted, not spawned twice."""
+
+    def tearDown(self):
+        core._clear_app_pending("files")
+
+    def test_alive_pending_launch_is_adopted_without_respawn(self):
+        core._clear_app_pending("files")
+        core._set_app_pending("files", os.getpid(), core.time.time())
+        windows_seq = [
+            {"windows": []},
+            {"windows": []},
+            {"windows": [{"id": "0x123", "wmClass": ["Thunar"], "name": "home"}]},
+        ]
+        with mock.patch.object(core, "desktop_windows", side_effect=windows_seq), \
+             mock.patch.object(core, "activate_window", return_value={"ok": True}), \
+             mock.patch.object(core.subprocess, "Popen", side_effect=AssertionError("must not spawn a second process")):
+            res = core.launch_app("files")
+        self.assertTrue(res.get("ok"), res)
+        self.assertTrue(res.get("adopted_pending"), res)
+        self.assertEqual(res.get("pid"), os.getpid())
+        self.assertIsNone(core._get_app_pending("files"))
+
+
 class DaemonLockRegressionTest(unittest.TestCase):
     """Regression tests for /health acquiring a non-released RLock (fixed 2026-12-19)."""
 
@@ -321,6 +347,7 @@ class DaemonLockRegressionTest(unittest.TestCase):
         spec.loader.exec_module(cls.mod)
         cls.orig_do_select = cls.mod.core.do_select
         cls.orig_human_type = cls.mod.core.human_type
+        cls.orig_launch_app = cls.mod.core.launch_app
         cls.server = cls.mod.Server(("127.0.0.1", 0), cls.mod.Handler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -331,6 +358,7 @@ class DaemonLockRegressionTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.mod.core.do_select = cls.orig_do_select
         cls.mod.core.human_type = cls.orig_human_type
+        cls.mod.core.launch_app = cls.orig_launch_app
         cls.server.shutdown()
         cls.server.server_close()
         cls.mod.core.ACTION_LOCK = None
@@ -419,6 +447,37 @@ class DaemonLockRegressionTest(unittest.TestCase):
         status, payload = self._request("/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["busy"])
+        release.set()
+        thread.join(timeout=3.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result["response"][0], 200)
+        self.assertTrue(result["response"][1]["ok"])
+        self._request("/health")
+        self.assertTrue(self.mod.ACTION_LOCK.acquire(timeout=0.5))
+        self.mod.ACTION_LOCK.release()
+
+    def test_launch_shares_action_lock_and_releases(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_launch(app_key):
+            entered.set()
+            release.wait(2.0)
+            return {"ok": True, "app": app_key, "launched": True}
+
+        self.mod.core.launch_app = slow_launch
+        self.addCleanup(lambda: setattr(self.mod.core, "launch_app", self.orig_launch_app))
+        result = {}
+
+        def client():
+            result["response"] = self._request("/launch", {"app": "files"}, timeout=5)
+
+        thread = threading.Thread(target=client)
+        thread.start()
+        self.assertTrue(entered.wait(1.0))
+        status, payload = self._request("/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["busy"], "/launch must share ACTION_LOCK with /select and /type")
         release.set()
         thread.join(timeout=3.0)
         self.assertFalse(thread.is_alive())

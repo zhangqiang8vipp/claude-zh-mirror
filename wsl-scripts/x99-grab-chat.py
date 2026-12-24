@@ -13,9 +13,11 @@ import time
 import numpy as np
 from PIL import Image
 
-W, H = 1600, 900
-MAIN_X0, MAIN_X1 = 270, 1320      # 主对话列（排除左侧栏 x<256 与右侧滚动条）
-VIEW_Y0, VIEW_Y1 = 46, 816        # 对话滚动视口（顶栏分隔线 y=44 之下、输入框 y=820 之上）
+W, H = 1600, 900                 # 启动时按 :99 真实根窗口尺寸刷新，以下为兜底默认值
+MAIN_X0, MAIN_X1 = 443, 1305      # 主对话列（排除左侧栏与右侧滚动条）
+VIEW_Y0, VIEW_Y1 = 46, 817        # 对话滚动视口（顶栏分隔线之下、输入框之上）
+SIDEBAR_W = 256                   # Claude Desktop 左侧栏宽
+CONTENT_W = 680                   # 对话内容列默认最大宽
 ENV99 = {"DISPLAY": ":99", "PATH": "/usr/bin:/bin"}
 TPL_PATH = "/usr/local/share/claude-copy-tpl.png"
 
@@ -23,7 +25,7 @@ TICKS_PER_STEP = 4                # 实测滚轮 1 格 = 120px；每次上滚 4 
 MAX_FRAMES = 8                    # 最多拼接屏数（约 6 屏正文，裁后高度约 4000px）
 INK_TH = 30                       # 与页面背景的通道差阈值（深/浅主题通用）
 MUTED_RATIO = 0.78                # 对比度低于正文 78% 的文本行视为 UI 次要文字（时间戳/思考条/按钮行）
-BUBBLE_LEFT = 660                 # 用户消息气泡右对齐，左边缘 x≈910；代码块等容器左对齐 x≈590-600
+BUBBLE_LEFT = 651                 # 启动时按内容列左边界重算：气泡右对齐，代码块等容器左对齐
 FOOTER_TOL = 10
 
 # ---------------------------------------------------------------- X11 抓屏
@@ -83,6 +85,83 @@ def grab_rgb():
             x11.XDestroyImage(ptr)
     finally:
         x11.XCloseDisplay(dpy)
+
+
+def _query_display_size():
+    """从 X 读取 :99 当前根窗口尺寸；失败时退回 1600x900。"""
+    try:
+        out = subprocess.check_output(
+            ["xdotool", "getdisplaygeometry"], env=ENV99, stderr=subprocess.DEVNULL, text=True, timeout=2
+        ).split()
+        if len(out) >= 2:
+            return int(out[0]), int(out[1])
+    except Exception:
+        pass
+    return 1600, 900
+
+
+def _detect_input_rect(rgb):
+    """在窗口底部找输入框圆角矩形，返回 (top, left, right)；用于动态推导滚动视口。"""
+    if rgb is None:
+        return None
+    h, w, _ = rgb.shape
+    cx = w // 2
+    best = None
+    for y in range(max(1, h - 85), max(1, h - 35)):
+        row = rgb[y].astype(np.int16)
+        px = row[cx]
+        if int(px.max()) - int(px.min()) > 8 or not (35 <= int(px.mean()) <= 85):
+            continue
+        l = cx
+        while l > 40 and int(np.abs(row[l - 1] - px).max()) < 12:
+            l -= 1
+        r = cx
+        while r < w - 20 and int(np.abs(row[r + 1] - px).max()) < 12:
+            r += 1
+        if not (l < cx < r) or (r - l + 1) < 360:
+            continue
+        sx = min(r - 10, l + 8)
+        fill = px
+        top = y
+        while top > int(h * 0.55) and int(np.abs(rgb[top - 1, sx].astype(np.int16) - fill).max()) < 14:
+            top -= 1
+        cand = (top, l, r)
+        if best is None or (cand[2] - cand[1]) > (best[2] - best[1]):
+            best = cand
+    return best
+
+
+def detect_layout(rgb=None, size=None):
+    """根据 :99 真实分辨率/输入框位置计算裁剪参数，避免桌面尺寸变化后写死坐标失效。"""
+    global W, H, MAIN_X0, MAIN_X1, VIEW_Y0, VIEW_Y1, BUBBLE_LEFT
+    if rgb is not None:
+        w, h = int(rgb.shape[1]), int(rgb.shape[0])
+    elif size is not None:
+        w, h = int(size[0]), int(size[1])
+    else:
+        w, h = _query_display_size()
+    W, H = w, h
+    sidebar = SIDEBAR_W if w >= 1100 else max(160, int(w * 0.22))
+    rect = _detect_input_rect(rgb) if rgb is not None else None
+    if rect:
+        top, left, right = rect
+        content_left, content_right = left, right
+        view_y1 = max(120, top - 4)
+    else:
+        content_w = min(CONTENT_W, max(360, w - sidebar - 160))
+        content_left = max(sidebar + 20, (w + sidebar) // 2 - content_w // 2)
+        content_right = content_left + content_w
+        view_y1 = max(120, h - 84)
+    MAIN_X0 = max(sidebar + 14, content_left - 140)
+    MAIN_X1 = min(w - 20, content_right + 45)
+    VIEW_Y0 = 46
+    VIEW_Y1 = view_y1
+    BUBBLE_LEFT = content_left + max(56, int((content_right - content_left) * 0.10))
+    return {
+        "W": W, "H": H, "content": [content_left, content_right],
+        "main": [MAIN_X0, MAIN_X1], "view_y": [VIEW_Y0, VIEW_Y1],
+        "bubble_left": BUBBLE_LEFT, "detected": bool(rect),
+    }
 
 
 def viewport(rgb):
@@ -382,8 +461,13 @@ def find_copy_anchor(full_gray, min_score=0.74):
         base_tpl = _get_tpl()
     except Exception:
         return None
-    x_off, y_off = 240, 80
-    roi = full_gray[y_off:910, x_off:880]
+    x_off = max(0, MAIN_X0 - 40)
+    x_end = min(full_gray.shape[1], MAIN_X1 + 20)
+    y_off = 50
+    y_end = min(full_gray.shape[0], VIEW_Y1)
+    roi = full_gray[y_off:y_end, x_off:x_end]
+    if roi.size == 0:
+        return None
     best = None
     for scale in (1.0, 0.9, 1.1):
         tw = max(10, int(round(base_tpl.width * scale)))
@@ -485,8 +569,12 @@ def save_crop(canvas, r, out_path):
 
 
 def old_fallback(rgb, out_path):
-    """极端情况兜底：保持旧版单屏固定裁剪逻辑。"""
-    crop = rgb.astype(np.float32)[60:800, 270:1320, :]
+    """极端情况兜底：按当前动态布局裁剪单屏正文区域。"""
+    y0 = min(max(0, VIEW_Y0 + 14), max(0, rgb.shape[0] - 1))
+    y1 = min(rgb.shape[0], max(y0 + 1, VIEW_Y1))
+    x0 = min(max(0, MAIN_X0), max(0, rgb.shape[1] - 1))
+    x1 = min(rgb.shape[1], max(x0 + 1, MAIN_X1))
+    crop = rgb.astype(np.float32)[y0:y1, x0:x1, :]
     gray = (0.114 * crop[:, :, 0] + 0.587 * crop[:, :, 1] + 0.299 * crop[:, :, 2]).astype(np.uint8)
     if float(np.median(gray)) < 120.0:
         gray = 255 - gray
@@ -499,7 +587,15 @@ def main():
     orig_mouse = get_mouse()
     rgb = None
     try:
-        xdo("mousemove", "900", "450")
+        # 先按真实屏幕尺寸抓一帧，再用输入框位置检测精确刷新布局；之后每次 grab_rgb 都用新尺寸
+        dims = _query_display_size()
+        detect_layout(None, dims)
+        probe = grab_rgb()
+        if probe is not None:
+            layout = detect_layout(probe)
+        else:
+            layout = detect_layout(None, dims)
+        xdo("mousemove", str((MAIN_X0 + MAIN_X1) // 2), str((VIEW_Y0 + VIEW_Y1) // 2))
         time.sleep(0.12)
         bottom_full = scroll_to_bottom()
         if bottom_full is None:

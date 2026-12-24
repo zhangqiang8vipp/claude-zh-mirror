@@ -4603,6 +4603,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (!syncOnly) {
       initSteps.push("sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true");
+      // 内存/CPU 优化：关闭 WSL 后台自动更新与 MOTD 抓取，避免空闲时无谓唤醒进程与磁盘 IO
+      initSteps.push("sudo systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer motd-news.timer >/dev/null 2>&1 || true; sudo systemctl mask unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer motd-news.timer >/dev/null 2>&1 || true");
     }
     initSteps.push(
       "sudo systemctl daemon-reload",

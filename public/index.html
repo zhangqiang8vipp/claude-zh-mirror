@@ -2017,7 +2017,7 @@
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="全屏/还原后台屏" aria-label="全屏或还原后台屏">⛶</button>
-          <button id="openWslgViewerBtn" class="vnc-icon-btn" type="button" title="在 Windows 桌面打开同一个 :99 实例的交互窗口（1:1 清晰，不新开 Claude）" aria-label="在 Windows 桌面打开交互查看">🪟</button>
+          <button id="openNativeViewerBtn" class="vnc-icon-btn" type="button" title="在 Windows 桌面打开原生交互查看窗口（直连 :99，1:1 清晰，不新开 Claude）" aria-label="在 Windows 桌面打开原生交互查看">🪟</button>
           <button id="reloadVncBtn" class="vnc-icon-btn" type="button" title="重新连接后台屏" aria-label="重新连接后台屏">↻</button>
           <details class="menu-wrap">
             <summary class="vnc-icon-btn" title="更多后台屏操作" aria-label="更多后台屏操作">⋯</summary>
@@ -2654,29 +2654,29 @@
       vncPollTimer = setInterval(check, 800);
     }
     reloadVncBtn.onclick = () => connectVncWhenReady("正在重新连接后台屏 :99...");
-    const openWslgViewerBtn = document.getElementById("openWslgViewerBtn");
-    openWslgViewerBtn.onclick = async () => {
-      if (openWslgViewerBtn.disabled) return;
-      const oldText = openWslgViewerBtn.textContent;
-      const oldTitle = openWslgViewerBtn.title;
-      openWslgViewerBtn.disabled = true;
-      openWslgViewerBtn.textContent = "…";
+    const openNativeViewerBtn = document.getElementById("openNativeViewerBtn");
+    openNativeViewerBtn.onclick = async () => {
+      if (openNativeViewerBtn.disabled) return;
+      const oldText = openNativeViewerBtn.textContent;
+      const oldTitle = openNativeViewerBtn.title;
+      openNativeViewerBtn.disabled = true;
+      openNativeViewerBtn.textContent = "…";
       try {
-        const res = await fetch("/api/open-wslg-viewer", { method: "POST" });
+        const res = await fetch("/api/open-native-vnc-viewer", { method: "POST" });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        openWslgViewerBtn.textContent = "✓";
-        openWslgViewerBtn.title = data.alreadyRunning
-          ? "交互查看窗口已在 Windows 桌面（同一 :99 实例）"
-          : "已在 Windows 桌面打开交互查看窗口（1:1 清晰，关闭窗口即退出）";
+        openNativeViewerBtn.textContent = "✓";
+        openNativeViewerBtn.title = data.alreadyRunning
+          ? "原生查看窗口已在前台（直连 :99）"
+          : "已在 Windows 桌面打开原生查看窗口（直连 :99，1:1 清晰，关闭窗口即退出）";
       } catch (e) {
-        openWslgViewerBtn.textContent = "⚠";
-        openWslgViewerBtn.title = e.message || "打开交互查看窗口失败";
+        openNativeViewerBtn.textContent = "⚠";
+        openNativeViewerBtn.title = e.message || "打开原生查看窗口失败";
       } finally {
         setTimeout(() => {
-          openWslgViewerBtn.textContent = oldText;
-          openWslgViewerBtn.title = oldTitle;
-          openWslgViewerBtn.disabled = false;
+          openNativeViewerBtn.textContent = oldText;
+          openNativeViewerBtn.title = oldTitle;
+          openNativeViewerBtn.disabled = false;
         }, 1500);
       }
     };

@@ -1,6 +1,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const net = require("net");
 const crypto = require("crypto");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
@@ -2724,6 +2725,92 @@ function runExecFile(file, args, opts = {}) {
   });
 }
 
+const NATIVE_VNC_TARGET = "127.0.0.1::5999";
+
+function findWindowsVncViewer() {
+  const candidates = [
+    process.env.MIRROR_VNC_VIEWER,
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "TigerVNC", "vncviewer.exe"),
+    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "TigerVNC", "vncviewer.exe"),
+    path.join(process.env.LOCALAPPDATA || "", "Programs", "TigerVNC", "vncviewer.exe"),
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "RealVNC", "VNC Viewer", "vncviewer.exe"),
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || "";
+}
+
+function isTcpPortOpen(host, port, timeout = 800) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host, port });
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch {}
+      resolve(ok);
+    };
+    sock.setTimeout(timeout);
+    sock.once("connect", () => done(true));
+    sock.once("timeout", () => done(false));
+    sock.once("error", () => done(false));
+  });
+}
+
+async function findRunningNativeVncViewer() {
+  const r = await runExecFile("tasklist.exe", ["/FI", "IMAGENAME eq vncviewer.exe", "/FO", "CSV", "/NH"], { timeout: 2500 });
+  const line = (r.out || "").split(/\r?\n/).find((l) => /^"vncviewer\.exe"/i.test(l));
+  if (!line) return null;
+  const m = line.match(/^"[^"]+","(\d+)"/);
+  return m ? { pid: Number(m[1]) } : null;
+}
+
+async function focusNativeVncViewer(pid) {
+  const csharp = [
+    "using System;",
+    "using System.Text;",
+    "using System.Runtime.InteropServices;",
+    "public static class WinVncFocus {",
+    "  delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+    '  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);',
+    '  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+    '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int n);',
+    '  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int n);',
+    '  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);',
+    '  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+    "  public static bool Focus(uint targetPid) {",
+    "    IntPtr found = IntPtr.Zero;",
+    "    EnumWindows((h, l) => {",
+    "      uint pid; GetWindowThreadProcessId(h, out pid);",
+    "      if (pid == targetPid) {",
+    "        var sb = new StringBuilder(512); GetWindowText(h, sb, 512);",
+    '        if (sb.Length > 0 && sb.ToString().Contains("TigerVNC")) { found = h; return false; }',
+    "      }",
+    "      return true;",
+    "    }, IntPtr.Zero);",
+    "    if (found == IntPtr.Zero) return false;",
+    "    if (IsIconic(found)) ShowWindow(found, 9); else ShowWindow(found, 5);",
+    "    SwitchToThisWindow(found, true);",
+    "    SetWindowPos(found, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);",
+    "    SetWindowPos(found, new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);",
+    "    BringWindowToTop(found);",
+    "    SetForegroundWindow(found);",
+    "    return true;",
+    "  }",
+    "}",
+  ].join("\n");
+  const ps = [
+    `Add-Type -TypeDefinition @'`,
+    csharp,
+    `'@`,
+    `$ok = $false`,
+    `for ($i = 0; $i -lt 20; $i++) { if ([WinVncFocus]::Focus(${pid})) { $ok = $true; break }; Start-Sleep -Milliseconds 200 }`,
+  ].join("\n");
+  const enc = Buffer.from(ps, "utf16le").toString("base64");
+  await runExecFile("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc], { timeout: 5000 });
+}
+
 function getWslIp() {
   return runExecFile("wsl.exe", ["-d", "claude", "--", "hostname", "-I"], { timeout: 5000 }).then((r) => {
     if (!r.ok) return "";
@@ -4049,50 +4136,54 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // 在 Windows 桌面（WSLg :0）打开一个 TigerVNC 交互查看窗口，显示并直接操作同一个 :99 Claude 实例；
-  // 不启动第二个 Claude，关闭窗口即退出，平时不占资源。
-  if (req.method === "POST" && url.pathname === "/api/open-wslg-viewer") {
-    (async () => {
-      try {
-        const script = [
-          "export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000",
-          "REMOTE=$(DISPLAY=:99 xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')",
-          "RW=${REMOTE%x*}; RH=${REMOTE#*x}",
-          "case \"$RW:$RH\" in ''*:|*:'') RW=1280; RH=960;; esac",
-          "GEOM=\"${RW}x${RH}\"",
-          "if pgrep -af '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | grep -q -- \"-geometry ${GEOM}\"; then",
-          "  WID=$(DISPLAY=:0 xdotool search --onlyvisible --class 'TigerVNC' 2>/dev/null | head -1 || true)",
-          "  [ -n \"$WID\" ] && DISPLAY=:0 xdotool windowactivate \"$WID\" 2>/dev/null || true",
-          "  echo VIEWER_ALREADY_RUNNING",
-          "else",
-          "  pkill -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' 2>/dev/null || true",
-          "  sleep 0.2",
-          "  if [ ! -x /usr/bin/xtigervncviewer ]; then echo VIEWER_MISSING; exit 0; fi",
-          "  # 窗口客户区与 :99 远程分辨率完全一致（1:1 不缩放），并强制全彩无损编码，保证文字清晰；不加 -ViewOnly 以支持直接交互",
-          "  nohup setsid /usr/bin/xtigervncviewer -Shared -SecurityTypes None -FullColor -PreferredEncoding=ZRLE -QualityLevel=9 -RemoteResize=0 -geometry \"${GEOM}+0+0\" 127.0.0.1::5999 </dev/null >/tmp/wslg-viewer.log 2>&1 &",
-          "  sleep 1.0",
-          "  pgrep -af '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | head -1",
-          "fi",
-        ].join("\n");
-        const cmd = `echo ${Buffer.from(script, "utf8").toString("base64")} | base64 -d | bash`;
-        const r = await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { timeout: 8000 });
-        const out = r.out || "";
-        if (out.includes("VIEWER_MISSING")) throw new Error("WSL 未安装查看器：请在 WSL 执行 sudo apt-get install -y tigervnc-viewer");
-        if (!r.ok || !(out.includes("VIEWER_ALREADY_RUNNING") || /xtigervncviewer/.test(out))) {
-          throw new Error(r.err || "Windows 交互查看窗口未启动（请确认 WSLg 可用）");
-        }
-        const already = out.includes("VIEWER_ALREADY_RUNNING");
-        setStatus("connected", already ? "交互查看窗口已在 Windows 桌面（同一 :99 实例）" : "已在 Windows 桌面打开交互查看窗口（同一 :99 实例）");
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, alreadyRunning: already, interactive: true }));
-      } catch (e) {
-        setStatus("error", `打开只读查看窗口失败: ${e.message}`);
-        try {
-          res.writeHead(500, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: false, error: e.message }));
-        } catch {}
+  // 在 Windows 桌面打开原生 TigerVNC 查看器，直连 WSL :99 的 5999 端口（单跳 RFB，不经 WSLg 二次编码）；
+  // 显示并直接操作同一个 :99 Claude 实例，不启动第二个 Claude，关闭窗口即退出，平时不占资源。
+  async function handleOpenNativeVncViewer(req, res) {
+    try {
+      const viewer = findWindowsVncViewer();
+      if (!viewer) {
+        throw new Error("未找到 Windows 原生 VNC 查看器（请安装 TigerVNC，或设置 MIRROR_VNC_VIEWER 指向 vncviewer.exe）");
       }
-    })();
+      const running = await findRunningNativeVncViewer();
+      if (running) {
+        try { await focusNativeVncViewer(running.pid); } catch {}
+        setStatus("connected", "原生查看窗口已在前台（直连 :99）");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, alreadyRunning: true, interactive: true, mode: "windows-native-rfb", target: NATIVE_VNC_TARGET }));
+      }
+      if (!(await isTcpPortOpen("127.0.0.1", 5999))) {
+        throw new Error("WSL 后台屏 :99 未就绪（127.0.0.1:5999 无法连接）");
+      }
+      const args = [
+        NATIVE_VNC_TARGET,
+        "-Shared",
+        "-SecurityTypes", "None",
+        "-FullColor",
+        "-PreferredEncoding=ZRLE",
+        "-QualityLevel=9",
+        "-RemoteResize=0",
+        "-Geometry", "+0+0",
+      ];
+      const child = spawn(viewer, args, { detached: true, stdio: "ignore", windowsHide: false });
+      child.on("error", () => {});
+      child.unref();
+      setTimeout(() => { focusNativeVncViewer(child.pid).catch(() => {}); }, 150);
+      // 旧版 WSLg 查看器若还在运行，顺手关闭，避免两个窗口显示同一个 :99。
+      execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
+      setStatus("connected", "已在 Windows 桌面打开原生查看窗口（直连 :99，1:1）");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, alreadyRunning: false, interactive: true, mode: "windows-native-rfb", target: NATIVE_VNC_TARGET }));
+    } catch (e) {
+      setStatus("error", `打开原生查看窗口失败: ${e.message}`);
+      try {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      } catch {}
+    }
+  }
+
+  if (req.method === "POST" && (url.pathname === "/api/open-native-vnc-viewer" || url.pathname === "/api/open-wslg-viewer")) {
+    await handleOpenNativeVncViewer(req, res);
     return;
   }
 

@@ -465,7 +465,7 @@ def launch_app(app_key):
     except Exception as e:
         return {"ok": False, "error": f"启动 {app_key} 失败: {e}"}
 
-    deadline = time.time() + 7.5
+    deadline = time.time() + 12.0
     found = None
     while time.time() < deadline:
         time.sleep(0.25)

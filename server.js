@@ -64,14 +64,23 @@ let liveOcrLast = { ok: false, items: [], ts: 0, width: 1600, height: 900 };
 
 function captureX99Root(pngPath) {
   return new Promise((resolve, reject) => {
-    const cmd = `DISPLAY=:99 import -window root '${toWslPath(pngPath)}'`;
+    // 不经过 /mnt：在 WSL 内截到 /tmp，再用 base64 通过 stdout 传回 Windows（WSL 不访问任何 Windows 路径）
+    const wslTmp = `/tmp/x99-root-${process.pid}.png`;
+    const cmd = `DISPLAY=:99 import -window root '${wslTmp}' && base64 -w0 '${wslTmp}'`;
     execFile(
       "wsl.exe",
       ["-d", "claude", "--", "bash", "-lc", cmd],
-      { windowsHide: true, timeout: 4000 },
+      { windowsHide: true, timeout: 5000, maxBuffer: 24 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) return reject(new Error((stderr || err.message || "截取 :99 失败").trim().slice(0, 200)));
-        resolve();
+        try {
+          const buf = Buffer.from(String(stdout || "").trim(), "base64");
+          if (!buf.length) throw new Error("截图数据为空");
+          fs.writeFileSync(pngPath, buf);
+          resolve();
+        } catch (e) {
+          reject(new Error(`保存 :99 截图失败: ${e.message}`));
+        }
       }
     );
   });
@@ -471,15 +480,44 @@ async function runTextFormatLLM(ocrText, cfg) {
 }
 
 /**
- * 把 Windows 绝对路径换算成 WSL 内可见的 /mnt/<盘符>/... 形式。
- * 工作台整目录可任意搬迁，因此凡是需要在 WSL 里引用的本机路径都由此换算，不写死盘符。
- * @param {string} winPath Windows 路径（相对路径按当前工作目录解析）
- * @returns {string} WSL 侧路径，如 D:\dev\a → /mnt/d/dev/a
+ * 把 Windows 侧 wsl-scripts 目录经标准输入以 tar 流送进 WSL 的临时目录。
+ * WSL 已禁用 /mnt 自动挂载，不能再通过 /mnt/<盘符> 直接读取 Windows 文件。
  */
-function toWslPath(winPath) {
-  const abs = path.resolve(winPath);
-  const m = /^([A-Za-z]):[\\/]*(.*)$/.exec(abs);
-  return m ? `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}` : abs.replace(/\\/g, "/");
+function stageWslScripts(scriptsWin, remoteDir) {
+  return new Promise((resolve, reject) => {
+    const remoteSh = `rm -rf '${remoteDir}' && mkdir -p '${remoteDir}' && tar -xf - -C '${remoteDir}'`;
+    const tarProc = spawn("tar.exe", ["-cf", "-", "-C", scriptsWin, "."], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const wslProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", remoteSh], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let tarErr = "", wslErr = "", done = false;
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (err) {
+        try { tarProc.kill(); } catch {}
+        try { wslProc.kill(); } catch {}
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+    const timer = setTimeout(() => finish(new Error("传输 wsl-scripts 超时")), 12000);
+    tarProc.stderr.on("data", (d) => { tarErr += d; });
+    wslProc.stderr.on("data", (d) => { wslErr += d; });
+    wslProc.stdout.on("data", () => {});
+    wslProc.stdin.on("error", () => {});
+    tarProc.stdout.on("error", () => {});
+    tarProc.stdout.pipe(wslProc.stdin);
+    tarProc.on("error", (e) => finish(new Error(`Windows tar 失败: ${e.message}`)));
+    wslProc.on("error", (e) => finish(new Error(`WSL tar 失败: ${e.message}`)));
+    tarProc.on("close", (code) => {
+      if (code !== 0) finish(new Error(`Windows tar 退出码 ${code}: ${tarErr.trim().slice(0, 160)}`));
+    });
+    wslProc.on("close", (code) => {
+      if (code !== 0) finish(new Error(`WSL 解包失败 ${code}: ${wslErr.trim().slice(0, 160)}`));
+      else finish();
+    });
+  });
 }
 
 function writeJsonAtomic(filePath, data) {
@@ -4031,7 +4069,7 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
           return res.end(JSON.stringify({ ok: false, error: "缺少 app" }));
         }
-        const d = await controlLaunch(app, 11000);
+        const d = await controlLaunch(app, 14500);
         res.writeHead(d && d.ok ? 200 : 500, { "Content-Type": "application/json; charset=utf-8" });
         return res.end(JSON.stringify(d || { ok: false, error: "启动应用失败" }));
       } catch (e) {
@@ -4111,7 +4149,7 @@ const server = http.createServer(async (req, res) => {
       setStatus("translating", statusText);
 
       const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
-      const wslTmp = "/mnt/" + tmpPng[0].toLowerCase() + tmpPng.slice(2).replace(/\\/g, "/");
+      const wslTmp = "/tmp/claude-zh-ocr-crop.png";
       await new Promise((resolve, reject) => {
         execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
           const so = (stdout || "").trim();
@@ -4119,6 +4157,25 @@ const server = http.createServer(async (req, res) => {
           if (err) return reject(new Error((stderr || err.message || "截屏失败").trim().slice(0, 200)));
           resolve();
         });
+      });
+      // 不经过 /mnt：从 WSL /tmp 用 base64 把裁剪图取回 Windows 临时目录
+      await new Promise((resolve, reject) => {
+        execFile(
+          "wsl.exe",
+          ["-d", "claude", "--", "base64", wslTmp],
+          { windowsHide: true, timeout: 12000, maxBuffer: 32 * 1024 * 1024 },
+          (err, stdout, stderr) => {
+            if (err) return reject(new Error((stderr || err.message || "读取 WSL 截图失败").trim().slice(0, 200)));
+            try {
+              const buf = Buffer.from(String(stdout || "").replace(/\s+/g, ""), "base64");
+              if (!buf.length) throw new Error("截图数据为空");
+              fs.writeFileSync(tmpPng, buf);
+              resolve();
+            } catch (e) {
+              reject(new Error(`保存 OCR 截图失败: ${e.message}`));
+            }
+          }
+        );
       });
 
       let ocrText = "";
@@ -4461,9 +4518,9 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && url.pathname === "/api/env-init") {
     setStatus("generating", "正在一键初始化 / 修复 WSL 后台环境...");
-    // 工作台可整体搬迁：脚本目录在本机侧换算成 WSL 路径后逐条展开，不依赖 shell 变量与写死的盘符路径
+    // WSL 已禁用 /mnt 自动挂载：把 wsl-scripts 经 stdin 的 tar 流送进 WSL 临时目录，不再依赖盘符路径
     const scriptsWin = path.join(__dirname, "wsl-scripts");
-    const scriptsDir = toWslPath(scriptsWin);
+    const scriptsDir = "/tmp/env-init";
     const shQ = (p) => `"${p}"`;
     const shFiles = [
       "start-claude-vnc.sh",
@@ -4523,12 +4580,25 @@ const server = http.createServer(async (req, res) => {
     );
     const initCmd = initSteps.join(" && ");
 
-    execFile("wsl.exe", ["-d", "claude", "--", "bash", "-lc", initCmd], { windowsHide: true, timeout: 45000 }, (err, stdout, stderr) => {
-      startClipboardWatcher();
-      setStatus(err ? "error" : "connected", err ? `初始化 / 修复部分异常: ${(stderr || err.message).slice(0, 80)}` : "环境初始化 / 修复完成！");
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: !err, out: (stdout || "").trim(), err: (stderr || err?.message || "").trim() }));
-    });
+    stageWslScripts(scriptsWin, scriptsDir)
+      .then(() => new Promise((resolve, reject) => {
+        execFile("wsl.exe", ["-d", "claude", "--", "bash", "-lc", initCmd], { windowsHide: true, timeout: 45000 }, (err, stdout, stderr) => {
+          if (err) return reject(Object.assign(err, { stdout, stderr }));
+          resolve({ stdout, stderr });
+        });
+      }))
+      .then(({ stdout, stderr }) => {
+        startClipboardWatcher();
+        setStatus("connected", "环境初始化 / 修复完成！");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, out: (stdout || "").trim(), err: (stderr || "").trim() }));
+      })
+      .catch((err) => {
+        startClipboardWatcher();
+        setStatus("error", `初始化 / 修复部分异常: ${(err?.stderr || err?.message || "").slice(0, 80)}`);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, out: (err?.stdout || "").trim(), err: (err?.stderr || err?.message || "").trim() }));
+      });
     return;
   }
 

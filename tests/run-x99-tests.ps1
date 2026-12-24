@@ -1,12 +1,24 @@
 ﻿$ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$rootForWsl = $root -replace "\\", "/"
-$posix = (& wsl.exe -d claude -u claude -- wslpath -a -u $rootForWsl 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $posix) {
-    Write-Error "无法把仓库路径传给 WSL: $root"
+# WSL 已禁用 /mnt 自动挂载：把 tests 与 wsl-scripts 打成 tar 经 stdin 送进 WSL 临时目录再跑
+$stage = Join-Path $env:TEMP ("mirror-ui-tests-" + [guid]::NewGuid().ToString("N") + ".tar")
+$b64File = $stage + ".b64"
+& tar.exe -cf $stage -C $root tests wsl-scripts
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "打包 tests / wsl-scripts 失败"
     exit 1
 }
-& wsl.exe -d claude -u claude -- bash -lc "cd '$posix' && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v"
+[IO.File]::WriteAllBytes($b64File, [Text.Encoding]::ASCII.GetBytes([Convert]::ToBase64String([IO.File]::ReadAllBytes($stage))))
+Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue
+& wsl.exe -d claude -u claude -- bash -lc "rm -rf /tmp/mirror-tests-repo && mkdir -p /tmp/mirror-tests-repo"
+cmd.exe /c "wsl.exe -d claude -u claude -- bash -lc `"base64 -d | tar -xf - -C /tmp/mirror-tests-repo`" < `"$b64File`""
+$code = $LASTEXITCODE
+Remove-Item -LiteralPath $b64File -Force -ErrorAction SilentlyContinue
+if ($code -ne 0) {
+    Write-Error "无法把 tests 传到 WSL"
+    exit 1
+}
+& wsl.exe -d claude -u claude -- bash -lc "cd /tmp/mirror-tests-repo && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v"
 $code = $LASTEXITCODE
 if ($code -ne 0) { exit $code }
 

@@ -521,8 +521,10 @@ function applyTranslationToCachedSessions(rawEn, blocks) {
 function normalizeZhLinkSyntax(text) {
   return String(text || "")
     .replace(/［([^］]+)］\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
+    .replace(/【([^】]+)】\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
     .replace(/\[([^\]]+)\]\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
     .replace(/［([^］]+)］\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
+    .replace(/【([^】]+)】\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
     .replace(/（\s*(https?:\/\/[^）\s]+)\s*）/g, "($1)");
 }
 

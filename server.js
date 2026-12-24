@@ -4049,6 +4049,46 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
+  // 在 Windows 桌面（WSLg :0）打开一个只读 TigerVNC 查看窗口，显示同一个 :99 Claude 实例；
+  // 不启动第二个 Claude，关闭窗口即退出，平时不占资源。
+  if (req.method === "POST" && url.pathname === "/api/open-wslg-viewer") {
+    (async () => {
+      try {
+        const script = [
+          "export DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR=/run/user/1000",
+          "if pgrep -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' >/dev/null 2>&1; then",
+          "  WID=$(DISPLAY=:0 xdotool search --onlyvisible --class 'TigerVNC' 2>/dev/null | head -1 || true)",
+          "  [ -n \"$WID\" ] && DISPLAY=:0 xdotool windowactivate \"$WID\" 2>/dev/null || true",
+          "  echo VIEWER_ALREADY_RUNNING",
+          "else",
+          "  if [ ! -x /usr/bin/xtigervncviewer ]; then echo VIEWER_MISSING; exit 0; fi",
+          "  nohup setsid /usr/bin/xtigervncviewer -Shared -ViewOnly -SecurityTypes None -geometry 1280x920+80+40 127.0.0.1::5999 </dev/null >/tmp/wslg-viewer.log 2>&1 &",
+          "  sleep 1.0",
+          "  pgrep -a -f '[x]tigervncviewer.*127\\.0\\.0\\.1::5999' | head -1",
+          "fi",
+        ].join("\n");
+        const cmd = `echo ${Buffer.from(script, "utf8").toString("base64")} | base64 -d | bash`;
+        const r = await runExecFile("wsl.exe", ["-d", "claude", "--", "bash", "-c", cmd], { timeout: 8000 });
+        const out = r.out || "";
+        if (out.includes("VIEWER_MISSING")) throw new Error("WSL 未安装只读查看器：请在 WSL 执行 sudo apt-get install -y tigervnc-viewer");
+        if (!r.ok || !(out.includes("VIEWER_ALREADY_RUNNING") || /xtigervncviewer/.test(out))) {
+          throw new Error(r.err || "Windows 只读查看窗口未启动（请确认 WSLg 可用）");
+        }
+        const already = out.includes("VIEWER_ALREADY_RUNNING");
+        setStatus("connected", already ? "只读查看窗口已在 Windows 桌面（同一 :99 实例）" : "已在 Windows 桌面打开只读查看窗口（同一 :99 实例）");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, alreadyRunning: already }));
+      } catch (e) {
+        setStatus("error", `打开只读查看窗口失败: ${e.message}`);
+        try {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: e.message }));
+        } catch {}
+      }
+    })();
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/config") {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify(loadConfig()));

@@ -2025,19 +2025,37 @@
     }
     .vnc-pane .wsl-win-tab:hover { background: #23252C; color: #F0F2F5; }
     .vnc-pane .wsl-win-tab.active { background: #252831; border-color: #3A3E49; color: #F4F6F8; }
-    .vnc-pane .wsl-win-tab.activating { opacity: .58; }
+    .vnc-pane .wsl-win-tab.activating,
+    .vnc-pane .wsl-win-tab.launching { opacity: .62; }
     .vnc-pane .wsl-win-tab .wsl-win-ico {
-      width: 14px;
-      height: 14px;
+      width: 15px;
+      height: 15px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
       color: currentColor;
     }
-    .vnc-pane .wsl-win-tab .wsl-win-ico svg { width: 13px; height: 13px; display: block; }
-    .vnc-pane .wsl-win-tab .wsl-win-ico.claude { color: #E07A5F; font-size: 13px; font-weight: 700; line-height: 1; }
+    .vnc-pane .wsl-win-tab .wsl-win-ico img {
+      width: 15px;
+      height: 15px;
+      display: block;
+      object-fit: contain;
+      border-radius: 4px;
+      transition: opacity .15s, filter .15s;
+      opacity: .52;
+      filter: saturate(.45);
+    }
+    .vnc-pane .wsl-win-tab.running .wsl-win-ico img,
+    .vnc-pane .wsl-win-tab.active .wsl-win-ico img,
+    .vnc-pane .wsl-win-tab:hover .wsl-win-ico img {
+      opacity: 1;
+      filter: none;
+    }
+    .vnc-pane .wsl-win-tab.launching .wsl-win-ico img { animation: wslLaunchPulse .9s ease-in-out infinite; }
+    @keyframes wslLaunchPulse { 0%, 100% { transform: scale(1); opacity: .55; } 50% { transform: scale(1.12); opacity: 1; } }
     .vnc-pane .wsl-win-tab .wsl-win-label { overflow: hidden; text-overflow: ellipsis; }
+    .vnc-pane .wsl-win-tab:not(.running):not(.active):not(:hover) .wsl-win-label { color: #7F8794; }
     .vnc-pane.expanded.expanded-narrow .wsl-clock-zone { display: none; }
     .vnc-pane.expanded.expanded-tiny .wsl-clock { padding: 0 7px; }
     .vnc-pane.expanded.expanded-tiny .embed-pill { display: none; }
@@ -3319,39 +3337,39 @@
       else window.open("http://127.0.0.1:6080/vnc_clean.html", "_blank");
     };
 
-    // ===== XINGYU View 顶栏：WSL 当前时间 + :99 内部窗口切换（浏览器 / Claude / 文件夹管理器） =====
+    // ===== XINGYU View 顶栏：WSL 当前时间 + 常驻应用入口（Google Chrome / Claude / 终端 / 文件管理器） =====
     const wslClockEl = document.getElementById("wslClock");
     const wslClockText = document.getElementById("wslClockText");
     const wslClockZone = document.getElementById("wslClockZone");
     const wslWinTabs = document.getElementById("wslWinTabs");
-    const WSL_WIN_ICONS = {
-      claude: '<span class="wsl-win-ico claude">✳</span>',
-      browser: '<span class="wsl-win-ico browser"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="8" r="5.4"/><path d="M2.7 8h10.6M8 2.6c2.2 1.8 2.2 9 0 10.8M8 2.6c-2.2 1.8-2.2 9 0 10.8"/></svg></span>',
-      folder: '<span class="wsl-win-ico folder"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M2 4.6h3.8l1.3 1.5H14v6.3H2z"/></svg></span>',
-      window: '<span class="wsl-win-ico window"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.3" y="3.1" width="11.4" height="9.8" rx="1.6"/><path d="M2.3 6.2h11.4"/></svg></span>',
-    };
+    const WSL_APPS = [
+      { key: "chrome", app: "chrome", label: "Google Chrome", icon: "/wsl-icons/google-chrome.png" },
+      { key: "claude", app: "claude", label: "Claude", icon: "/wsl-icons/claude.png" },
+      { key: "terminal", app: "terminal", label: "终端", icon: "/wsl-icons/terminal.png" },
+      { key: "files", app: "files", label: "文件管理器", icon: "/wsl-icons/files.png" },
+    ];
     let wslDesktopState = null;
     let wslClockBase = { nowMs: 0, recvAt: 0 };
     let wslLastWinSig = "";
     let wslDesktopFetching = false;
+    let wslBusy = false;
     let wslActivatingId = null;
+    let wslLaunchingKey = null;
 
-    function classifyWslWindow(w) {
-      const classes = Array.isArray(w.wmClass) ? w.wmClass.join(" ") : String(w.wmClass || "");
-      const cls = classes.toLowerCase();
-      const title = String(w.title || "").toLowerCase();
-      const hay = cls + " " + title;
-      if (/google-chrome|chromium|chrome|firefox|brave|microsoft-edge|msedge|vivaldi|opera/.test(cls)) {
-        return { key: "browser", label: "浏览器", icon: "browser", prio: 0 };
-      }
-      if (/anthropic\.claude|claude-desktop|claude desktop/.test(hay) || /\bclaude\b/.test(title)) {
-        return { key: "claude", label: "Claude", icon: "claude", prio: 1 };
-      }
-      if (/nautilus|thunar|pcmanfm|nemo|dolphin|org\.gnome\.nautilus|file ?manager/.test(hay) || /文件管理器/.test(title)) {
-        return { key: "files", label: "文件夹", icon: "folder", prio: 2 };
-      }
-      const raw = (Array.isArray(w.wmClass) && w.wmClass.length ? w.wmClass[w.wmClass.length - 1] : "") || w.title || "窗口";
-      return { key: "other", label: String(raw).slice(0, 24), icon: "window", prio: 3 };
+    function wslWindowClass(w) {
+      return (Array.isArray(w?.wmClass) ? w.wmClass.join(" ") : String(w?.wmClass || "")).toLowerCase();
+    }
+
+    function appWindows(app, wins) {
+      return (wins || []).filter((w) => {
+        const cls = wslWindowClass(w);
+        const title = String(w?.title || "");
+        if (app.key === "chrome") return /google-chrome|chromium/.test(cls);
+        if (app.key === "claude") return /anthropic\.claude|claude-desktop/.test(cls);
+        if (app.key === "terminal") return /xfce4-terminal|org\.xfce\.terminal|gnome-terminal|xterm/.test(cls);
+        if (app.key === "files") return /thunar|nautilus|pcmanfm|nemo|dolphin|org\.xfce\.thunar/.test(cls) || /文件管理器|file manager/i.test(title);
+        return false;
+      });
     }
 
     function wslNowMs() {
@@ -3384,42 +3402,35 @@
       wslClockEl.title = tip.join(" · ");
     }
 
-    function markWslActivating(id) {
-      if (!wslWinTabs) return;
-      wslWinTabs.querySelectorAll(".wsl-win-tab").forEach((btn) => {
-        btn.classList.toggle("activating", !!id && btn.dataset.wid === String(id));
-      });
-    }
-
     function renderWslWindows() {
       if (!wslWinTabs) return;
-      const rawWins = Array.isArray(wslDesktopState?.windows) ? wslDesktopState.windows.slice() : [];
-      const labeled = rawWins.map((w, i) => ({ w, meta: classifyWslWindow(w), order: i }));
-      labeled.sort((a, b) => a.meta.prio - b.meta.prio || a.order - b.order);
-      const sig = JSON.stringify(labeled.map((x) => [x.w.id, x.w.title, x.w.wmClass, !!x.w.active]));
+      const wins = Array.isArray(wslDesktopState?.windows) ? wslDesktopState.windows : [];
+      const states = WSL_APPS.map((app) => {
+        const matches = appWindows(app, wins);
+        return { app, matches, running: matches.length > 0, active: matches.some((w) => w.active) };
+      });
+      const sig = JSON.stringify({
+        activating: wslActivatingId || null,
+        launching: wslLaunchingKey || null,
+        apps: states.map((s) => [s.app.key, s.running, s.active, s.matches.map((w) => w.id)]),
+      });
       if (sig === wslLastWinSig) return;
       wslLastWinSig = sig;
       wslWinTabs.innerHTML = "";
-      if (!labeled.length) {
-        wslWinTabs.style.display = "none";
-        return;
-      }
       wslWinTabs.style.display = "flex";
-      const totals = {};
-      labeled.forEach((x) => { totals[x.meta.key] = (totals[x.meta.key] || 0) + 1; });
-      const seen = {};
-      for (const x of labeled) {
-        seen[x.meta.key] = (seen[x.meta.key] || 0) + 1;
-        const label = totals[x.meta.key] > 1 ? `${x.meta.label} ${seen[x.meta.key]}` : x.meta.label;
+      for (const st of states) {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "wsl-win-tab" + (x.w.active ? " active" : "") + (String(x.w.id) === String(wslActivatingId) ? " activating" : "");
-        btn.dataset.wid = String(x.w.id);
+        const activating = !!wslActivatingId && st.matches.some((w) => String(w.id) === String(wslActivatingId));
+        const launching = wslLaunchingKey === st.app.key;
+        btn.className = "wsl-win-tab" + (st.active ? " active" : "") + (st.running ? " running" : "") + (activating ? " activating" : "") + (launching ? " launching" : "");
+        btn.dataset.app = st.app.key;
         btn.setAttribute("role", "tab");
-        btn.setAttribute("aria-selected", x.w.active ? "true" : "false");
-        btn.title = `${x.meta.label}${x.w.title ? " · " + x.w.title : ""}\n点击切换到该窗口`;
-        btn.innerHTML = `${WSL_WIN_ICONS[x.meta.icon] || WSL_WIN_ICONS.window}<span class="wsl-win-label">${esc(label)}</span>`;
-        btn.addEventListener("click", () => activateWslWindow(x.w.id));
+        btn.setAttribute("aria-selected", st.active ? "true" : "false");
+        const countTip = st.matches.length > 1 ? `（${st.matches.length} 个窗口）` : "";
+        btn.title = st.running ? `${st.app.label}${countTip}\n点击切换到该窗口` : `${st.app.label}\n点击启动`;
+        btn.innerHTML = `<span class="wsl-win-ico"><img src="${st.app.icon}" alt="" draggable="false"></span><span class="wsl-win-label">${esc(st.app.label)}</span>`;
+        btn.addEventListener("click", () => onWslAppClick(st.app));
         wslWinTabs.appendChild(btn);
       }
     }
@@ -3447,10 +3458,27 @@
       }
     }
 
+    function onWslAppClick(app) {
+      if (wslBusy) return;
+      const wins = appWindows(app, wslDesktopState?.windows || []);
+      if (wins.length) {
+        let target = wins.find((w) => w.active) || wins[0];
+        if (wins.length > 1) {
+          const activeIdx = wins.findIndex((w) => w.active);
+          target = activeIdx >= 0 ? wins[(activeIdx + 1) % wins.length] : wins[0];
+        }
+        activateWslWindow(target.id);
+        return;
+      }
+      launchWslApp(app);
+    }
+
     async function activateWslWindow(id) {
-      if (wslActivatingId) return;
+      if (wslBusy) return;
+      wslBusy = true;
       wslActivatingId = String(id);
-      markWslActivating(wslActivatingId);
+      wslLastWinSig = "";
+      renderWslWindows();
       try {
         const r = await fetch("/api/x99-activate", {
           method: "POST",
@@ -3462,18 +3490,50 @@
         if (wslDesktopState && Array.isArray(wslDesktopState.windows)) {
           wslDesktopState.windows = wslDesktopState.windows.map((w) => ({ ...w, active: String(w.id) === String(id) }));
           wslDesktopState.active = String(id);
-          wslLastWinSig = "";
-          renderWslWindows();
         }
         setTimeout(fetchWslDesktop, 280);
       } catch (e) {
-        // 窗口可能刚被关闭：不污染顶部连接状态，立即刷新窗口列表把失效 tab 清掉
+        // 窗口可能刚被关闭：不污染顶部连接状态，立即刷新窗口列表
         console.warn("[wsl-window] activate failed:", e && e.message ? e.message : e);
-        wslLastWinSig = "";
         fetchWslDesktop();
       } finally {
+        wslBusy = false;
         wslActivatingId = null;
-        markWslActivating(null);
+        wslLastWinSig = "";
+        renderWslWindows();
+      }
+    }
+
+    async function launchWslApp(app) {
+      if (wslBusy) return;
+      wslBusy = true;
+      wslLaunchingKey = app.key;
+      wslLastWinSig = "";
+      renderWslWindows();
+      try {
+        const r = await fetch("/api/x99-launch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ app: app.app }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) throw new Error(d.error || "启动应用失败");
+        // 守护进程已经激活新窗口；等一轮轮询把新窗口纳入列表
+        for (let i = 0; i < 8; i++) {
+          await fetchWslDesktop();
+          const wins = appWindows(app, wslDesktopState?.windows || []);
+          if (wins.some((w) => w.active) || (d.id && wins.some((w) => String(w.id) === String(d.id)))) break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+      } catch (e) {
+        console.warn("[wsl-app] launch failed:", e && e.message ? e.message : e);
+        fetchWslDesktop();
+      } finally {
+        wslBusy = false;
+        wslLaunchingKey = null;
+        wslActivatingId = null;
+        wslLastWinSig = "";
+        renderWslWindows();
       }
     }
 

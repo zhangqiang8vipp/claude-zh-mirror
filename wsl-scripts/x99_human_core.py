@@ -383,6 +383,107 @@ def activate_window(wid):
     }
 
 
+_DESKTOP_APP_SPECS = {
+    "chrome": {
+        "cmd": ["/usr/bin/google-chrome-stable", "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble"],
+        "match": ("google-chrome", "chromium"),
+    },
+    "claude": {
+        "cmd": ["/usr/bin/claude-desktop", "--disable-gpu", "--password-store=gnome-libsecret", "--force-renderer-accessibility"],
+        "match": ("anthropic.claude", "claude-desktop"),
+    },
+    "terminal": {
+        "cmd": ["/usr/bin/xfce4-terminal", "--disable-server"],
+        "match": ("xfce4-terminal", "org.xfce.terminal", "gnome-terminal", "xterm"),
+    },
+    "files": {
+        "cmd": ["/usr/bin/thunar", "/home/claude"],
+        "match": ("thunar", "nautilus", "pcmanfm"),
+    },
+}
+
+
+def _desktop_env():
+    env = dict(os.environ)
+    for k in list(env.keys()):
+        if k.startswith("WSL") or k in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "PULSE_SERVER", "XDG_SESSION_TYPE"):
+            env.pop(k, None)
+    env.update({
+        "DISPLAY": DISPLAY,
+        "GDK_BACKEND": "x11",
+        "QT_QPA_PLATFORM": "xcb",
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": env.get("HOME") or "/home/claude",
+        "LANG": "en_US.UTF-8",
+        "LC_ALL": "en_US.UTF-8",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    })
+    return env
+
+
+def _app_windows(app_key, windows):
+    spec = _DESKTOP_APP_SPECS.get(app_key) or {}
+    needles = spec.get("match") or ()
+    out = []
+    for w in windows or []:
+        classes = " ".join(w.get("wmClass") or []) if isinstance(w.get("wmClass"), list) else str(w.get("wmClass") or "")
+        cls = classes.lower()
+        if any(n in cls for n in needles):
+            out.append(w)
+    return out
+
+
+def launch_app(app_key):
+    """Switch to an already-open app window, or launch the app on :99 and focus its new window."""
+    app_key = str(app_key or "").strip().lower()
+    spec = _DESKTOP_APP_SPECS.get(app_key)
+    if not spec:
+        return {"ok": False, "error": f"不支持的应用: {app_key}"}
+    existing = _app_windows(app_key, desktop_windows(force=True).get("windows"))
+    if existing:
+        # 如果该应用当前没有激活窗口，优先切到第一个/当前窗口
+        target = existing[0]
+        res = activate_window(target["id"])
+        if res.get("ok"):
+            res.update({"app": app_key, "already_running": True})
+            return res
+
+    log_path = f"/tmp/x99-launch-{app_key}.log"
+    try:
+        log = open(log_path, "ab")
+        proc = subprocess.Popen(
+            spec["cmd"],
+            env=_desktop_env(),
+            cwd="/home/claude",
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception as e:
+        return {"ok": False, "error": f"启动 {app_key} 失败: {e}"}
+
+    deadline = time.time() + 7.5
+    found = None
+    while time.time() < deadline:
+        time.sleep(0.25)
+        wins = desktop_windows(force=True).get("windows")
+        matches = [w for w in _app_windows(app_key, wins) if w["id"] != (existing[0]["id"] if existing else "")]
+        if matches:
+            found = matches[0]
+            break
+        if proc.poll() is not None and time.time() > deadline - 5.0:
+            # 进程退出后仍给已有单实例一点时间把窗口拉起来
+            pass
+    if not found:
+        return {"ok": False, "app": app_key, "error": f"{app_key} 已启动但窗口未出现（详见 {log_path}）", "pid": proc.pid}
+    res = activate_window(found["id"])
+    res.update({"app": app_key, "launched": True, "pid": proc.pid})
+    return res
+
+
 _MAIN_CACHE = {"win": None}
 
 

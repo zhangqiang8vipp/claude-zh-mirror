@@ -835,28 +835,40 @@ def _main_rect(main):
 
 
 _A11Y_MOD = None
+_A11Y_MOD_TRIED = False
 _COMPOSER_CACHE = {"ts": 0.0, "info": None}
+
+
+def _get_a11y_mod():
+    global _A11Y_MOD, _A11Y_MOD_TRIED
+    if _A11Y_MOD_TRIED:
+        return _A11Y_MOD
+    _A11Y_MOD_TRIED = True
+    try:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        for cand in (os.path.join(here, "x99-a11y.py"), "/usr/local/bin/x99-a11y.py"):
+            if os.path.exists(cand):
+                spec = importlib.util.spec_from_file_location("x99_a11y", cand)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _A11Y_MOD = mod
+                break
+    except Exception:
+        _A11Y_MOD = None
+    return _A11Y_MOD
+
 
 def _get_composer_info(force=False):
     """动态读取真实 Claude 输入框与遮挡弹层坐标；失败时返回 None 让调用方回退旧布局。"""
-    global _A11Y_MOD
     now = time.time()
     if not force and now - _COMPOSER_CACHE["ts"] < 0.8:
         return _COMPOSER_CACHE["info"]
     info = None
+    mod = _get_a11y_mod()
     try:
-        import importlib.util
-        if _A11Y_MOD is None:
-            here = os.path.dirname(os.path.abspath(__file__))
-            for cand in (os.path.join(here, "x99-a11y.py"), "/usr/local/bin/x99-a11y.py"):
-                if os.path.exists(cand):
-                    spec = importlib.util.spec_from_file_location("x99_a11y", cand)
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    _A11Y_MOD = mod
-                    break
-        if _A11Y_MOD is not None:
-            res = _A11Y_MOD.composer_info()
+        if mod is not None:
+            res = mod.composer_info()
             if res and res.get("ok"):
                 info = res
     except Exception:
@@ -864,6 +876,34 @@ def _get_composer_info(force=False):
     _COMPOSER_CACHE["ts"] = now
     _COMPOSER_CACHE["info"] = info
     return info
+
+
+def _focus_composer_via_a11y():
+    """让 Claude 的 AT-SPI 输入节点直接获得焦点，避免坐标点击落空。"""
+    mod = _get_a11y_mod()
+    if mod is None or not hasattr(mod, "focus_composer"):
+        return None
+    try:
+        res = mod.focus_composer()
+    except Exception:
+        return None
+    _COMPOSER_CACHE["ts"] = 0.0
+    _COMPOSER_CACHE["info"] = None
+    return res
+
+
+def _get_sidebar_target(title):
+    """用 AT-SPI 获取侧栏会话链接的实时矩形，替代固定 RECENTS 坐标。"""
+    mod = _get_a11y_mod()
+    if mod is None or not title or not hasattr(mod, "find_sidebar_target_by_title"):
+        return None
+    try:
+        target = mod.find_sidebar_target_by_title(title)
+        if target and isinstance(target.get("rect"), (list, tuple)) and len(target["rect"]) == 4:
+            return target
+    except Exception:
+        pass
+    return None
 
 
 def click_input_box(inp, rect=None):
@@ -875,6 +915,14 @@ def click_input_box(inp, rect=None):
         sleep_ms(rand_int(120, 190))
         info = _get_composer_info(force=True)
     if info and info.get("entry"):
+        if info.get("focused"):
+            return {"ok": True, "method": "already-focused", "entry": info["entry"]}
+        focus_res = _focus_composer_via_a11y()
+        if focus_res and focus_res.get("ok") and focus_res.get("focused"):
+            return {"ok": True, "method": "a11y-focus", "entry": focus_res.get("entry") or info["entry"]}
+        info = _get_composer_info(force=True) or info
+        if info and info.get("focused"):
+            return {"ok": True, "method": "a11y-focus", "entry": info["entry"]}
         ex, ey, ew, eh = info["entry"]
         sx, sy = inp.pointer()
         if ex - 10 <= sx <= ex + ew + 10 and ey - 10 <= sy <= ey + eh + 10:
@@ -883,11 +931,15 @@ def click_input_box(inp, rect=None):
         else:
             tx = ex + rand_float(0.22, 0.78) * ew
             ty = ey + rand_float(0.35, 0.65) * eh
-        return human_move_and_click(
+        res = human_move_and_click(
             inp, tx, ty,
-            target_width=max(90.0, min(180.0, float(ew) * 0.8)),
+            target_width=max(60.0, min(180.0, float(ew) * 0.8)),
             hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95),
         )
+        if isinstance(res, dict):
+            res.setdefault("method", "a11y-rect-click")
+            res.setdefault("entry", info["entry"])
+        return res
     # Fallback for the full-width chat layout when a11y is unavailable.
     wx, wy, ww, wh = rect or (0, 0, SCREEN_W, SCREEN_H)
     def px(v):
@@ -1244,6 +1296,27 @@ def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):
         sleep_ms(rand_int(38, 66))
 
         method = None
+        if title:
+            target = _get_sidebar_target(title)
+            if target and target.get("rect"):
+                x0, y0, tw, th = target["rect"]
+                x = int(round(x0 + float(tw) * random.uniform(0.25, 0.75)))
+                y = int(round(y0 + float(th) * random.uniform(0.35, 0.65)))
+                human_move_and_click(inp, x, y, target_width=max(40.0, min(180.0, float(tw) * 0.8)))
+                sleep_ms(rand_int(45, 85))
+                ok, now = wait_title(title, 2.6)
+                if ok:
+                    return {
+                        "ok": True,
+                        "method": "a11y-click",
+                        "title": now,
+                        "conversation": strip_title(now),
+                        "x": x,
+                        "y": y,
+                        "target": target,
+                    }
+                method = "a11y-click-miss"
+
         if index is not None and 0 <= index < visible:
             y = int(round(RECENTS_Y0 + index * RECENTS_DY)) + random.choice([-4, -2, 0, 2, 4])
             x = SIDEBAR_X + rand_int(-24, 24)
@@ -1252,7 +1325,7 @@ def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):
             ok, now = wait_title(title, 2.6)
             if ok:
                 return {"ok": True, "method": "click", "title": now, "conversation": strip_title(now), "x": x, "y": y}
-            method = "click-miss"
+            method = method or "click-miss"
 
         # fallback: Ctrl+K command/search dialog -> type title -> Enter
         if title:

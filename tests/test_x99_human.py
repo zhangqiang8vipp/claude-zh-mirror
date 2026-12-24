@@ -523,5 +523,93 @@ class DaemonLockRegressionTest(unittest.TestCase):
         self.mod.ACTION_LOCK.release()
 
 
+class A11yPriorityTest(unittest.TestCase):
+    """AT-SPI target rects must drive selection/focus before legacy fixed coordinates."""
+
+    def setUp(self):
+        self._orig_a11y_mod = core._A11Y_MOD
+        self._orig_a11y_tried = core._A11Y_MOD_TRIED
+        self._orig_composer_cache = dict(core._COMPOSER_CACHE)
+
+    def tearDown(self):
+        core._A11Y_MOD = self._orig_a11y_mod
+        core._A11Y_MOD_TRIED = self._orig_a11y_tried
+        core._COMPOSER_CACHE.clear()
+        core._COMPOSER_CACHE.update(self._orig_composer_cache)
+
+    def test_do_select_uses_atspi_sidebar_rect_before_fixed_index(self):
+        clicks = []
+        target = {"name": "Letter", "rect": [40, 425, 211, 30]}
+        main = {"id": "0x800002", "width": 1600, "height": 900, "name": "Letter — Claude"}
+        with mock.patch.object(core, "find_main", return_value=(main, [main])), \
+             mock.patch.object(core, "activate", return_value=True), \
+             mock.patch.object(core, "X99Input", return_value=FakeInput()), \
+             mock.patch.object(core, "_get_sidebar_target", return_value=target), \
+             mock.patch.object(core, "human_move_and_click", side_effect=lambda inp, x, y, **kw: clicks.append((x, y)) or {"ok": True}), \
+             mock.patch.object(core, "wait_title", return_value=(True, "Letter — Claude")), \
+             mock.patch.object(core, "sleep_ms", lambda ms: None), \
+             mock.patch.object(core, "_lock_ctx", mock.MagicMock()):
+            res = core.do_select("Letter", index=4)
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(res.get("method"), "a11y-click")
+        self.assertEqual(len(clicks), 1)
+        x, y = clicks[0]
+        self.assertTrue(40 <= x <= 251, (x, y))
+        self.assertTrue(425 <= y <= 455, (x, y))
+        self.assertEqual(res.get("target"), target)
+
+    def test_click_input_box_prefers_atspi_grab_focus(self):
+        info = {"ok": True, "entry": [624, 832, 578, 20], "focused": False, "menu": None}
+        focused = {"ok": True, "focused": True, "entry": info["entry"], "method": "a11y-focus"}
+        with mock.patch.object(core, "_get_composer_info", return_value=info), \
+             mock.patch.object(core, "_focus_composer_via_a11y", return_value=focused), \
+             mock.patch.object(core, "human_move_and_click",
+                               side_effect=AssertionError("must not click when AT-SPI focus succeeds")):
+            res = core.click_input_box(FakeInput())
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(res.get("method"), "a11y-focus")
+        self.assertEqual(res.get("entry"), info["entry"])
+
+    def test_click_input_box_falls_back_to_a11y_rect_click(self):
+        info = {"ok": True, "entry": [624, 832, 578, 20], "focused": False, "menu": None}
+        clicks = []
+        with mock.patch.object(core, "_get_composer_info", side_effect=[info, info]), \
+             mock.patch.object(core, "_focus_composer_via_a11y", return_value={"ok": False, "focused": False}), \
+             mock.patch.object(core, "sleep_ms", lambda ms: None), \
+             mock.patch.object(core, "human_move_and_click",
+                               side_effect=lambda inp, x, y, **kw: clicks.append((x, y)) or {"ok": True}):
+            res = core.click_input_box(FakeInput())
+        self.assertTrue(res.get("ok"), res)
+        self.assertEqual(res.get("method"), "a11y-rect-click")
+        self.assertEqual(len(clicks), 1)
+        x, y = clicks[0]
+        self.assertTrue(624 <= x <= 1202, (x, y))
+        self.assertTrue(832 <= y <= 852, (x, y))
+
+    def test_get_sidebar_target_accepts_module_target_rect(self):
+        fake_mod = mock.Mock()
+        fake_mod.find_sidebar_target_by_title.return_value = {"name": "Letter", "rect": [40, 425, 211, 30]}
+        with mock.patch.object(core, "_get_a11y_mod", return_value=fake_mod):
+            target = core._get_sidebar_target("Letter")
+        self.assertEqual(target["rect"], [40, 425, 211, 30])
+        fake_mod.find_sidebar_target_by_title.assert_called_once_with("Letter")
+
+    def test_a11y_find_sidebar_target_exact_and_partial(self):
+        spec = importlib.util.spec_from_file_location("x99_a11y_under_test", SCRIPTS / "x99-a11y.py")
+        a11y = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(a11y)
+        targets = [
+            {"name": "Your first chat with Claude", "rect": [1, 1, 10, 10]},
+            {"name": "Letter", "rect": [40, 425, 211, 30]},
+        ]
+        with mock.patch.object(a11y, "collect_sidebar_targets", return_value=targets):
+            exact = a11y.find_sidebar_target(None, "Letter")
+            partial = a11y.find_sidebar_target(None, "Your first chat")
+            missing = a11y.find_sidebar_target(None, "No such conversation")
+        self.assertEqual(exact["rect"], [40, 425, 211, 30])
+        self.assertEqual(partial["name"], "Your first chat with Claude")
+        self.assertIsNone(missing)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

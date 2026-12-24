@@ -8,7 +8,7 @@ const readline = require("readline");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
-const { controlHealth, controlSelect, controlNew, controlType, isControlUnavailable } = require("./x99-control-client");
+const { controlHealth, controlSelect, controlNew, controlType, controlDesktop, controlActivate, isControlUnavailable } = require("./x99-control-client");
 
 const PORT = Number(process.env.PORT || 18765);
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -3976,6 +3976,40 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ ok: false, error: e.message, messages: [] }));
       }
     }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/x99-desktop") {
+    try {
+      const d = await controlDesktop(3500);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify(d));
+    } catch (e) {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify({ ok: false, error: e.message, windows: [] }));
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-activate") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsed = {};
+        try { parsed = JSON.parse(body || "{}"); } catch {}
+        const id = String(parsed.id || "").trim();
+        if (!id) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "缺少窗口 id" }));
+        }
+        const d = await controlActivate(id, 6000);
+        res.writeHead(d && d.ok ? 200 : 404, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify(d || { ok: false, error: "切换窗口失败" }));
+      } catch (e) {
+        res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
   }
 
   if (req.method === "GET" && url.pathname === "/api/live-ocr") {

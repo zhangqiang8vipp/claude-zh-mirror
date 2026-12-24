@@ -9,6 +9,8 @@ typing. All actions are serialized by a single lock.
 Endpoints:
   GET  /health
   GET  /status
+  GET  /desktop   -> WSL clock + openbox window list (for XINGYU View top bar)
+  POST /activate  {"id": "0x..."} -> switch/focus a :99 window
   POST /select  {"title":..., "index":0, "uuid":...}
   POST /new     {}
   POST /type    {"text":"...", "baseDelay":38, "autoSend":true, "clickInput":true}
@@ -76,12 +78,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, payload)
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
+        if self.path == "/desktop":
+            try:
+                payload = core.desktop_info()
+                return self._send(200, payload)
+            except Exception as e:
+                return self._send(500, {"ok": False, "error": str(e), "windows": []})
         self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
         data = self._read_json()
         t0 = time.perf_counter()
         try:
+            if self.path == "/activate":
+                wid = str(data.get("id") or "").strip()
+                if not wid:
+                    return self._send(400, {"ok": False, "error": "缺少窗口 id"})
+                with ACTION_LOCK:
+                    res = core.activate_window(wid)
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 404, res)
+
             if self.path == "/select":
                 title = str(data.get("title") or "")
                 index = data.get("index")

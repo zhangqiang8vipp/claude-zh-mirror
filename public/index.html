@@ -1956,6 +1956,91 @@
       color: #8B929E;
       background: rgba(255, 255, 255, .02);
     }
+    /* WSL 当前时间 + 内部窗口切换（浏览器 / Claude / 文件夹管理器） */
+    .vnc-pane .wsl-bar-center {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      margin-left: 4px;
+    }
+    .vnc-pane .wsl-clock {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid #2B2E36;
+      background: rgba(255, 255, 255, .025);
+      color: #C8CED8;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: .25px;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .vnc-pane .wsl-clock-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #4ADE80;
+      box-shadow: 0 0 0 3px rgba(74, 222, 128, .10);
+      flex-shrink: 0;
+    }
+    .vnc-pane .wsl-clock.offline .wsl-clock-dot { background: #8B929E; box-shadow: none; }
+    .vnc-pane .wsl-clock-zone { color: #7E8693; font-size: 9.5px; letter-spacing: .35px; }
+    .vnc-pane .wsl-win-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      padding: 1px 0;
+    }
+    .vnc-pane .wsl-win-tabs::-webkit-scrollbar { display: none; }
+    .vnc-pane .wsl-win-tab {
+      height: 26px;
+      flex: 0 0 auto;
+      max-width: 152px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: #A7AEBA;
+      font-family: inherit;
+      font-size: 11.5px;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background .15s, color .15s, border-color .15s, opacity .15s;
+    }
+    .vnc-pane .wsl-win-tab:hover { background: #23252C; color: #F0F2F5; }
+    .vnc-pane .wsl-win-tab.active { background: #252831; border-color: #3A3E49; color: #F4F6F8; }
+    .vnc-pane .wsl-win-tab.activating { opacity: .58; }
+    .vnc-pane .wsl-win-tab .wsl-win-ico {
+      width: 14px;
+      height: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: currentColor;
+    }
+    .vnc-pane .wsl-win-tab .wsl-win-ico svg { width: 13px; height: 13px; display: block; }
+    .vnc-pane .wsl-win-tab .wsl-win-ico.claude { color: #E07A5F; font-size: 13px; font-weight: 700; line-height: 1; }
+    .vnc-pane .wsl-win-tab .wsl-win-label { overflow: hidden; text-overflow: ellipsis; }
+    .vnc-pane.expanded.expanded-narrow .wsl-clock-zone { display: none; }
+    .vnc-pane.expanded.expanded-tiny .wsl-clock { padding: 0 7px; }
+    .vnc-pane.expanded.expanded-tiny .embed-pill { display: none; }
     /* 大屏模式不再铺满窗口：默认 1600px 给 1:1 画面，拖中间分隔栏可连续调整宽度 */
     .vnc-pane.expanded {
       --expanded-vnc-w: 1600px;
@@ -2233,6 +2318,10 @@
       <div class="vnc-bar">
         <span class="vnc-expanded-brand"><span class="vnc-spark">✳</span><b>XINGYU</b><span class="sub">View</span><span class="embed-pill">后台屏 :99 · 1600×900</span></span>
         <span class="vnc-label">🖥️ <span class="vnc-label-text">后台屏 </span>:99</span>
+        <div class="wsl-bar-center">
+          <span id="wslClock" class="wsl-clock" title="WSL 当前时间"><span class="wsl-clock-dot"></span><span id="wslClockText">--:--:--</span><span id="wslClockZone" class="wsl-clock-zone"></span></span>
+          <div id="wslWinTabs" class="wsl-win-tabs" role="tablist" aria-label="WSL 窗口切换"></div>
+        </div>
         <div class="vnc-actions">
           <button id="vncExpandBtn" class="vnc-icon-btn" type="button" title="展开为 1600×900 大屏（保留翻译区）" aria-label="展开或还原大屏">⛶</button>
           <button id="liveOcrBtn" class="vnc-icon-btn" type="button" title="实时中文原位置覆盖（OCR）" aria-label="实时中文原位置覆盖">译</button>
@@ -3229,6 +3318,172 @@
       if (hasNativeShellHost) window.chrome.webview.postMessage({ type: "open-viewer" });
       else window.open("http://127.0.0.1:6080/vnc_clean.html", "_blank");
     };
+
+    // ===== XINGYU View 顶栏：WSL 当前时间 + :99 内部窗口切换（浏览器 / Claude / 文件夹管理器） =====
+    const wslClockEl = document.getElementById("wslClock");
+    const wslClockText = document.getElementById("wslClockText");
+    const wslClockZone = document.getElementById("wslClockZone");
+    const wslWinTabs = document.getElementById("wslWinTabs");
+    const WSL_WIN_ICONS = {
+      claude: '<span class="wsl-win-ico claude">✳</span>',
+      browser: '<span class="wsl-win-ico browser"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><circle cx="8" cy="8" r="5.4"/><path d="M2.7 8h10.6M8 2.6c2.2 1.8 2.2 9 0 10.8M8 2.6c-2.2 1.8-2.2 9 0 10.8"/></svg></span>',
+      folder: '<span class="wsl-win-ico folder"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M2 4.6h3.8l1.3 1.5H14v6.3H2z"/></svg></span>',
+      window: '<span class="wsl-win-ico window"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.3" y="3.1" width="11.4" height="9.8" rx="1.6"/><path d="M2.3 6.2h11.4"/></svg></span>',
+    };
+    let wslDesktopState = null;
+    let wslClockBase = { nowMs: 0, recvAt: 0 };
+    let wslLastWinSig = "";
+    let wslDesktopFetching = false;
+    let wslActivatingId = null;
+
+    function classifyWslWindow(w) {
+      const classes = Array.isArray(w.wmClass) ? w.wmClass.join(" ") : String(w.wmClass || "");
+      const cls = classes.toLowerCase();
+      const title = String(w.title || "").toLowerCase();
+      const hay = cls + " " + title;
+      if (/google-chrome|chromium|chrome|firefox|brave|microsoft-edge|msedge|vivaldi|opera/.test(cls)) {
+        return { key: "browser", label: "浏览器", icon: "browser", prio: 0 };
+      }
+      if (/anthropic\.claude|claude-desktop|claude desktop/.test(hay) || /\bclaude\b/.test(title)) {
+        return { key: "claude", label: "Claude", icon: "claude", prio: 1 };
+      }
+      if (/nautilus|thunar|pcmanfm|nemo|dolphin|org\.gnome\.nautilus|file ?manager/.test(hay) || /文件管理器/.test(title)) {
+        return { key: "files", label: "文件夹", icon: "folder", prio: 2 };
+      }
+      const raw = (Array.isArray(w.wmClass) && w.wmClass.length ? w.wmClass[w.wmClass.length - 1] : "") || w.title || "窗口";
+      return { key: "other", label: String(raw).slice(0, 24), icon: "window", prio: 3 };
+    }
+
+    function wslNowMs() {
+      if (!wslClockBase.nowMs) return Date.now();
+      return wslClockBase.nowMs + (Date.now() - wslClockBase.recvAt);
+    }
+
+    function renderWslClock() {
+      if (!wslClockEl || !wslClockText) return;
+      const st = wslDesktopState;
+      let text = "";
+      if (st && st.tz) {
+        try {
+          text = new Intl.DateTimeFormat("zh-CN", {
+            timeZone: st.tz,
+            hourCycle: "h23",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }).format(new Date(wslNowMs()));
+        } catch {}
+      }
+      if (!text) text = (st && st.time) || "--:--:--";
+      wslClockText.textContent = text;
+      if (wslClockZone) wslClockZone.textContent = (st && st.tzAbbr) || "";
+      wslClockEl.classList.toggle("offline", !(st && st.ok));
+      const tip = ["WSL 当前时间"];
+      if (st && st.tz) tip.push(st.tz);
+      if (st && st.date) tip.push(st.date);
+      wslClockEl.title = tip.join(" · ");
+    }
+
+    function markWslActivating(id) {
+      if (!wslWinTabs) return;
+      wslWinTabs.querySelectorAll(".wsl-win-tab").forEach((btn) => {
+        btn.classList.toggle("activating", !!id && btn.dataset.wid === String(id));
+      });
+    }
+
+    function renderWslWindows() {
+      if (!wslWinTabs) return;
+      const rawWins = Array.isArray(wslDesktopState?.windows) ? wslDesktopState.windows.slice() : [];
+      const labeled = rawWins.map((w, i) => ({ w, meta: classifyWslWindow(w), order: i }));
+      labeled.sort((a, b) => a.meta.prio - b.meta.prio || a.order - b.order);
+      const sig = JSON.stringify(labeled.map((x) => [x.w.id, x.w.title, x.w.wmClass, !!x.w.active]));
+      if (sig === wslLastWinSig) return;
+      wslLastWinSig = sig;
+      wslWinTabs.innerHTML = "";
+      if (!labeled.length) {
+        wslWinTabs.style.display = "none";
+        return;
+      }
+      wslWinTabs.style.display = "flex";
+      const totals = {};
+      labeled.forEach((x) => { totals[x.meta.key] = (totals[x.meta.key] || 0) + 1; });
+      const seen = {};
+      for (const x of labeled) {
+        seen[x.meta.key] = (seen[x.meta.key] || 0) + 1;
+        const label = totals[x.meta.key] > 1 ? `${x.meta.label} ${seen[x.meta.key]}` : x.meta.label;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "wsl-win-tab" + (x.w.active ? " active" : "") + (String(x.w.id) === String(wslActivatingId) ? " activating" : "");
+        btn.dataset.wid = String(x.w.id);
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("aria-selected", x.w.active ? "true" : "false");
+        btn.title = `${x.meta.label}${x.w.title ? " · " + x.w.title : ""}\n点击切换到该窗口`;
+        btn.innerHTML = `${WSL_WIN_ICONS[x.meta.icon] || WSL_WIN_ICONS.window}<span class="wsl-win-label">${esc(label)}</span>`;
+        btn.addEventListener("click", () => activateWslWindow(x.w.id));
+        wslWinTabs.appendChild(btn);
+      }
+    }
+
+    async function fetchWslDesktop() {
+      if (wslDesktopFetching) return;
+      wslDesktopFetching = true;
+      try {
+        const r = await fetch("/api/x99-desktop", { cache: "no-store" });
+        const d = await r.json().catch(() => null);
+        if (d && d.ok !== false) {
+          if (d.nowMs) {
+            wslClockBase.nowMs = d.nowMs;
+            wslClockBase.recvAt = Date.now();
+          }
+          wslDesktopState = d;
+          renderWslClock();
+          renderWslWindows();
+        } else {
+          if (!wslDesktopState) wslDesktopState = { ok: false, windows: [] };
+          wslClockEl.classList.add("offline");
+        }
+      } catch {} finally {
+        wslDesktopFetching = false;
+      }
+    }
+
+    async function activateWslWindow(id) {
+      if (wslActivatingId) return;
+      wslActivatingId = String(id);
+      markWslActivating(wslActivatingId);
+      try {
+        const r = await fetch("/api/x99-activate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: String(id) }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) throw new Error(d.error || "切换窗口失败");
+        if (wslDesktopState && Array.isArray(wslDesktopState.windows)) {
+          wslDesktopState.windows = wslDesktopState.windows.map((w) => ({ ...w, active: String(w.id) === String(id) }));
+          wslDesktopState.active = String(id);
+          wslLastWinSig = "";
+          renderWslWindows();
+        }
+        setTimeout(fetchWslDesktop, 280);
+      } catch (e) {
+        // 窗口可能刚被关闭：不污染顶部连接状态，立即刷新窗口列表把失效 tab 清掉
+        console.warn("[wsl-window] activate failed:", e && e.message ? e.message : e);
+        wslLastWinSig = "";
+        fetchWslDesktop();
+      } finally {
+        wslActivatingId = null;
+        markWslActivating(null);
+      }
+    }
+
+    if (wslClockEl) {
+      fetchWslDesktop();
+      setInterval(() => { if (!document.hidden) fetchWslDesktop(); }, 2500);
+      setInterval(renderWslClock, 500);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) fetchWslDesktop(); });
+    }
+
     if (hasNativeShellHost) {
       window.chrome.webview.addEventListener("message", (ev) => {
         const msg = ev.data || {};

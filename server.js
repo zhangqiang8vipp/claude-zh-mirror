@@ -667,8 +667,38 @@ function blocksHaveZhServer(blocks) {
   });
 }
 
+const TABLE_ZH_VERSION = 2;
+const TABLE_CELL_ZH_PRESETS = new Map([
+  ["model", "模型"],
+  ["top level", "最高档位"],
+  ["score at top", "最高档得分"],
+  ["score at high", "高思考档得分"],
+]);
+const TABLE_LEVEL_ZH = new Map([
+  ["xhigh", "超高"],
+  ["high", "高"],
+  ["medium", "中"],
+  ["low", "低"],
+  ["minimal", "极低"],
+]);
+const TABLE_MODEL_NAME_RE = /\b(?:Gemini|Claude|ChatGPT|GPT(?:-\d[\w.-]*)?|Grok|Llama|Mistral|DeepSeek|Qwen|Kimi|GLM|Phi|Sonnet|Opus|Haiku|o[134](?:-mini)?)\b/i;
+
+function tableCellPresetZh(text) {
+  const raw = String(text == null ? "" : text).trim().replace(/\s+/g, " ");
+  if (!raw) return "";
+  const key = raw.toLowerCase();
+  if (TABLE_CELL_ZH_PRESETS.has(key)) return TABLE_CELL_ZH_PRESETS.get(key);
+  if (TABLE_LEVEL_ZH.has(key)) return TABLE_LEVEL_ZH.get(key);
+  // 型号/产品专名不送机翻：Gemini 4 Neon / Gemini Helium 等保持原样，避免出现“霓虹色 / 双子座氦”。
+  if (!/[\u4e00-\u9fff]/.test(raw) && TABLE_MODEL_NAME_RE.test(raw) && !/[.!?]\s/.test(raw)) return raw;
+  return null;
+}
+
 function blocksNeedTableRepair(rawEn, blocks) {
-  return rawHasMarkdownTable(rawEn) && !(Array.isArray(blocks) && blocks.some((b) => b && b.type === "table"));
+  if (!rawHasMarkdownTable(rawEn)) return false;
+  const tables = (Array.isArray(blocks) ? blocks : []).filter((b) => b && b.type === "table");
+  if (!tables.length) return true;
+  return tables.some((b) => b.zhVersion !== TABLE_ZH_VERSION);
 }
 
 function blocksFullyTranslatedServer(blocks) {
@@ -2932,7 +2962,11 @@ async function translateBlocks(blocks) {
       }
     } else if (b.type === "table") {
       eachTableBlockCells(b, (cell) => {
-        if (cell.body && !shouldSkipIncomingTranslation(cell.body)) { refs.push({ obj: cell, key: "zhBody" }); queue.push(cell.body); }
+        if (!cell.body) { cell.zhBody = ""; return; }
+        // 表头/型号/思考档位走本地词表，其余单元格才送翻译引擎
+        const preset = tableCellPresetZh(cell.body);
+        if (preset !== null) { cell.zhBody = preset; return; }
+        if (!shouldSkipIncomingTranslation(cell.body)) { refs.push({ obj: cell, key: "zhBody" }); queue.push(cell.body); }
       });
     } else {
       if (b.lead && !shouldSkipIncomingTranslation(b.lead)) { refs.push({ obj: b, key: "zhLead" }); queue.push(b.lead); }
@@ -2941,6 +2975,9 @@ async function translateBlocks(blocks) {
   }
   const results = await translateBatch(queue, "zh-CN");
   refs.forEach((r, idx) => { r.obj[r.key] = normalizeZhLinkSyntax(results[idx] || ""); });
+  for (const b of blocks) {
+    if (b && b.type === "table") b.zhVersion = TABLE_ZH_VERSION;
+  }
   return blocks;
 }
 

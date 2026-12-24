@@ -4517,7 +4517,8 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/env-init") {
-    setStatus("generating", "正在一键初始化 / 修复 WSL 后台环境...");
+    const syncOnly = String(url.searchParams.get("mode") || "full").toLowerCase() === "sync";
+    setStatus("generating", syncOnly ? "正在快速同步 WSL 脚本..." : "正在一键初始化 / 修复 WSL 后台环境...");
     // WSL 已禁用 /mnt 自动挂载：把 wsl-scripts 经 stdin 的 tar 流送进 WSL 临时目录，不再依赖盘符路径
     const scriptsWin = path.join(__dirname, "wsl-scripts");
     const scriptsDir = "/tmp/env-init";
@@ -4554,14 +4555,18 @@ const server = http.createServer(async (req, res) => {
     initSteps.push(
       `if [ -f ${gcWrapper} ]; then tr -d '\\r' < ${gcWrapper} > /tmp/google-chrome-wsl && sudo mv /tmp/google-chrome-wsl /usr/local/bin/google-chrome-wsl && sudo chmod +x /usr/local/bin/google-chrome-wsl; fi`,
       `if [ -f ${gcDesktop} ]; then mkdir -p /home/claude/.local/share/applications && tr -d '\\r' < ${gcDesktop} > /home/claude/.local/share/applications/google-chrome.desktop; fi`,
-      `if [ -f ${tint2Cfg} ]; then mkdir -p /home/claude/.config/tint2 && tr -d '\\r' < ${tint2Cfg} > /home/claude/.config/tint2/tint2rc; fi`,
-      "if ! dpkg -s tint2 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tint2; fi"
+      `if [ -f ${tint2Cfg} ]; then mkdir -p /home/claude/.config/tint2 && tr -d '\\r' < ${tint2Cfg} > /home/claude/.config/tint2/tint2rc; fi`
     );
+    if (!syncOnly) {
+      initSteps.push("if ! dpkg -s tint2 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tint2; fi");
+    }
     initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
-    initSteps.push("if ! python3 -c 'import gi; gi.require_version(\"Atspi\", \"2.0\")' >/dev/null 2>&1 || ! dpkg -s libatk-adaptor >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-gi gir1.2-atspi-2.0 libatk-adaptor at-spi2-core; fi");
-    initSteps.push("if ! dpkg -s fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf; fi");
-    initSteps.push("fc-cache -f >/dev/null 2>&1 || true");
-    initSteps.push("systemctl --user daemon-reload >/dev/null 2>&1 || true; systemctl --user enable --now speech-dispatcher.socket >/dev/null 2>&1 || true");
+    if (!syncOnly) {
+      initSteps.push("if ! python3 -c 'import gi; gi.require_version(\"Atspi\", \"2.0\")' >/dev/null 2>&1 || ! dpkg -s libatk-adaptor >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-gi gir1.2-atspi-2.0 libatk-adaptor at-spi2-core; fi");
+      initSteps.push("if ! dpkg -s fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fonts-noto-color-emoji speech-dispatcher espeak-ng fonts-noto-core fonts-ubuntu fonts-cantarell fonts-freefont-ttf; fi");
+      initSteps.push("fc-cache -f >/dev/null 2>&1 || true");
+      initSteps.push("systemctl --user daemon-reload >/dev/null 2>&1 || true; systemctl --user enable --now speech-dispatcher.socket >/dev/null 2>&1 || true");
+    }
     const tplSrc = shQ(`${scriptsDir}/claude-copy-tpl.png`);
     initSteps.push(
       `if [ -f ${tplSrc} ]; then sudo cp ${tplSrc} /usr/local/share/claude-copy-tpl.png; fi`
@@ -4572,8 +4577,10 @@ const server = http.createServer(async (req, res) => {
         `if [ -f ${unitSrc} ]; then tr -d '\\r' < ${unitSrc} > /tmp/${u} && sudo mv /tmp/${u} /etc/systemd/system/${u}; fi`
       );
     }
+    if (!syncOnly) {
+      initSteps.push("sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true");
+    }
     initSteps.push(
-      "sudo apt-mark hold novnc python3-novnc >/dev/null 2>&1 || true",
       "sudo systemctl daemon-reload",
       "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control",
       "echo INIT_DONE"
@@ -4589,15 +4596,15 @@ const server = http.createServer(async (req, res) => {
       }))
       .then(({ stdout, stderr }) => {
         startClipboardWatcher();
-        setStatus("connected", "环境初始化 / 修复完成！");
+        setStatus("connected", syncOnly ? "WSL 脚本同步完成！" : "环境初始化 / 修复完成！");
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, out: (stdout || "").trim(), err: (stderr || "").trim() }));
+        res.end(JSON.stringify({ ok: true, mode: syncOnly ? "sync" : "full", out: (stdout || "").trim(), err: (stderr || "").trim() }));
       })
       .catch((err) => {
         startClipboardWatcher();
-        setStatus("error", `初始化 / 修复部分异常: ${(err?.stderr || err?.message || "").slice(0, 80)}`);
+        setStatus("error", `${syncOnly ? "同步脚本" : "初始化 / 修复"}部分异常: ${(err?.stderr || err?.message || "").slice(0, 80)}`);
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: false, out: (err?.stdout || "").trim(), err: (err?.stderr || err?.message || "").trim() }));
+        res.end(JSON.stringify({ ok: false, mode: syncOnly ? "sync" : "full", out: (err?.stdout || "").trim(), err: (err?.stderr || err?.message || "").trim() }));
       });
     return;
   }

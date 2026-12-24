@@ -13,17 +13,17 @@ import time
 import numpy as np
 from PIL import Image
 
-W, H = 1280, 960
-MAIN_X0, MAIN_X1 = 300, 1200      # 主对话列（排除左侧栏 x<290 与右侧滚动条）
-VIEW_Y0, VIEW_Y1 = 46, 868        # 对话滚动视口（顶栏分隔线 y=44 之下、输入框 y=872 之上）
+W, H = 1600, 900
+MAIN_X0, MAIN_X1 = 270, 1320      # 主对话列（排除左侧栏 x<256 与右侧滚动条）
+VIEW_Y0, VIEW_Y1 = 46, 816        # 对话滚动视口（顶栏分隔线 y=44 之下、输入框 y=820 之上）
 ENV99 = {"DISPLAY": ":99", "PATH": "/usr/bin:/bin"}
 TPL_PATH = "/usr/local/share/claude-copy-tpl.png"
 
-TICKS_PER_STEP = 4                # 实测滚轮 1 格 = 120px；每次上滚 4 格 ≈ 480px，和 816px 视口保留 ~330px 重叠
+TICKS_PER_STEP = 4                # 实测滚轮 1 格 = 120px；每次上滚 4 格 ≈ 480px，和 770px 视口保留 ~290px 重叠
 MAX_FRAMES = 8                    # 最多拼接屏数（约 6 屏正文，裁后高度约 4000px）
 INK_TH = 30                       # 与页面背景的通道差阈值（深/浅主题通用）
 MUTED_RATIO = 0.78                # 对比度低于正文 78% 的文本行视为 UI 次要文字（时间戳/思考条/按钮行）
-BUBBLE_LEFT = 480                 # 用户消息气泡右对齐，左边缘 x≈526；代码块等容器左对齐 x≈405-430
+BUBBLE_LEFT = 660                 # 用户消息气泡右对齐，左边缘 x≈910；代码块等容器左对齐 x≈590-600
 FOOTER_TOL = 10
 
 # ---------------------------------------------------------------- X11 抓屏
@@ -486,7 +486,7 @@ def save_crop(canvas, r, out_path):
 
 def old_fallback(rgb, out_path):
     """极端情况兜底：保持旧版单屏固定裁剪逻辑。"""
-    crop = rgb.astype(np.float32)[72:845, 270:1215, :]
+    crop = rgb.astype(np.float32)[60:800, 270:1320, :]
     gray = (0.114 * crop[:, :, 0] + 0.587 * crop[:, :, 1] + 0.299 * crop[:, :, 2]).astype(np.uint8)
     if float(np.median(gray)) < 120.0:
         gray = 255 - gray
@@ -499,7 +499,7 @@ def main():
     orig_mouse = get_mouse()
     rgb = None
     try:
-        xdo("mousemove", "640", "450")
+        xdo("mousemove", "900", "450")
         time.sleep(0.12)
         bottom_full = scroll_to_bottom()
         if bottom_full is None:

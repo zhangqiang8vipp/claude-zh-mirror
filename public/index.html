@@ -2580,7 +2580,7 @@
   <div id="envModalMask" class="modal-mask">
     <div class="modal" style="width: 680px; overflow: visible;">
       <h2>🩺 环境体检与一键初始化 / 修复</h2>
-      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理与端口暴露、Claude 三域出口/TLS、DNS 与 IPv6 防泄漏、WSL Chrome 指纹/WebGL/WebRTC/语音、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。「初始化」和「修复」共用同一个幂等流程：已有环境不会重装，只补齐缺失依赖、同步脚本并重启异常服务。</p>
+      <p class="desc">实时检测 WSL2 纯美区指纹、mihomo 代理与端口暴露、Claude 三域出口/TLS、DNS 与 IPv6 防泄漏、WSL Chrome 指纹/WebGL/WebRTC/语音、后台屏 :99、XFixes 内存监听与翻译渠道是否全部就绪。「初始化 / 修复」复用同一个幂等流程：已有环境不会重装，只补齐缺失依赖、同步脚本并重启异常服务；「仅同步脚本」跳过 apt 依赖检查，只更新 WSL 脚本与 systemd 单元并重载服务，日常改动更快。</p>
       <div id="envSummary" class="env-summary">
         <span>正在体检环境...</span>
         <span id="envScore">-- / --</span>
@@ -2601,6 +2601,7 @@
           <span class="env-footer-spacer"></span>
           <button id="closeEnvModal" class="icon-btn env-ghost-btn" type="button">关闭</button>
           <button id="recheckEnvBtn" class="icon-btn" type="button">🔄 重检</button>
+          <button id="syncScriptsBtn" class="icon-btn" type="button" title="快速同步：只把 wsl-scripts 与 systemd 单元送进 WSL 并重载服务，不检查/安装 apt 依赖">📦 仅同步脚本</button>
           <button id="autoInitEnvBtn" class="icon-btn btn-primary" type="button" title="幂等的初始化 / 修复流程：同步 WSL 脚本、补齐依赖、启用并启动服务">⚡ 一键初始化 / 修复</button>
         </div>
       </div>
@@ -5413,6 +5414,7 @@
     const envSummary = document.getElementById("envSummary");
     const envList = document.getElementById("envList");
     const recheckEnvBtn = document.getElementById("recheckEnvBtn");
+    const syncScriptsBtn = document.getElementById("syncScriptsBtn");
     const autoInitEnvBtn = document.getElementById("autoInitEnvBtn");
     const closeEnvModal = document.getElementById("closeEnvModal");
     const openChromeNormalBtn = document.getElementById("openChromeNormalBtn");
@@ -5498,22 +5500,37 @@
     closeEnvModal.onclick = () => envModalMask.classList.remove("open");
     envModalMask.onclick = (e) => { if (e.target === envModalMask) envModalMask.classList.remove("open"); };
     recheckEnvBtn.onclick = () => runEnvCheck(true);
-    autoInitEnvBtn.onclick = async () => {
+    autoInitEnvBtn.onclick = () => runEnvInit("full");
+    syncScriptsBtn.onclick = () => runEnvInit("sync");
+
+    async function runEnvInit(mode) {
+      const isSync = mode === "sync";
       autoInitEnvBtn.disabled = true;
+      syncScriptsBtn.disabled = true;
       recheckEnvBtn.disabled = true;
-      autoInitEnvBtn.textContent = "⏳ 正在初始化 / 修复...";
-      envSummary.innerHTML = '<span>⚡ 正在同步 WSL 脚本、补齐依赖、启用 Linger 并启动 mihomo / VNC :99 / XFixes 服务...</span><span>执行中</span>';
+      if (isSync) {
+        syncScriptsBtn.textContent = "⏳ 正在同步脚本...";
+        envSummary.innerHTML = '<span>📦 正在把 wsl-scripts 与 systemd 单元送进 WSL 并重载服务（不跑 apt 检查）...</span><span>执行中</span>';
+      } else {
+        autoInitEnvBtn.textContent = "⏳ 正在初始化 / 修复...";
+        envSummary.innerHTML = '<span>⚡ 正在同步 WSL 脚本、补齐依赖、启用 Linger 并启动 mihomo / VNC :99 / XFixes 服务...</span><span>执行中</span>';
+      }
       try {
-        await fetch("/api/env-init", { method: "POST" });
-        await new Promise((r) => setTimeout(r, 1500));
+        const res = await (await fetch(`/api/env-init${isSync ? "?mode=sync" : ""}`, { method: "POST" })).json();
+        if (!res.ok) throw new Error(res.err || "执行失败");
+        await new Promise((r) => setTimeout(r, isSync ? 500 : 1500));
         await runEnvCheck(false);
-        connectVncWhenReady("环境初始化 / 修复完成，正在连接后台屏 :99...");
+        if (!isSync) connectVncWhenReady("环境初始化 / 修复完成，正在连接后台屏 :99...");
+      } catch (e) {
+        envSummary.innerHTML = `<span style="color:#C53030;">❌ ${esc(e.message)}</span><span>失败</span>`;
       } finally {
         autoInitEnvBtn.disabled = false;
+        syncScriptsBtn.disabled = false;
         recheckEnvBtn.disabled = false;
+        syncScriptsBtn.textContent = "📦 仅同步脚本";
         autoInitEnvBtn.textContent = "⚡ 一键初始化 / 修复";
       }
-    };
+    }
 
     const deviceResetBtn = document.getElementById("deviceResetBtn");
     const deviceResetModalMask = document.getElementById("deviceResetModalMask");
@@ -5527,6 +5544,7 @@
       deviceResetBtn.disabled = true;
       confirmDeviceReset.disabled = true;
       recheckEnvBtn.disabled = true;
+      syncScriptsBtn.disabled = true;
       autoInitEnvBtn.disabled = true;
       deviceResetBtn.textContent = "⏳ 正在重置身份...";
       envSummary.innerHTML = '<span>🆔 正在重置为独立设备：更换 hostname / machine-id，清空登录态、Chrome 资料与聊天缓存，重启 WSL 服务...</span><span>执行中</span>';
@@ -5547,6 +5565,7 @@
         deviceResetBtn.disabled = false;
         confirmDeviceReset.disabled = false;
         recheckEnvBtn.disabled = false;
+        syncScriptsBtn.disabled = false;
         autoInitEnvBtn.disabled = false;
         deviceResetBtn.textContent = "🆔 独立成第二台";
       }

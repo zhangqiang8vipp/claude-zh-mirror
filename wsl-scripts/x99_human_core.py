@@ -22,6 +22,7 @@ import math
 import os
 import random
 import subprocess
+import threading
 import time
 import datetime
 import urllib.request
@@ -434,7 +435,27 @@ def _app_windows(app_key, windows):
     return out
 
 
+_APP_LAUNCH_LOCKS = {}
+_APP_LAUNCH_LOCKS_GUARD = threading.Lock()
+
+
+def _app_launch_lock(app_key):
+    with _APP_LAUNCH_LOCKS_GUARD:
+        lock = _APP_LAUNCH_LOCKS.get(app_key)
+        if lock is None:
+            lock = threading.Lock()
+            _APP_LAUNCH_LOCKS[app_key] = lock
+        return lock
+
+
 def launch_app(app_key):
+    """Serialize launches per app so rapid double-clicks never spawn duplicate windows."""
+    key = str(app_key or "").strip().lower()
+    with _app_launch_lock(key):
+        return _launch_app_locked(key)
+
+
+def _launch_app_locked(app_key):
     """Switch to an already-open app window, or launch the app on :99 and focus its new window."""
     app_key = str(app_key or "").strip().lower()
     spec = _DESKTOP_APP_SPECS.get(app_key)

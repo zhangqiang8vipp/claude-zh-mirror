@@ -136,14 +136,24 @@ def find_landmark(root, name):
 
 
 def find_document_title(frame):
-    best = ""
+    """返回当前会话标题；页面里可能同时存在根文档（标题仅 "Claude"）和具体会话文档，
+    应优先取带具体标题的 document web 节点，避免误用根文档的通用名。"""
+    candidates = []
     for node in iter_nodes(frame, 3000):
         if role_of(node) == "document web":
-            nm = name_of(node)
+            nm = (name_of(node) or "").strip()
             if nm and "claude" in nm.lower():
-                best = nm
-                break
-    return best
+                candidates.append(nm)
+    for nm in candidates:
+        specific = strip_title(nm)
+        if specific and specific.lower() != "claude":
+            return nm
+    frame_name = (name_of(frame) or "").strip()
+    if frame_name and "claude" in frame_name.lower():
+        specific = strip_title(frame_name)
+        if specific and specific.lower() != "claude":
+            return frame_name
+    return candidates[0] if candidates else ""
 
 
 def collect_sidebar_links(frame):

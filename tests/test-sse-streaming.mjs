@@ -122,7 +122,7 @@ class CdpClient {
   }
 }
 
-async function waitFor(fn, timeoutMs = 12000, intervalMs = 200) {
+async function waitFor(fn, timeoutMs = 12000, intervalMs = 200, label = "") {
   const deadline = Date.now() + timeoutMs;
   let lastErr = null;
   while (Date.now() < deadline) {
@@ -134,7 +134,7 @@ async function waitFor(fn, timeoutMs = 12000, intervalMs = 200) {
     }
     await sleep(intervalMs);
   }
-  throw lastErr || new Error("waitFor timeout");
+  throw lastErr || new Error(`waitFor timeout${label ? `: ${label}` : ""}`);
 }
 
 async function main() {
@@ -161,7 +161,7 @@ async function main() {
     const target = await waitFor(async () => {
       const list = await fetchJson(`http://127.0.0.1:${debugPort}/json/list`, 2000);
       return list.find((x) => x.type === "page" && x.webSocketDebuggerUrl) || null;
-    }, 10000, 200);
+    }, 10000, 200, "CDP page target");
 
     cdp = new CdpClient(target.webSocketDebuggerUrl);
     await cdp.connect();
@@ -183,15 +183,32 @@ async function main() {
     });
     await cdp.send("Page.navigate", { url: `${BASE}/` });
 
-    await waitFor(async () => {
-      const ready = await cdp.evalValue(`(() => {
-        const es = window.__testEventSources && window.__testEventSources.length;
-        const active = document.querySelector('.session-item.active[data-uuid]');
-        const nodes = document.querySelectorAll('#chatList > .msg-user, #chatList > .msg-assistant');
-        return !!(es && active && nodes.length > 0 && !document.querySelector('.msg-assistant.streaming'));
-      })()`);
-      return ready;
-    }, 15000, 250);
+    try {
+      await waitFor(async () => {
+        const ready = await cdp.evalValue(`(() => {
+          const es = window.__testEventSources && window.__testEventSources.length;
+          const active = document.querySelector('.session-item.active[data-uuid]');
+          const nodes = document.querySelectorAll('#chatList > .msg-user, #chatList > .msg-assistant');
+          return !!(es && active && nodes.length > 0 && !document.querySelector('.msg-assistant.streaming'));
+        })()`);
+        return ready;
+      }, 15000, 250, "page ready (EventSource + active session + messages)");
+    } catch (e) {
+      const diag = await cdp.evalValue(`(() => ({
+        url: location.href,
+        title: document.title,
+        readyState: document.readyState,
+        es: (window.__testEventSources || []).length,
+        activeCount: document.querySelectorAll('.session-item.active[data-uuid]').length,
+        sessionCount: document.querySelectorAll('.session-item[data-uuid]').length,
+        chatList: !!document.getElementById('chatList'),
+        msgNodes: document.querySelectorAll('#chatList > .msg-user, #chatList > .msg-assistant').length,
+        streaming: document.querySelectorAll('.msg-assistant.streaming').length,
+        bodyText: (document.body?.innerText || '').slice(0, 240),
+      }))()`);
+      console.error("READY_DIAG:", JSON.stringify(diag));
+      throw e;
+    }
 
     const result = await cdp.evalValue(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

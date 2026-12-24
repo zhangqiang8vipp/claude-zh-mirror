@@ -622,7 +622,22 @@ function mergeMessagesPreservingLocal(oldMessages, newMessages) {
   const old = Array.isArray(oldMessages) ? oldMessages : [];
   return (newMessages || []).map((m, i) => {
     const o = old[i];
-    if (!o || o.role !== m.role || normalizeComparable(msgComparableText(o)) !== normalizeComparable(msgComparableText(m))) return m;
+    if (!o || o.role !== m.role) return m;
+    if (normalizeComparable(msgComparableText(o)) !== normalizeComparable(msgComparableText(m))) {
+      // 同一位置仍然是用户消息，但新快照丢了中文原文（Pasted 折叠/AT-SPI 只读到可视片段）：
+      // 保留本地已记录的中文 + 完整英文，避免回显被英文片段覆盖。
+      if (m.role === "user" && userHasZhTranslation(o) && !userHasZhTranslation(m)) {
+        const oldKey = normalizeOutgoingUserKey(msgComparableText(o));
+        const newKey = normalizeOutgoingUserKey(msgComparableText(m));
+        const related = !newKey || /pasted/i.test(newKey) || (
+          oldKey.length >= 24 && newKey.length >= 24 && (oldKey.includes(newKey) || newKey.includes(oldKey))
+        );
+        if (related) {
+          return { ...m, id: o.id || m.id, zhText: o.zhText, enText: o.enText || m.enText, ts: o.ts || m.ts };
+        }
+      }
+      return m;
+    }
     if (m.role === "assistant" && blocksHaveZhServer(o.blocks)) {
       return { ...m, id: o.id || m.id, blocks: o.blocks, rawEn: o.rawEn || m.rawEn, ts: o.ts || m.ts };
     }
@@ -689,21 +704,26 @@ function rememberPendingLocalUserMessage(msg) {
 
 function attachPendingLocalUserMessages(messages, uuid) {
   const now = Date.now();
-  const present = new Set(
+  const presentKeys = [...new Set(
     (messages || [])
       .filter((m) => m && m.role === "user")
       .map((m) => normalizeOutgoingUserKey(msgComparableText(m)))
       .filter(Boolean)
-  );
+  )];
+  const alreadyPresent = (key) => {
+    if (!key || presentKeys.includes(key)) return true;
+    if (key.length < 60) return false;
+    return presentKeys.some((k) => k.length >= 60 && (k.includes(key) || key.includes(k)));
+  };
   for (let i = pendingLocalUserMessages.length - 1; i >= 0; i--) {
     const p = pendingLocalUserMessages[i];
-    if (present.has(p.key) || now - p.ts > PENDING_LOCAL_USER_TTL) pendingLocalUserMessages.splice(i, 1);
+    if (alreadyPresent(p.key) || now - p.ts > PENDING_LOCAL_USER_TTL) pendingLocalUserMessages.splice(i, 1);
   }
   for (const p of pendingLocalUserMessages) {
     if (p.uuid && uuid && p.uuid !== uuid) continue;
-    if (present.has(p.key)) continue;
+    if (alreadyPresent(p.key)) continue;
     messages.push({ id: p.id, role: "user", zhText: p.zhText, enText: p.enText || "", ts: p.ts, history: true, pending: true });
-    present.add(p.key);
+    presentKeys.push(p.key);
   }
   return messages;
 }
@@ -726,7 +746,23 @@ function rememberOutgoingUserMessage(msg, persist = true) {
 function findOutgoingUserTranslation(rawText) {
   const key = normalizeOutgoingUserKey(rawText);
   if (!key) return null;
-  return outgoingUserMessageMap.get(key) || null;
+  const exact = outgoingUserMessageMap.get(key);
+  if (exact) return exact;
+  // 长消息在 Claude 桌面里会被折叠成 Pasted 附件，AT-SPI 只能读到当前可视的一小段连续文本。
+  // 用归一化后的包含关系找回原始中文与完整英文，避免远端快照把中文原文覆盖成英文片段。
+  if (key.length < 24) return null;
+  let best = null;
+  let bestDiff = Infinity;
+  for (const [enKey, hit] of outgoingUserMessageMap) {
+    if (!enKey || enKey.length < 24) continue;
+    if (!(enKey.includes(key) || key.includes(enKey))) continue;
+    const diff = Math.abs(enKey.length - key.length);
+    if (diff < bestDiff) {
+      best = { enKey, hit };
+      bestDiff = diff;
+    }
+  }
+  return best ? best.hit : null;
 }
 
 function applyOutgoingUserTranslation(m) {
@@ -2048,7 +2084,13 @@ function mentionsExplicitCountry(text) {
 }
 
 function englishAddedCountry(source, out) {
-  return !mentionsExplicitCountry(source) && EXPLICIT_COUNTRY_EN_RE.test(String(out || ""));
+  if (mentionsExplicitCountry(source)) return false;
+  let probe = String(out || "");
+  // “中英文混排 / 中文界面”里的 Chinese 是语言而不是国家，不能因此把整篇译文的保真守卫判为失败。
+  if (/(?:中文|汉语|华语|华文|中英|中英文|简体|繁体)/.test(String(source || ""))) {
+    probe = probe.replace(/\bChinese\b/gi, " ");
+  }
+  return EXPLICIT_COUNTRY_EN_RE.test(probe) || /(^|[^A-Za-z])US([^A-Za-z]|$)/.test(probe);
 }
 
 function chineseAddedCountry(source, out) {
@@ -2129,7 +2171,11 @@ async function callSingleLLMProvider(provider, text, targetLang) {
   });
   if (!res.ok) throw new Error(`${provider.name}/${m.id} HTTP ${res.status}`);
   const data = await res.json();
-  const out = (data.choices?.[0]?.message?.content || "").trim();
+  const choice = data.choices?.[0];
+  if (choice?.finish_reason === "length") {
+    throw new Error(`${provider.name}/${m.id} output truncated (finish_reason=length)`);
+  }
+  const out = (choice?.message?.content || "").trim();
   if (!out) throw new Error(`${provider.name}/${m.id} empty content`);
   if (targetLang === "en" && englishAddedCountry(text, out)) {
     throw new Error(`${provider.name}/${m.id} geo-fidelity violation: output added an unmentioned country`);
@@ -2207,7 +2253,11 @@ async function callLLMRaw(systemPrompt, userText, cfg, temp = 0.08) {
       });
       if (!res.ok) throw new Error(`${prov.name}/${m.id} HTTP ${res.status}`);
       const data = await res.json();
-      const out = (data.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+      const choice = data.choices?.[0];
+      if (choice?.finish_reason === "length") {
+        throw new Error(`${prov.name}/${m.id} output truncated (finish_reason=length)`);
+      }
+      const out = (choice?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
       if (!out) throw new Error(`${prov.name}/${m.id} empty content`);
       return out;
     } catch (e) {
@@ -2464,27 +2514,89 @@ async function runMachineTranslationChain(text, targetLang, cfg) {
   throw new Error("All machine translation engines failed");
 }
 
-async function translateToEnglishWithGeoGuard(text, cfg) {
+// Split long markdown/prompt text at line boundaries (never inside an unclosed code fence)
+// so a single LLM request can never hit its output-token cap and silently truncate the tail.
+function splitLongTextForLlm(text, maxChars = 2800) {
+  const src = String(text || "").replace(/\r\n/g, "\n");
+  if (src.length <= maxChars) return [src];
+  const lines = src.split("\n");
+  const chunks = [];
+  let cur = [];
+  let curLen = 0;
+  let inFence = false;
+  const flush = () => {
+    if (!cur.length) return;
+    const chunk = cur.join("\n");
+    if (chunk.trim()) chunks.push(chunk);
+    cur = [];
+    curLen = 0;
+  };
+  for (const line of lines) {
+    const isFence = /^\s*```/.test(line);
+    if (!inFence && cur.length && curLen + line.length + 1 > maxChars) flush();
+    cur.push(line);
+    curLen += line.length + 1;
+    if (isFence) inFence = !inFence;
+    if (!inFence && curLen >= maxChars) flush();
+  }
+  flush();
+  // A single oversized code block / paragraph still must be split so no call exceeds the cap.
+  const out = [];
+  for (const ch of chunks) {
+    if (ch.length <= maxChars * 1.8) {
+      out.push(ch);
+      continue;
+    }
+    const parts = ch.split(/(?<=[.!?;。？！；])\s+|\n+/);
+    let buf = "";
+    for (const p of parts) {
+      if (!p) continue;
+      if (buf.length && buf.length + p.length + 1 > maxChars) {
+        out.push(buf);
+        buf = "";
+      }
+      buf = buf ? `${buf} ${p}` : p;
+    }
+    if (buf.trim()) out.push(buf);
+  }
+  return out.length ? out : [src];
+}
+
+async function translateEnglishChunkGuarded(text, cfg) {
+  const src = String(text || "").trim();
+  if (!src) return "";
+  if (!/[\u4e00-\u9fff]/.test(src)) return src;
   // 1) 正常美式改写；若模型擅自补国家则视为失败并尝试下一个 provider
   try {
-    const out = await translateWithLLMPool(text, "en", cfg);
-    if (!englishAddedCountry(text, out)) return out;
-    console.warn(`[geo-guard] LLM 输出擅自加入原文没有的国家，已拒绝: ${out.slice(0, 100)}`);
+    const out = await translateWithLLMPool(src, "en", cfg);
+    if (!englishAddedCountry(src, out)) return out;
+    console.warn(`[geo-guard] LLM 输出擅自加入原文没有的国家，已拒绝: ${String(out || "").slice(0, 100)}`);
   } catch (e) { console.warn("[llm-pool->en failed]", e.message); }
   // 2) 严格地理保真提示词重试一次
   try {
-    const out = await callLLMRaw(STRICT_GEO_EN_PROMPT, text, cfg, 0.05);
-    if (out && !englishAddedCountry(text, out)) return out.trim();
+    const out = await callLLMRaw(STRICT_GEO_EN_PROMPT, src, cfg, 0.05);
+    if (out && !englishAddedCountry(src, out)) return out.trim();
     console.warn(`[geo-guard] 严格重试仍加入国家，已拒绝: ${String(out || "").slice(0, 100)}`);
   } catch (e) { console.warn("[geo-guard retry failed]", e.message); }
   // 3) 机器翻译兜底，同样检查国家保真
   try {
-    const out = await runMachineTranslationChain(text, "en", cfg);
-    if (out && !englishAddedCountry(text, out)) return out.trim();
+    const out = await runMachineTranslationChain(src, "en", cfg);
+    if (out && !englishAddedCountry(src, out)) return out.trim();
     console.warn(`[geo-guard] MT 输出擅自加入国家，已拒绝: ${String(out || "").slice(0, 100)}`);
   } catch (e) { console.warn("[mt->en failed]", e.message); }
   // 4) 宁可保留原文，也不擅自把“国内”翻成某个具体国家
-  return text;
+  return src;
+}
+
+async function translateToEnglishWithGeoGuard(text, cfg) {
+  const src = String(text || "");
+  if (src.length <= 2800) return await translateEnglishChunkGuarded(src, cfg);
+  const chunks = splitLongTextForLlm(src, 2800);
+  const outs = [];
+  for (const ch of chunks) {
+    outs.push(await translateEnglishChunkGuarded(ch, cfg));
+  }
+  return outs.filter((s) => s && s.trim()).join("\n\n").trim();
 }
 
 async function translateText(text, targetLang = "zh-CN") {
@@ -2600,7 +2712,7 @@ function triggerBgX99AutoCopy(mode = "wait") {
 async function rewriteOutgoingSmart(rawText, preferFreeMt = false) {
   const { enText } = await smartPartialToEnglish(
     rawText,
-    { loadConfig, translateText, callLLMRaw, runMachineTranslationChain, setStatus },
+    { loadConfig, translateText, callLLMRaw, runMachineTranslationChain, englishAddedCountry, setStatus },
     { preferFreeMt }
   );
   if (englishAddedCountry(rawText, enText)) {

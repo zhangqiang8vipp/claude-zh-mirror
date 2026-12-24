@@ -152,19 +152,28 @@ async function translateSpansBatch(spans, deps, opts = {}) {
 
   const translateChunkWithLlm = async (chunk) => {
     const SEP = "\n[99420]\n";
+    const geoCheck = (src, out) => !!(deps.englishAddedCountry && deps.englishAddedCountry(src, out));
+    const singleSys = [
+      "Rewrite this single Chinese item into natural, concise American English as written by a US software engineer.",
+      "CRITICAL GEOGRAPHY RULE: Never add any country, region, nationality, or demonym that is not explicitly present in the source. 国内 -> domestic, 国外 -> overseas/abroad.",
+      "Preserve inline code (`...`), identifiers, file paths, numbers, and CLI flags verbatim.",
+      "Output ONLY the rewritten English item."
+    ].join("\n");
     const sys = [
       "Rewrite each item separated by [99420] into natural, concise American English as written by a US software engineer.",
       "Rules:",
       "- Keep the exact same number of [99420] separators in the exact order.",
+      "- Never add any country, region, nationality, or demonym that is not explicitly present in that item.",
       "- Preserve inline code (`...`), identifiers, file paths, numbers, and CLI flags verbatim.",
-      "- Output ONLY the rewritten English items.",
+      "- Output ONLY the rewritten English items."
     ].join("\n");
     try {
       llmCalls++;
       const out = await deps.callLLMRaw(sys, chunk.join(SEP), cfg, 0.15);
       const parts = out.split(/\s*\[99420\]\s*/);
       if (parts.length === chunk.length) {
-        return parts.map((p) => p.trim());
+        const cleanParts = parts.map((p) => p.trim());
+        if (cleanParts.every((p, i) => p && !geoCheck(chunk[i], p))) return cleanParts;
       }
     } catch {}
     // Fallback to single item or free MT
@@ -172,7 +181,9 @@ async function translateSpansBatch(spans, deps, opts = {}) {
     for (const item of chunk) {
       try {
         llmCalls++;
-        res.push(await deps.callLLMRaw(sys.replace("separated by [99420]", ""), item, cfg, 0.15));
+        const val = await deps.callLLMRaw(singleSys, item, cfg, 0.15);
+        if (geoCheck(item, val)) throw new Error("geo-fidelity violation");
+        res.push(val);
       } catch {
         mtCalls++;
         try {

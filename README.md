@@ -75,7 +75,7 @@ wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launc
   - `agent-bridge.js` / `x99-control-client.js`：Agent 串行调度与 WSL 常驻拟人控制服务客户端（daemon 不可用时自动回退）；
   - `partial-translate.js`：规则级局部提取与原位拼接翻译；
   - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持右侧会话列表/历史切换、noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
-  - `desktop-shell/Program.cs` → `app/ClaudeZH.exe`：原生 WebView2 桌面壳（三屏自适应、托盘、全局快捷键、环境体检），`app/` 为构建产物不入库；
+  - `desktop-shell/Program.cs` + `XingyuViewer.cs` → `app/ClaudeZH.exe`：原生 WebView2 桌面壳（三屏自适应、托盘、全局快捷键、环境体检；内置 XINGYU View :99 交互窗口，主界面 🪟 或 `ClaudeZH.exe --viewer` 同进程秒开，`app/` 为构建产物不入库）；
   - `ClipWatch.cs` → `clip-watch.exe`（约 12 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
   - `TypeClaude.cs` → `type-claude.exe`（约 10.5 KB）：前台 WSLg 模式备用拟人打字器（带前台焦点安全锁）；
   - `ocr-tool/ocr_rapid.py` + `ocr-tool/.venv`：RapidOCR（PP-OCRv6 ONNX）离线识别与段落/长图切片重建，`.venv` 不入库；

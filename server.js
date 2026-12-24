@@ -2729,10 +2729,10 @@ const NATIVE_VNC_TARGET = "127.0.0.1::5999";
 
 // 现代版独立查看器（WebView2 + noVNC）：原生 Windows 进程、圆角暗色工具栏、自由缩放、支持全屏。
 function findModernVncViewer() {
+  // XINGYU View 已并入 ClaudeZH.exe：传 --viewer 会唤醒同进程窗口（不再启动第二个 exe）
   const candidates = [
-    process.env.MIRROR_MODERN_VIEWER,
-    path.join(__dirname, "app", "viewer", "MirrorViewer.exe"),
-    path.join(__dirname, "app", "MirrorViewer.exe"),
+    process.env.MIRROR_DESKTOP_SHELL,
+    path.join(__dirname, "app", "ClaudeZH.exe"),
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p)) || "";
 }
@@ -4188,8 +4188,9 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // 在 Windows 桌面打开原生交互查看窗口，直连 WSL :99 的 5999 端口；
-  // 优先使用现代版 XINGYU View（独立 WebView2 进程，样式现代、可自由缩放/全屏），TightVNC/TigerVNC 作为兜底。
+  // 打开 XINGYU View 交互查看窗口，直连 WSL :99 的 5999 端口；
+  // XINGYU View 已内置在 ClaudeZH.exe 同一进程里（--viewer 唤醒/打开），不再需要第二个程序。
+  // TightVNC/TigerVNC 仅作为旧环境兜底。
   async function handleOpenNativeVncViewer(req, res) {
     try {
       const modern = findModernVncViewer();
@@ -4197,20 +4198,18 @@ const server = http.createServer(async (req, res) => {
         if (!(await isTcpPortOpen("127.0.0.1", 5999))) {
           throw new Error("WSL 后台屏 :99 未就绪（127.0.0.1:5999 无法连接）");
         }
-        const already = await isProcessRunning("MirrorViewer.exe");
-        if (!already) {
-          // 切换到现代查看器时，关掉旧的 TightVNC/TigerVNC 窗口，避免同时显示两个 :99。
-          for (const legacy of ["tvnviewer.exe", "vncviewer.exe"]) {
-            execFile("taskkill.exe", ["/IM", legacy, "/F"], { windowsHide: true, timeout: 2500 }, () => {});
-          }
-          execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
+        const already = await isProcessRunning("ClaudeZH.exe");
+        // 确保旧式 VNC 窗口不残留，避免同时显示两个 :99
+        for (const legacy of ["tvnviewer.exe", "vncviewer.exe", "MirrorViewer.exe"]) {
+          execFile("taskkill.exe", ["/IM", legacy, "/F"], { windowsHide: true, timeout: 2500 }, () => {});
         }
-        const child = spawn(modern, [], { detached: true, stdio: "ignore", windowsHide: false });
+        execFile("wsl.exe", ["-d", "claude", "--", "pkill", "-f", "[x]tigervncviewer.*5999"], { windowsHide: true, timeout: 3000 }, () => {});
+        const child = spawn(modern, ["--viewer"], { detached: true, stdio: "ignore", windowsHide: false });
         child.on("error", () => {});
         child.unref();
-        setStatus("connected", already ? "XINGYU View 已在前台（直连 :99）" : "已打开 XINGYU View 现代查看窗口（直连 :99）");
+        setStatus("connected", already ? "XINGYU View 已唤醒（内置于 Claude ZH，直连 :99）" : "已打开 Claude ZH 与 XINGYU View（直连 :99）");
         res.writeHead(200, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ ok: true, alreadyRunning: already, interactive: true, mode: "xingyu-modern-viewer", kind: "xingyu-view", target: NATIVE_VNC_TARGET }));
+        return res.end(JSON.stringify({ ok: true, alreadyRunning: already, embedded: true, interactive: true, mode: "xingyu-embedded-viewer", kind: "xingyu-view", target: NATIVE_VNC_TARGET }));
       }
       const viewer = findWindowsVncViewer();
       if (!viewer) {

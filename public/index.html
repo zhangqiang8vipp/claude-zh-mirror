@@ -2898,17 +2898,42 @@
     function esc(str) {
       return (str || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
     }
+    // 去掉自动识别 URL 时误吞进的句末标点 / 不成对右括号，避免点击或复制链接带出中文句子
+    function trimLinkUrlTail(raw) {
+      let u = String(raw || "");
+      const stripable = ".,;:!?'\"";
+      while (u.length) {
+        const ch = u[u.length - 1];
+        if (stripable.includes(ch)) {
+          if (ch === ";" && /&(?:amp|lt|gt|quot|#39);$/.test(u)) break;
+          u = u.slice(0, -1);
+          continue;
+        }
+        if (ch === ")" && ((u.match(/\(/g) || []).length < (u.match(/\)/g) || []).length)) { u = u.slice(0, -1); continue; }
+        if (ch === "]" && ((u.match(/\[/g) || []).length < (u.match(/\]/g) || []).length)) { u = u.slice(0, -1); continue; }
+        break;
+      }
+      return u;
+    }
+    const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(((?:https?:\/\/)(?:[^\s()<>]+|\([^\s()<>]*\))+)\)/g;
+    const AUTO_URL_RE = /(^|[^"'>])(https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)/g;
+    const LINK_STYLE = 'target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;"';
     function formatInline(str) {
       const normalized = String(str)
         .replace(/［([^］]+)］\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
+        .replace(/【([^】]+)】\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
         .replace(/\[([^\]]+)\]\s*（\s*(https?:\/\/[^）\s]+)\s*）/g, "[$1]($2)")
         .replace(/［([^］]+)］\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
+        .replace(/【([^】]+)】\s*\(\s*(https?:\/\/[^)\s]+)\s*\)/g, "[$1]($2)")
         .replace(/（\s*(https?:\/\/[^）\s]+)\s*）/g, "($1)");
       return esc(normalized)
         .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;">$1</a>')
-        .replace(/(^|[^"'>])(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener" style="color:#C66444;text-decoration:underline;text-underline-offset:2px;">$2</a>');
+        .replace(MARKDOWN_LINK_RE, (m, label, href) => `<a href="${trimLinkUrlTail(href)}" ${LINK_STYLE}>${label}</a>`)
+        .replace(AUTO_URL_RE, (m, prefix, rawUrl) => {
+          const href = trimLinkUrlTail(rawUrl);
+          return `${prefix}<a href="${href}" ${LINK_STYLE}>${href}</a>`;
+        });
     }
 
     function blocksHaveZh(blocks) {

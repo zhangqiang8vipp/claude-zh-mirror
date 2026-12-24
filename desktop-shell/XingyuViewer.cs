@@ -5,18 +5,15 @@ using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace XingyuView;
+namespace ClaudeZH;
 
-static class Native
+static class XingyuNative
 {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")]
@@ -32,18 +29,6 @@ static class Native
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    public static void FocusExisting()
-    {
-        IntPtr h = IntPtr.Zero;
-        for (int i = 0; i < 20 && h == IntPtr.Zero; i++)
-        {
-            h = FindWindow(null, "XINGYU View");
-            if (h == IntPtr.Zero) Thread.Sleep(150);
-        }
-        if (h == IntPtr.Zero) return;
-        FocusWindow(h);
-    }
-
     public static void FocusWindow(IntPtr h)
     {
         ShowWindow(h, 9);
@@ -53,30 +38,7 @@ static class Native
     }
 }
 
-static class Program
-{
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    static extern void SetCurrentProcessExplicitAppUserModelID(string AppID);
-
-    [STAThread]
-    static void Main()
-    {
-        try { SetCurrentProcessExplicitAppUserModelID("Xingyu.Viewer.App"); } catch { }
-        bool createdNew;
-        using var mutex = new Mutex(true, "Local\\XingyuView_SingleInstance", out createdNew);
-        if (!createdNew)
-        {
-            Native.FocusExisting();
-            return;
-        }
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new ViewerForm());
-    }
-}
-
-class DarkColorTable : ProfessionalColorTable
+class XingyuDarkColorTable : ProfessionalColorTable
 {
     static readonly Color Bg = Color.FromArgb(24, 25, 29);
     static readonly Color Border = Color.FromArgb(50, 54, 62);
@@ -95,7 +57,7 @@ class DarkColorTable : ProfessionalColorTable
 }
 
 // 40px 自绘极简标题栏：橙色品牌标记 + 标题 + 连接状态小圆点 + 三个现代窗口按钮（最小化/最大化/关闭）。
-class TitleBar : Control
+class XingyuTitleBar : Control
 {
     public event Action? MinimizeClicked;
     public event Action? MaximizeClicked;
@@ -104,10 +66,27 @@ class TitleBar : Control
 
     static readonly Color Orange = Color.FromArgb(224, 122, 95);
     static readonly Color TextHi = Color.FromArgb(236, 238, 242);
+    static readonly Color TextSub = Color.FromArgb(150, 157, 168);
     static readonly Color IconBase = Color.FromArgb(174, 180, 191);
     static readonly Color IconHover = Color.FromArgb(240, 242, 245);
     static readonly Color HoverBg = Color.FromArgb(35, 37, 44);
     static readonly Color PressBg = Color.FromArgb(45, 48, 57);
+    static readonly Color CloseHover = Color.FromArgb(217, 58, 64);
+    static readonly Color ClosePress = Color.FromArgb(190, 45, 52);
+    static readonly Color BgTop = Color.FromArgb(22, 23, 27);
+    static readonly Color BgBottom = Color.FromArgb(17, 18, 21);
+
+    static readonly SolidBrush TextHiBrush = new(TextHi);
+    static readonly SolidBrush TextSubBrush = new(TextSub);
+    static readonly SolidBrush IconBaseBrush = new(IconBase);
+    static readonly SolidBrush IconHoverBrush = new(IconHover);
+    static readonly SolidBrush WhiteBrush = new(Color.White);
+    static readonly StringFormat TitleFormat = new(StringFormat.GenericTypographic)
+    {
+        Alignment = StringAlignment.Near,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip
+    };
 
     readonly Font _fTitle = new("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Point);
     readonly Font _fTitleLight = new("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
@@ -116,14 +95,26 @@ class TitleBar : Control
     int _hover = -1, _down = -1;
     readonly Rectangle[] _rects = new Rectangle[3];
 
-    public TitleBar()
+    public XingyuTitleBar()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        BackColor = Color.FromArgb(18, 19, 22);
+        BackColor = BgBottom;
     }
 
-    public void SetState(string state) { _state = state ?? "connecting"; Invalidate(); }
-    public void SetMaximized(bool max) { if (_maximized != max) { _maximized = max; Invalidate(); } }
+    public void SetState(string state)
+    {
+        state ??= "connecting";
+        if (_state == state) return;
+        _state = state;
+        Invalidate();
+    }
+
+    public void SetMaximized(bool max)
+    {
+        if (_maximized == max) return;
+        _maximized = max;
+        Invalidate();
+    }
 
     void ComputeRects()
     {
@@ -150,36 +141,31 @@ class TitleBar : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-        // 顶部极轻的渐变，避免死黑一块
-        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height),
-                   Color.FromArgb(22, 23, 27), Color.FromArgb(17, 18, 21), LinearGradientMode.Vertical))
-        {
+        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height), BgTop, BgBottom, LinearGradientMode.Vertical))
             g.FillRectangle(bg, ClientRectangle);
-        }
 
         // 品牌标记
         float cy = Height / 2f;
-        float br = 6.8f;
-        float bx = 15f + br;
+        const float br = 6.8f;
+        const float bx = 15f + br;
         using (var pen = new Pen(Orange, 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
         {
             for (int i = 0; i < 6; i++)
             {
                 double a = Math.PI / 6 + i * Math.PI / 3;
-                g.DrawLine(pen, bx - (float)Math.Cos(a) * br, cy - (float)Math.Sin(a) * br,
-                    bx + (float)Math.Cos(a) * br, cy + (float)Math.Sin(a) * br);
+                float dx0 = (float)Math.Cos(a) * br, dy0 = (float)Math.Sin(a) * br;
+                g.DrawLine(pen, bx - dx0, cy - dy0, bx + dx0, cy + dy0);
             }
         }
 
-        // 标题：XINGYU 粗体 + View 轻字重灰，更有层次
-        var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+        // 标题：XINGYU 粗体 + View 轻字重灰
         float tx = bx + br + 10f;
         const string brandText = "XINGYU";
         const string brandSub = "View";
-        float tw1 = g.MeasureString(brandText, _fTitle).Width;
-        float tw2 = g.MeasureString(brandSub, _fTitleLight).Width;
-        g.DrawString(brandText, _fTitle, new SolidBrush(TextHi), new RectangleF(tx, 0, tw1 + 4, Height), sf);
-        g.DrawString(brandSub, _fTitleLight, new SolidBrush(Color.FromArgb(150, 157, 168)), new RectangleF(tx + tw1 + 1f, 0, tw2 + 4, Height), sf);
+        float tw1 = g.MeasureString(brandText, _fTitle, 400, TitleFormat).Width;
+        float tw2 = g.MeasureString(brandSub, _fTitleLight, 400, TitleFormat).Width;
+        g.DrawString(brandText, _fTitle, TextHiBrush, new RectangleF(tx, 0, tw1 + 4, Height), TitleFormat);
+        g.DrawString(brandSub, _fTitleLight, TextSubBrush, new RectangleF(tx + tw1 + 1f, 0, tw2 + 4, Height), TitleFormat);
         float tw = tw1 + 1f + tw2;
 
         // 状态小圆点（绿=已连接，黄=连接中，红=已断开）
@@ -202,7 +188,7 @@ class TitleBar : Control
             bool hover = _hover == i;
             bool down = _down == i;
             Color fill = Color.Transparent;
-            if (i == 2 && hover) fill = down ? Color.FromArgb(190, 45, 52) : Color.FromArgb(217, 58, 64);
+            if (i == 2 && hover) fill = down ? ClosePress : CloseHover;
             else if (down) fill = PressBg;
             else if (hover) fill = HoverBg;
             if (fill.A > 0)
@@ -228,9 +214,7 @@ class TitleBar : Control
             {
                 if (_maximized)
                 {
-                    // 还原：两个叠起来的小方框
-                    var front = new RectangleF(mx - 4.5f, my - 3.5f, 8f, 8f);
-                    using var p1 = Rounded(front, 1.6f);
+                    using var p1 = Rounded(new RectangleF(mx - 4.5f, my - 3.5f, 8f, 8f), 1.6f);
                     g.DrawPath(pen, p1);
                     g.DrawLines(pen, new[]
                     {
@@ -274,13 +258,15 @@ class TitleBar : Control
     {
         base.OnMouseMove(e);
         int idx = HitTest(e.Location);
-        if (idx != _hover) { _hover = idx; Cursor = Cursors.Default; Invalidate(); }
+        if (idx != _hover) { _hover = idx; Invalidate(); }
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        _hover = -1; _down = -1; Invalidate();
+        _hover = -1;
+        _down = -1;
+        Invalidate();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -300,9 +286,8 @@ class TitleBar : Control
             Invalidate();
             return;
         }
-        // 空白处：拖动窗口
-        Native.ReleaseCapture();
-        Native.SendMessage(FindForm()?.Handle ?? Handle, 0x00A1, (IntPtr)2, IntPtr.Zero); // WM_NCLBUTTONDOWN / HTCAPTION
+        XingyuNative.ReleaseCapture();
+        XingyuNative.SendMessage(FindForm()?.Handle ?? Handle, 0x00A1, (IntPtr)2, IntPtr.Zero);
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -338,27 +323,75 @@ class TitleBar : Control
     }
 }
 
-// 无系统标题栏的极简查看器：40px 自绘标题栏 + 下方 1600×900 原始画面（1:1）。
-class ViewerForm : Form
+// 内嵌于 ClaudeZH.exe 的 XINGYU View：40px 自绘标题栏 + 1600×900 原始画面（1:1）。
+// 复用主程序的 WebView2 环境与进程：首次打开后关闭只是隐藏并断开 :99 解码，再次打开秒开。
+class XingyuViewerForm : Form
 {
     const int WM_NCHITTEST = 0x0084;
     const int HTCLIENT = 1;
     const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14;
     const int HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
-    const int BorderSize = 4;
+    const int BorderSize = 6;
     const int TitleBarHeight = 40;
     const int ContentWidth = 1600, ContentHeight = 900;
 
+    const string ErrorPageHtml = """
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#141518;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;user-select:none}
+.box{text-align:center;transform:translateY(-12px)}
+.spark{width:46px;height:46px;margin:0 auto 18px;border-radius:14px;background:rgba(224,122,95,.12);display:flex;align-items:center;justify-content:center;color:#E07A5F;font-size:23px}
+.t{font-size:16px;font-weight:600;letter-spacing:.2px}
+.s{margin-top:8px;font-size:12.5px;color:#8B929E}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#FBBF24;margin-right:6px;vertical-align:1px;animation:p 1.2s infinite}
+@keyframes p{0%,100%{opacity:.35}50%{opacity:1}}
+</style></head><body><div class="box"><div class="spark">✳</div><div class="t">正在连接后台屏 :99…</div><div class="s"><span class="dot"></span>WSL 虚拟屏或 noVNC 尚未就绪，自动重试中</div></div><script>setTimeout(function(){try{window.chrome.webview.postMessage({type:'retry'})}catch(e){}},1500);</script></body></html>
+""";
+
+    const string InjectScript = """
+(function () {
+  var post = function (m) { try { window.chrome.webview.postMessage(m); } catch (e) {} };
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'F11') { e.preventDefault(); post({ type: 'toggle-fullscreen' }); }
+    else if (e.key === 'Escape') { post({ type: 'escape' }); }
+  }, true);
+  function bind() {
+    var rfb = window.__rfb;
+    if (rfb && !window.__xvyBound) {
+      window.__xvyBound = true;
+      rfb.addEventListener('connect', function () { post({ type: 'status', state: 'connected' }); });
+      rfb.addEventListener('disconnect', function () { post({ type: 'status', state: 'disconnected' }); });
+      rfb.addEventListener('securityfailure', function () { post({ type: 'status', state: 'disconnected' }); });
+      if (rfb._rfbConnectionState === 'connected') post({ type: 'status', state: 'connected' });
+      else if (rfb._rfbConnectionState === 'disconnected') post({ type: 'status', state: 'disconnected' });
+      return;
+    }
+    setTimeout(bind, 60);
+  }
+  bind();
+})();
+""";
+
+    readonly CoreWebView2Environment _env;
     readonly WebView2 _web;
-    readonly TitleBar _bar;
+    readonly XingyuTitleBar _bar;
     readonly ContextMenuStrip _menu;
     bool _fullscreen;
     bool _webReady;
+    bool _initStarted;
     bool _centered;
+    bool _allowClose;
+    bool _showingError;
+    bool _visible;
     Rectangle _restoreBounds;
 
-    public ViewerForm()
+    public event Action<bool>? VisibilityChanged;
+
+    public bool ViewerVisible => _visible && Visible;
+
+    public XingyuViewerForm(CoreWebView2Environment env, string rootDir)
     {
+        _env = env;
         Text = "XINGYU View";
         BackColor = Color.FromArgb(13, 14, 16);
         FormBorderStyle = FormBorderStyle.None;
@@ -367,9 +400,9 @@ class ViewerForm : Form
         DoubleBuffered = true;
         Padding = new Padding(BorderSize);
         MinimumSize = new Size(806, 546);
+        ShowInTaskbar = true;
 
-        string root = ResolveRootDir();
-        string iconPath = Path.Combine(root, "claude-zh.ico");
+        string iconPath = Path.Combine(rootDir, "claude-zh.ico");
         if (File.Exists(iconPath))
         {
             try { Icon = new Icon(iconPath); } catch { }
@@ -384,15 +417,15 @@ class ViewerForm : Form
                 BackColor = Color.FromArgb(24, 25, 29),
                 ForeColor = Color.FromArgb(229, 231, 235),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point),
-                Renderer = new ToolStripProfessionalRenderer(new DarkColorTable()),
+                Renderer = new ToolStripProfessionalRenderer(new XingyuDarkColorTable()),
                 Padding = new Padding(4)
             };
             var full = new ToolStripMenuItem("全屏 / 退出全屏   F11") { ForeColor = Color.FromArgb(229, 231, 235) };
             full.Click += (_, _) => ToggleFullscreen();
             var reset = new ToolStripMenuItem("恢复 1:1 默认大小  1600×900") { ForeColor = Color.FromArgb(229, 231, 235) };
             reset.Click += (_, _) => ResetDefaultSize();
-            var close = new ToolStripMenuItem("关闭   Alt+F4") { ForeColor = Color.FromArgb(229, 231, 235) };
-            close.Click += (_, _) => Close();
+            var close = new ToolStripMenuItem("隐藏窗口   Alt+F4") { ForeColor = Color.FromArgb(229, 231, 235) };
+            close.Click += (_, _) => HideViewer();
             m.Items.Add(full);
             m.Items.Add(reset);
             m.Items.Add(new ToolStripSeparator());
@@ -402,38 +435,21 @@ class ViewerForm : Form
 
         Bounds = DefaultBounds();
 
-        _bar = new TitleBar { Dock = DockStyle.Top, Height = TitleBarHeight };
-        _bar.MinimizeClicked += () => WindowState = FormWindowState.Minimized;
+        _bar = new XingyuTitleBar { Dock = DockStyle.Top, Height = TitleBarHeight };
+        _bar.MinimizeClicked += () => { if (WindowState != FormWindowState.Minimized) WindowState = FormWindowState.Minimized; };
         _bar.MaximizeClicked += ToggleMaximize;
-        _bar.CloseClicked += Close;
+        _bar.CloseClicked += HideViewer;
         _bar.MenuRequested += () => _menu.Show(Cursor.Position);
 
         _web = new WebView2
         {
             Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(24, 24, 24)
+            DefaultBackgroundColor = Color.FromArgb(20, 21, 24)
         };
         Controls.Add(_web);
         Controls.Add(_bar);
 
-        Resize += (_, _) => _bar.SetMaximized(WindowState == FormWindowState.Maximized);
-        Shown += async (s, e) =>
-        {
-            if (!_centered)
-            {
-                _centered = true;
-                var area = Screen.PrimaryScreen!.WorkingArea;
-                Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
-            }
-            BeginInvoke(new Action(() =>
-            {
-                Activate();
-                TopMost = true;
-                TopMost = false;
-                Native.FocusWindow(Handle);
-            }));
-            await InitWebViewAsync();
-        };
+        Resize += (_, _) => _bar.SetMaximized(WindowState == FormWindowState.Maximized && !_fullscreen);
     }
 
     Rectangle DefaultBounds()
@@ -446,27 +462,107 @@ class ViewerForm : Form
         return new Rectangle(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
     }
 
+    public void ShowViewer()
+    {
+        if (IsDisposed) return;
+        bool wasVisible = Visible;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+
+        if (!_centered)
+        {
+            _centered = true;
+            var wa = Screen.FromHandle(Handle).WorkingArea;
+            if (Bounds.Width > wa.Width || Bounds.Height > wa.Height)
+            {
+                int cw = Math.Min(ContentWidth, wa.Width - BorderSize * 2 - 40);
+                int ch = Math.Min(ContentHeight, wa.Height - TitleBarHeight - BorderSize * 2 - 40);
+                Bounds = new Rectangle(wa.X + (wa.Width - (cw + BorderSize * 2)) / 2,
+                    wa.Y + (wa.Height - (TitleBarHeight + ch + BorderSize * 2)) / 2,
+                    cw + BorderSize * 2, TitleBarHeight + ch + BorderSize * 2);
+            }
+        }
+
+        if (!_initStarted)
+        {
+            _initStarted = true;
+            _ = InitWebViewAsync();
+        }
+        else if (_webReady && !wasVisible)
+        {
+            NavigateToVnc();
+        }
+
+        BeginInvoke(new Action(() =>
+        {
+            if (!Visible) return;
+            Activate();
+            XingyuNative.FocusWindow(Handle);
+            _web.Focus();
+        }));
+
+        SetVisibleState(true, wasVisible);
+    }
+
+    public void HideViewer()
+    {
+        if (!Visible && !_visible) return;
+        if (_fullscreen)
+        {
+            _fullscreen = false;
+            WindowState = FormWindowState.Normal;
+            MaximizedBounds = Rectangle.Empty;
+            _bar.Visible = true;
+            Padding = new Padding(BorderSize);
+            _bar.SetMaximized(false);
+            if (_restoreBounds.Width > 200 && _restoreBounds.Height > 200) Bounds = _restoreBounds;
+        }
+        if (Visible) Hide();
+        if (_webReady)
+        {
+            _showingError = false;
+            try { _web.CoreWebView2.Navigate("about:blank"); } catch { }
+        }
+        _bar.SetState("connecting");
+        SetVisibleState(false, true);
+    }
+
+    public void DisposeViewer()
+    {
+        _allowClose = true;
+        try { if (!IsDisposed) Close(); } catch { }
+        try { Dispose(); } catch { }
+    }
+
+    void SetVisibleState(bool visible, bool notify)
+    {
+        bool changed = _visible != visible;
+        _visible = visible;
+        if (notify && changed) VisibilityChanged?.Invoke(visible);
+    }
+
     void ResetDefaultSize()
     {
         _fullscreen = false;
         _bar.Visible = true;
         Padding = new Padding(BorderSize);
+        MaximizedBounds = Rectangle.Empty;
         WindowState = FormWindowState.Normal;
         Bounds = DefaultBounds();
+        _bar.SetMaximized(false);
         Activate();
         _web.Focus();
     }
 
     void ToggleMaximize()
     {
-        if (_fullscreen) { ToggleFullscreen(); return; }
+        if (_fullscreen) return;
         if (WindowState == FormWindowState.Maximized)
         {
             WindowState = FormWindowState.Normal;
         }
         else
         {
-            // 无边框窗口默认最大化会盖住任务栏，这里限制在工作区内
             MaximizedBounds = Screen.FromHandle(Handle).WorkingArea;
             WindowState = FormWindowState.Maximized;
         }
@@ -479,7 +575,7 @@ class ViewerForm : Form
         try
         {
             int corner = 2; // DWMWCP_ROUND
-            Native.DwmSetWindowAttribute(Handle, 33, ref corner, sizeof(int));
+            XingyuNative.DwmSetWindowAttribute(Handle, 33, ref corner, sizeof(int));
         }
         catch { }
     }
@@ -516,40 +612,22 @@ class ViewerForm : Form
     {
         try
         {
-            string root = ResolveRootDir();
-            string dataDir = Path.Combine(root, "webview2-data", "viewer");
-            Directory.CreateDirectory(dataDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, dataDir);
-            await _web.EnsureCoreWebView2Async(env);
+            await _web.EnsureCoreWebView2Async(_env);
             _webReady = true;
             var core = _web.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
 
-            string inject = @"
-(function () {
-  function report(state) {
-    try { window.chrome.webview.postMessage({ type: 'status', state: state }); } catch (e) {}
-  }
-  window.addEventListener('keydown', function (e) {
-    try {
-      if (e.key === 'F11') { e.preventDefault(); window.chrome.webview.postMessage({ type: 'toggle-fullscreen' }); }
-      else if (e.key === 'Escape') { window.chrome.webview.postMessage({ type: 'escape' }); }
-    } catch (err) {}
-  }, true);
-  function bind() {
-    if (window.__rfb) {
-      window.__rfb.addEventListener('connect', function () { report('connected'); });
-      window.__rfb.addEventListener('disconnect', function () { report('disconnected'); });
-      report('connected');
-    } else setTimeout(bind, 150);
-  }
-  bind();
-  window.addEventListener('load', bind);
-})();";
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(inject);
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(InjectScript);
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (_showingError) return;
+                if (!e.IsSuccess && Visible) ShowConnectionError();
+            };
             core.WebMessageReceived += (s, e) =>
             {
                 try
@@ -560,7 +638,7 @@ class ViewerForm : Form
                     if (type == "status")
                     {
                         string state = rootEl.TryGetProperty("state", out var st) ? (st.GetString() ?? "connecting") : "connecting";
-                        BeginInvoke(new Action(() => _bar.SetState(state)));
+                        BeginInvoke(new Action(() => { if (!_showingError) _bar.SetState(state); }));
                     }
                     else if (type == "toggle-fullscreen")
                     {
@@ -570,26 +648,48 @@ class ViewerForm : Form
                     {
                         BeginInvoke(new Action(ToggleFullscreen));
                     }
+                    else if (type == "retry" && _showingError && Visible)
+                    {
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (!_showingError || !Visible) return;
+                            _showingError = false;
+                            NavigateToVnc();
+                        }));
+                    }
                 }
                 catch { }
             };
-            NavigateToVnc();
+
+            if (Visible) NavigateToVnc();
         }
         catch (Exception ex)
         {
-            MessageBox.Show("无法启动内置查看器（WebView2 初始化失败）：\n" + ex.Message, "XINGYU View",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-            Close();
+            if (!IsDisposed && Visible)
+            {
+                MessageBox.Show(this, "无法初始化 XINGYU View（WebView2）：\n" + ex.Message, "XINGYU View",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                HideViewer();
+            }
         }
+    }
+
+    void ShowConnectionError()
+    {
+        if (_showingError || !_webReady) return;
+        _showingError = true;
+        _bar.SetState("disconnected");
+        try { _web.CoreWebView2.NavigateToString(ErrorPageHtml); } catch { }
     }
 
     void NavigateToVnc()
     {
         if (!_webReady) return;
+        _showingError = false;
         _bar.SetState("connecting");
         string url = $"http://127.0.0.1:6080/vnc_clean.html?scale=true&compression=0&quality=9&v=hwcursor2&t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
-        _web.CoreWebView2.Navigate(url);
-        _web.Focus();
+        try { _web.CoreWebView2.Navigate(url); } catch { }
+        try { _web.Focus(); } catch { }
     }
 
     void ToggleFullscreen()
@@ -603,6 +703,7 @@ class ViewerForm : Form
             Padding = new Padding(0);
             MaximizedBounds = Screen.FromHandle(Handle).Bounds;
             WindowState = FormWindowState.Maximized;
+            _bar.SetMaximized(false);
         }
         else
         {
@@ -619,13 +720,12 @@ class ViewerForm : Form
                 _web.Focus();
             }));
         }
-        if (!_fullscreen) _web.Focus();
+        _web.Focus();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        // 外圈 1px 精致描边（在 4px 深色边框里）
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using var pen = new Pen(Color.FromArgb(44, 47, 56), 1f);
@@ -642,19 +742,12 @@ class ViewerForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        base.OnFormClosing(e);
-        try { _web.Dispose(); } catch { }
-    }
-
-    static string ResolveRootDir()
-    {
-        var env = Environment.GetEnvironmentVariable("MIRROR_ROOT");
-        if (!string.IsNullOrWhiteSpace(env) && File.Exists(Path.Combine(env, "server.js"))) return env;
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        for (int i = 0; i < 5 && dir != null; i++, dir = dir.Parent)
+        if (!_allowClose && e.CloseReason != CloseReason.WindowsShutDown && e.CloseReason != CloseReason.ApplicationExitCall)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "server.js"))) return dir.FullName;
+            e.Cancel = true;
+            HideViewer();
+            return;
         }
-        return AppContext.BaseDirectory;
+        base.OnFormClosing(e);
     }
 }

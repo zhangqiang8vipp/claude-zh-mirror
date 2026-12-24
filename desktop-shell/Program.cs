@@ -38,21 +38,26 @@ static class LinkOpener
     }
 }
 
+static class AppMessages
+{
+    public const uint WM_APP_TOGGLE = 0x8000 + 101;
+    public const uint WM_APP_SHOW = 0x8000 + 102;
+    public const uint WM_APP_OPEN_VIEWER = 0x8000 + 103;
+}
+
 static class Program
 {
-    const uint WM_APP_TOGGLE = 0x8000 + 101;
-    const uint WM_APP_SHOW = 0x8000 + 102;
-
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr FindWindow(string? lpClassName, string lpWindowName);
+    static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
     [DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern void SetCurrentProcessExplicitAppUserModelID(string AppID);
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        bool openViewer = args.Any(a => string.Equals(a, "--viewer", StringComparison.OrdinalIgnoreCase));
         try { SetCurrentProcessExplicitAppUserModelID("ClaudeZH.Mirror.NativeApp"); } catch { }
 
         bool createdNew;
@@ -60,7 +65,8 @@ static class Program
         if (!createdNew)
         {
             IntPtr existing = FindWindow(null, "Claude ZH");
-            if (existing != IntPtr.Zero) PostMessage(existing, WM_APP_SHOW, IntPtr.Zero, IntPtr.Zero);
+            if (existing != IntPtr.Zero)
+                PostMessage(existing, openViewer ? AppMessages.WM_APP_OPEN_VIEWER : AppMessages.WM_APP_SHOW, IntPtr.Zero, IntPtr.Zero);
             return;
         }
 
@@ -75,15 +81,12 @@ static class Program
         catch { }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
+        Application.Run(new MainForm(openViewer));
     }
 }
 
 class MainForm : Form
 {
-    const uint WM_APP_TOGGLE = 0x8000 + 101;
-    const uint WM_APP_SHOW = 0x8000 + 102;
-
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
@@ -101,9 +104,13 @@ class MainForm : Form
     private bool _allowRealClose = false;
     private bool _webReady = false;
     private CoreWebView2Environment? _webviewEnv;
+    private XingyuViewerForm? _viewer;
+    private bool _openViewerAfterInit;
+    private string _lastPageState = "";
 
-    public MainForm()
+    public MainForm(bool openViewerOnStart = false)
     {
+        _openViewerAfterInit = openViewerOnStart;
         _rootDir = ResolveRootDir();
         _configPath = Path.Combine(_rootDir, "config.json");
         _iconPath = Path.Combine(_rootDir, "claude-zh.ico");
@@ -124,6 +131,7 @@ class MainForm : Form
         // System Tray Icon
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开 Claude ZH", null, (_, _) => ShowAndActivate());
+        menu.Items.Add("打开 XINGYU View（:99 交互窗口）", null, (_, _) => OpenXingyuViewer());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("仅关镜像服务（保留 VNC / WSL）", null, async (_, _) => await ShutdownAndExit(false));
         menu.Items.Add("全部彻底关闭（含停止 WSL）", null, async (_, _) => await ShutdownAndExit(true));
@@ -152,11 +160,19 @@ class MainForm : Form
         };
         _watchdogTimer.Start();
 
-        Resize += (_, _) => ScheduleSaveGeometry();
+        Resize += (_, _) => { ScheduleSaveGeometry(); NotifyPageState(); };
         Move += (_, _) => ScheduleSaveGeometry();
+        VisibleChanged += (_, _) => NotifyPageState();
         Load += async (_, _) => await InitAsync();
         FormClosing += OnFormClosing;
-        FormClosed += (_, _) => { _watchdogTimer.Stop(); _tray.Visible = false; _tray.Dispose(); };
+        FormClosed += (_, _) =>
+        {
+            _watchdogTimer.Stop();
+            try { _viewer?.DisposeViewer(); } catch { }
+            _viewer = null;
+            _tray.Visible = false;
+            _tray.Dispose();
+        };
     }
 
     private static string ResolveRootDir()
@@ -289,8 +305,14 @@ class MainForm : Form
 
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        _webView.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
+        _webView.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
         _webView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
         _webView.CoreWebView2.NavigationStarting += OnMainNavigationStarting;
+        _webView.CoreWebView2.NavigationCompleted += (_, e) =>
+        {
+            if (e.IsSuccess) NotifyPageState(true);
+        };
         _webView.CoreWebView2.WebMessageReceived += async (_, e) =>
         {
             try
@@ -314,12 +336,63 @@ class MainForm : Form
                         await ShutdownAndExit(true);
                     }
                 }
+                else if (type == "open-viewer")
+                {
+                    BeginInvoke(new Action(OpenXingyuViewer));
+                }
             }
             catch { }
         };
 
         _webReady = true;
         _webView.CoreWebView2.Navigate("http://127.0.0.1:18765/");
+        if (_openViewerAfterInit)
+        {
+            _openViewerAfterInit = false;
+            BeginInvoke(new Action(OpenXingyuViewer));
+        }
+    }
+
+    // 通知主界面：XINGYU View 是否正在接管 :99 / 主窗口是否可见，前端据此暂停或恢复分栏 iframe，避免双路 VNC 解码。
+    private void NotifyPageState(bool force = false)
+    {
+        if (!_webReady || _webView.CoreWebView2 == null) return;
+        bool viewerActive = _viewer != null && !_viewer.IsDisposed && _viewer.ViewerVisible;
+        bool hostVisible = Visible && WindowState != FormWindowState.Minimized;
+        string key = (viewerActive ? "1" : "0") + (hostVisible ? "1" : "0");
+        if (!force && key == _lastPageState) return;
+        _lastPageState = key;
+        try
+        {
+            string json = JsonSerializer.Serialize(new { type = "page-state", viewerActive, hostVisible });
+            _webView.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { _lastPageState = ""; }
+    }
+
+    private void OpenXingyuViewer()
+    {
+        if (!_webReady || _webviewEnv == null)
+        {
+            _openViewerAfterInit = true;
+            return;
+        }
+        try
+        {
+            if (_viewer == null || _viewer.IsDisposed)
+            {
+                _viewer = new XingyuViewerForm(_webviewEnv, _rootDir);
+                _viewer.VisibilityChanged += _ => NotifyPageState(true);
+                _viewer.FormClosed += (_, _) => { _viewer = null; NotifyPageState(true); };
+            }
+            _viewer.ShowViewer();
+            NotifyPageState(true);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "打开 XINGYU View 失败：\n" + ex.Message, "Claude ZH",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private string GetLinkOpenMode()
@@ -395,6 +468,8 @@ class MainForm : Form
         _watchdogTimer.Stop();
         _saveTimer.Stop();
         SaveGeometryToConfig();
+        try { _viewer?.DisposeViewer(); } catch { }
+        _viewer = null;
         try
         {
             var body = new StringContent(JsonSerializer.Serialize(new { stopWsl }), Encoding.UTF8, "application/json");
@@ -432,14 +507,20 @@ class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == (int)WM_APP_TOGGLE)
+        if (m.Msg == (int)AppMessages.WM_APP_TOGGLE)
         {
             ToggleVisibility();
             return;
         }
-        if (m.Msg == (int)WM_APP_SHOW)
+        if (m.Msg == (int)AppMessages.WM_APP_SHOW)
         {
             ShowAndActivate();
+            return;
+        }
+        if (m.Msg == (int)AppMessages.WM_APP_OPEN_VIEWER)
+        {
+            if (!_webReady) _openViewerAfterInit = true;
+            else OpenXingyuViewer();
             return;
         }
         base.WndProc(ref m);

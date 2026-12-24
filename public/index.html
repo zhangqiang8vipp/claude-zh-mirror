@@ -379,6 +379,50 @@
       transition: opacity 0.25s;
     }
     .vnc-loader.hide { opacity: 0; pointer-events: none; }
+    .vnc-viewer-notice {
+      position: absolute;
+      inset: 8px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: radial-gradient(120% 95% at 50% 0%, #1c1e24 0%, #141518 72%);
+      color: #E6E8EC;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-align: center;
+      padding: 24px;
+      z-index: 5;
+    }
+    .vnc-viewer-notice.show { display: flex; }
+    .vnc-viewer-notice-icon {
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      background: rgba(224, 122, 95, 0.12);
+      color: #E07A5F;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      margin-bottom: 4px;
+    }
+    .vnc-viewer-notice-title { font-size: 14.5px; font-weight: 600; letter-spacing: .1px; }
+    .vnc-viewer-notice-sub { font-size: 12px; color: #8B929E; max-width: 330px; line-height: 1.65; }
+    .vnc-viewer-notice button {
+      margin-top: 8px;
+      padding: 7px 16px;
+      border-radius: 9px;
+      border: 1px solid #353943;
+      background: #22242A;
+      color: #E6E8EC;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .vnc-viewer-notice button:hover { background: #2C2F37; border-color: #4A4F5C; color: #fff; }
     .spinner {
       width: 34px;
       height: 34px;
@@ -2049,6 +2093,12 @@
           <div id="vncLoaderSub" class="vnc-loader-sub">自动检测 noVNC (6080)，就绪后自动呈现画面</div>
         </div>
         <iframe id="vncFrame" class="vnc-frame" src="about:blank"></iframe>
+        <div id="vncViewerNotice" class="vnc-viewer-notice">
+          <div class="vnc-viewer-notice-icon">🪟</div>
+          <div class="vnc-viewer-notice-title">后台屏 :99 正在 XINGYU View 窗口中显示</div>
+          <div class="vnc-viewer-notice-sub">为避免双路 VNC 同时解码拖慢系统，分栏预览已自动暂停。关闭 XINGYU View 后这里会自动恢复。</div>
+          <button id="vncViewerFocusBtn" type="button">切回 XINGYU View</button>
+        </div>
       </div>
     </section>
 
@@ -2489,6 +2539,7 @@
         vncToggleBtn.classList.toggle("active", showVnc);
       }
       applySplitSize();
+      if (window.__vncSync) window.__vncSync();
     }
 
     let vncExpanded = false;
@@ -2553,6 +2604,7 @@
       vncToggleBtn.classList.toggle("active", !hidden);
       vncExpandBtn.textContent = "⛶";
       syncUiStateToServer({ userForcedVnc });
+      if (window.__vncSync) window.__vncSync();
     };
     vncExpandBtn.onclick = () => {
       vncExpanded = !vncExpanded;
@@ -2560,11 +2612,12 @@
       zhPane.classList.toggle("hidden", vncExpanded);
       splitter.classList.toggle("hidden", vncExpanded);
       vncExpandBtn.textContent = vncExpanded ? "还原" : "⛶";
+      if (window.__vncSync) window.__vncSync();
     };
     vncScaleBtn.onclick = () => {
       vncScaleMode = vncScaleMode === "scale" ? "off" : "scale";
       vncScaleBtn.textContent = vncScaleMode === "scale" ? "自适应" : "1:1原图";
-      vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
+      if (window.__vncScaleReload) window.__vncScaleReload();
       syncUiStateToServer();
     };
     const pasteToX99Btn = document.getElementById("pasteToX99Btn");
@@ -2625,24 +2678,71 @@
     const vncLoaderTitle = document.getElementById("vncLoaderTitle");
     const vncLoaderSub = document.getElementById("vncLoaderSub");
     const restartVncBtn = document.getElementById("restartVncBtn");
+    const vncViewerNotice = document.getElementById("vncViewerNotice");
+    const vncViewerFocusBtn = document.getElementById("vncViewerFocusBtn");
+    const hasNativeShellHost = !!(window.chrome && window.chrome.webview);
     let vncPollTimer = null;
+    let vncFrameLive = false;
+    let xingyuViewerActive = false;
+    let hostVisible = true;
+    let pageStateReceived = false;
+
+    function buildVncUrl() {
+      return `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
+    }
+    function vncPaneVisible() {
+      return !vncPane.classList.contains("hidden");
+    }
+    function stopVncPoll() {
+      if (vncPollTimer) { clearInterval(vncPollTimer); vncPollTimer = null; }
+    }
+    function blankVncFrame() {
+      stopVncPoll();
+      if (vncFrameLive || (vncFrame.getAttribute("src") || "").startsWith("http://127.0.0.1:6080/")) {
+        vncFrame.src = "about:blank";
+      }
+      vncFrameLive = false;
+      vncLoader.classList.add("hide");
+    }
+    function canRunVncInline() {
+      return hostVisible && !xingyuViewerActive && vncPaneVisible();
+    }
+    // 分栏预览按需连接：被 XINGYU View 接管 / 主窗口最小化或收进托盘 / 分栏隐藏时，立刻断开 :99，避免双路解码浪费 CPU。
+    function syncVncFrameWithUi() {
+      if (!window.__vncUiReady) return;
+      vncViewerNotice.classList.toggle("show", xingyuViewerActive && vncPaneVisible());
+      if (!canRunVncInline()) {
+        blankVncFrame();
+        return;
+      }
+      if (!vncFrameLive && !vncPollTimer) connectVncWhenReady();
+    }
+    window.__vncSync = syncVncFrameWithUi;
 
     function connectVncWhenReady(customTitle) {
-      if (vncPollTimer) clearInterval(vncPollTimer);
+      stopVncPoll();
+      if (!canRunVncInline()) {
+        syncVncFrameWithUi();
+        return;
+      }
+      vncFrameLive = false;
       vncLoader.classList.remove("hide");
       vncLoaderTitle.textContent = customTitle || "正在连接 WSL 后台屏 :99...";
       vncLoaderSub.textContent = "等待 noVNC (6080) 就绪，无需手动刷新...";
       vncFrame.src = "about:blank";
       let tries = 0;
       const check = async () => {
+        if (!canRunVncInline()) { stopVncPoll(); blankVncFrame(); return; }
         tries++;
         try {
           const r = await (await fetch("/api/vnc-ready")).json();
+          if (!canRunVncInline()) { stopVncPoll(); blankVncFrame(); return; }
           if (r.vncOk) {
-            clearInterval(vncPollTimer); vncPollTimer = null;
+            stopVncPoll();
             vncLoaderTitle.textContent = "后台屏已就绪，正在呈现画面...";
-            vncFrame.src = `http://127.0.0.1:6080/vnc_clean.html?scale=${vncScaleMode === "scale" ? "true" : "false"}&compression=0&quality=9&v=hwcursor2&t=${Date.now()}`;
-            setTimeout(() => vncLoader.classList.add("hide"), 450);
+            vncFrameLive = true;
+            vncFrame.src = buildVncUrl();
+            setTimeout(() => vncLoader.classList.add("hide"), 420);
             return;
           }
           vncLoaderSub.textContent = `正在唤醒 WSL 虚拟屏与 Claude Desktop（第 ${tries} 次探测）...`;
@@ -2653,7 +2753,25 @@
       check();
       vncPollTimer = setInterval(check, 800);
     }
-    reloadVncBtn.onclick = () => connectVncWhenReady("正在重新连接后台屏 :99...");
+    window.__vncUiReady = true;
+    window.__vncScaleReload = () => {
+      if (!canRunVncInline()) {
+        syncVncFrameWithUi();
+        return;
+      }
+      stopVncPoll();
+      vncLoader.classList.add("hide");
+      vncFrameLive = true;
+      vncFrame.src = buildVncUrl();
+    };
+
+    reloadVncBtn.onclick = () => {
+      if (xingyuViewerActive) {
+        if (hasNativeShellHost) window.chrome.webview.postMessage({ type: "open-viewer" });
+        return;
+      }
+      connectVncWhenReady("正在重新连接后台屏 :99...");
+    };
     const openNativeViewerBtn = document.getElementById("openNativeViewerBtn");
     openNativeViewerBtn.onclick = async () => {
       if (openNativeViewerBtn.disabled) return;
@@ -2662,13 +2780,20 @@
       openNativeViewerBtn.disabled = true;
       openNativeViewerBtn.textContent = "…";
       try {
-        const res = await fetch("/api/open-native-vnc-viewer", { method: "POST" });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-        openNativeViewerBtn.textContent = "✓";
-        openNativeViewerBtn.title = data.alreadyRunning
-          ? "XINGYU View 已在前台（直连 :99，可自由缩放）"
-          : "已打开 XINGYU View 现代查看窗口（直连 :99，拖边框缩放，支持全屏）";
+        if (hasNativeShellHost) {
+          // 同一个 ClaudeZH.exe 进程内打开 / 唤醒 XINGYU View，不再启动第二个 exe
+          window.chrome.webview.postMessage({ type: "open-viewer" });
+          openNativeViewerBtn.textContent = "✓";
+          openNativeViewerBtn.title = "已打开 XINGYU View（内置于 Claude ZH，同进程秒开）";
+        } else {
+          const res = await fetch("/api/open-native-vnc-viewer", { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          openNativeViewerBtn.textContent = "✓";
+          openNativeViewerBtn.title = data.alreadyRunning
+            ? "XINGYU View 已在前台（内置于 Claude ZH，直连 :99）"
+            : "已打开 XINGYU View（内置于 Claude ZH，直连 :99）";
+        }
       } catch (e) {
         openNativeViewerBtn.textContent = "⚠";
         openNativeViewerBtn.title = e.message || "打开原生查看窗口失败";
@@ -2687,7 +2812,26 @@
       await fetch("/api/vnc-restart", { method: "POST" });
       setTimeout(() => connectVncWhenReady("等待后台屏重启完成..."), 2000);
     };
-    connectVncWhenReady();
+    vncViewerFocusBtn.onclick = () => {
+      if (hasNativeShellHost) window.chrome.webview.postMessage({ type: "open-viewer" });
+      else window.open("http://127.0.0.1:6080/vnc_clean.html", "_blank");
+    };
+    if (hasNativeShellHost) {
+      window.chrome.webview.addEventListener("message", (ev) => {
+        const msg = ev.data || {};
+        if (msg.type !== "page-state") return;
+        pageStateReceived = true;
+        xingyuViewerActive = !!msg.viewerActive;
+        hostVisible = msg.hostVisible !== false;
+        syncVncFrameWithUi();
+      });
+      // 等原生壳下发 page-state 后再决定是否连接分栏，避免页面刚加载时多连一路 :99
+      setTimeout(() => { if (!pageStateReceived) syncVncFrameWithUi(); }, 600);
+    } else if (canRunVncInline()) {
+      connectVncWhenReady();
+    } else {
+      syncVncFrameWithUi();
+    }
 
     // Toggles & Settings Modal (All Persisted!)
     const isNativeShell = !!(window.chrome && window.chrome.webview);

@@ -9,6 +9,10 @@ async function tempDir() {
   return fsp.mkdtemp(path.join(os.tmpdir(), 'claude-zh-store-'))
 }
 
+function speak(session, text = 'Hello') {
+  session.messages.push({ id: `msg_${Math.random().toString(36).slice(2)}`, role: 'user', createdAt: Date.now(), textZh: text, textEn: text })
+}
+
 test('creates, updates, persists and reloads sessions/settings', async () => {
   const dir = await tempDir()
   let tick = 100
@@ -16,6 +20,8 @@ test('creates, updates, persists and reloads sessions/settings', async () => {
   assert.deepEqual(store.settings, DEFAULT_SETTINGS)
   const session = store.createSession({ title: 'First', cwd: '/home/claude/projects/demo' })
   assert.equal(session.status, 'idle')
+  assert.equal(store.listSessions().length, 0)
+  speak(session, 'First message')
   store.updateSession(session.id, { title: 'Renamed', model: 'sonnet' })
   store.updateSettings({ displayMode: 'bilingual', translateOutput: false, permissionMode: 'invalid-mode', theme: 'dark' })
   assert.equal(store.settings.displayMode, 'bilingual')
@@ -41,9 +47,11 @@ test('persists ultracode defaults, per-session toggles and validation', async ()
   assert.equal(store.settings.ultracode, true)
 
   const inherited = store.createSession({ title: 'Inherited' })
+  speak(inherited)
   assert.equal(inherited.ultracode, true)
 
   const overridden = store.createSession({ title: 'Explicit off', ultracode: false })
+  speak(overridden)
   assert.equal(overridden.ultracode, false)
   assert.equal(store.listSessions().find((item) => item.id === inherited.id).ultracode, true)
 
@@ -70,9 +78,11 @@ test('persists fastMode defaults, per-session toggles and validation', async () 
   assert.equal(store.settings.fastMode, true)
 
   const inherited = store.createSession({ title: 'Fast inherited' })
+  speak(inherited)
   assert.equal(inherited.fastMode, true)
 
   const overridden = store.createSession({ title: 'Fast off', fastMode: false })
+  speak(overridden)
   assert.equal(overridden.fastMode, false)
   assert.equal(store.listSessions().find((item) => item.id === inherited.id).fastMode, true)
   assert.equal(store.listSessions().find((item) => item.id === overridden.id).fastMode, false)
@@ -87,4 +97,20 @@ test('persists fastMode defaults, per-session toggles and validation', async () 
   assert.equal(reloaded.settings.fastMode, true)
   assert.equal(reloaded.getSession(inherited.id).fastMode, true)
   assert.equal(reloaded.getSession(overridden.id).fastMode, false)
+})
+test('hides blank draft sessions until the first user message', async () => {
+  const dir = await tempDir()
+  const store = await new WorkbenchStore({ dataDir: dir }).load()
+  const draft = store.createSession({ title: 'Draft', cwd: '/home/claude/projects/demo' })
+  assert.equal(store.getSession(draft.id).id, draft.id)
+  assert.equal(store.listSessions().length, 0)
+
+  draft.messages.push({ id: 'm1', role: 'assistant', createdAt: Date.now(), textEn: 'ready' })
+  assert.equal(store.listSessions().length, 0)
+
+  draft.messages.push({ id: 'm2', role: 'user', createdAt: Date.now(), textZh: '你好', textEn: 'Hello' })
+  const list = store.listSessions()
+  assert.equal(list.length, 1)
+  assert.equal(list[0].id, draft.id)
+  assert.equal(list[0].messageCount, 2)
 })

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   Blocks,
@@ -43,6 +43,16 @@ export function Sidebar() {
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const [query, setQuery] = useState('')
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
+
+  useEffect(() => {
+    if (!pendingDelete) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPendingDelete(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pendingDelete])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -77,10 +87,15 @@ export function Sidebar() {
     await newSession()
   }
 
-  async function handleDelete(id: string, title: string) {
-    if (window.confirm(`删除会话“${title || 'New session'}”？本地记录将被移除，WSL 中的 Claude 会话文件不会受影响。`)) {
-      await deleteSession(id)
-    }
+  function handleDelete(id: string, title: string) {
+    setPendingDelete({ id, title: title || 'New session' })
+  }
+
+  async function confirmDelete() {
+    const target = pendingDelete
+    if (!target) return
+    setPendingDelete(null)
+    await deleteSession(target.id)
   }
 
   function toggleTheme() {
@@ -144,8 +159,8 @@ export function Sidebar() {
                     onClick={() => toggleProject(cwd)}
                     title={cwd}
                   >
-                    {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                    <Folder size={13} />
+                    {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                    <Folder size={11} />
                     <span className="sidebar-project-name">{folderName(cwd)}</span>
                     <span className="sidebar-project-count">{items.length}</span>
                   </button>
@@ -256,6 +271,34 @@ export function Sidebar() {
           </button>
         </div>
       </div>
+
+      {pendingDelete && (
+        <div
+          className="modal-backdrop confirm-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPendingDelete(null)
+          }}
+        >
+          <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-label="删除会话">
+            <div className="confirm-icon">
+              <Trash2 size={18} />
+            </div>
+            <h3 className="confirm-title">删除这个会话？</h3>
+            <p className="confirm-desc">
+              “{pendingDelete.title}”的本地对话记录将被移除，WSL 中的 Claude 会话文件不会受影响。
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="btn-ghost" onClick={() => setPendingDelete(null)}>
+                取消
+              </button>
+              <button type="button" className="btn-danger" onClick={() => void confirmDelete()}>
+                删除会话
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   )
 

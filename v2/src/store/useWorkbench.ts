@@ -280,7 +280,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       closeEvents?.()
       closeEvents = null
       subscribedSession = null
-      set({ sessions: [summarize(res.session), ...get().sessions.filter((item) => item.id !== res.session.id)] })
+      // A blank draft stays out of the sidebar until the first user message is sent.
+      set({ sessions: get().sessions.filter((item) => item.id !== res.session.id) })
       await get().openSession(res.session.id)
       get().toast('已创建新会话', 'success')
     } catch (error) {
@@ -346,6 +347,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         }
       }
       set({ composerDraft: '' })
+      void get().refreshSessions()
     } catch (error) {
       const message = error instanceof Error ? error.message : '发送失败'
       set({ composerError: message })
@@ -537,6 +539,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         if (!message?.id) return
         if (current.messages.some((item) => item.id === message.id)) return
         set({ session: { ...current, messages: [...current.messages, message] } })
+        if (message.role === 'user') void get().refreshSessions()
         return
       }
       case 'assistant.delta': {
@@ -739,21 +742,3 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 }))
 
-function summarize(session: Session): SessionSummary {
-  return {
-    id: session.id,
-    title: session.title,
-    createdAt: session.createdAt,
-    updatedAt: session.updatedAt,
-    cwd: session.cwd,
-    model: session.model,
-    effort: session.effort,
-    fastMode: Boolean(session.fastMode),
-    ultracode: Boolean(session.ultracode),
-    modelActual: session.modelActual || null,
-    permissionMode: session.permissionMode,
-    status: session.status,
-    messageCount: session.messages.length,
-    preview: '',
-  }
-}

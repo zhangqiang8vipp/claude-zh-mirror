@@ -1,0 +1,173 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fsp from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createDesktopBridge } from '../server/desktop-bridge.mjs'
+import { createWorkbenchServer } from '../server/index.mjs'
+
+test('desktop bridge starts legacy server and WSL services on demand', async () => {
+  let legacyStarted = false
+  const spawnCalls = []
+  const fetchImpl = async (url) => {
+    if (!legacyStarted) throw new Error('ECONNREFUSED')
+    assert.match(String(url), /\/api\/vnc-ready$/)
+    return new Response(JSON.stringify({ vncOk: true, sseOk: true, controlOk: true }), { status: 200 })
+  }
+  const spawnImpl = (command, args, options) => {
+    spawnCalls.push({ command, args, options })
+    if (args.some((arg) => String(arg).endsWith('server.js'))) legacyStarted = true
+    return { killed: false, on() {}, unref() {} }
+  }
+  const bridge = createDesktopBridge({
+    repoRoot: 'C:/mirror-ui',
+    legacyPort: 18765,
+    fetchImpl,
+    spawnImpl,
+    pollIntervalMs: 1,
+    ensureTimeoutMs: 500,
+    log: { warn() {} },
+  })
+  const initial = await bridge.pingLegacy()
+  assert.equal(initial.ready, false)
+  const status = await bridge.ensureLegacy()
+  assert.equal(status.ready, true)
+  assert.equal(status.vncOk, true)
+  assert.equal(status.attempted, true)
+  const legacySpawn = spawnCalls.find((call) => call.args.some((arg) => String(arg).endsWith('server.js')))
+  assert.ok(legacySpawn)
+  assert.equal(legacySpawn.options.cwd, 'C:/mirror-ui')
+  assert.equal(legacySpawn.options.detached, true)
+  if (process.platform === 'win32') {
+    assert.ok(spawnCalls.some((call) => call.command === 'wsl.exe' && call.args.includes('claude-vnc')))
+  }
+})
+
+test('desktop bridge proxy auto-starts legacy once when unreachable', async () => {
+  let ready = false
+  let requests = 0
+  const fetchImpl = async (url, init) => {
+    const target = String(url)
+    if (target.endsWith('/api/vnc-ready')) {
+      if (!ready) throw new Error('ECONNREFUSED')
+      return new Response(JSON.stringify({ vncOk: true, sseOk: true, controlOk: true }), { status: 200 })
+    }
+    requests += 1
+    assert.equal(target, 'http://127.0.0.1:18765/api/send')
+    assert.equal(init.method, 'POST')
+    assert.deepEqual(JSON.parse(init.body), { text: 'Hello', autoSend: true })
+    return new Response(JSON.stringify({ ok: true, enText: 'Hello' }), { status: 200 })
+  }
+  const spawnImpl = () => {
+    ready = true
+    return { killed: false, on() {}, unref() {} }
+  }
+  const bridge = createDesktopBridge({
+    repoRoot: 'C:/mirror-ui',
+    fetchImpl,
+    spawnImpl,
+    pollIntervalMs: 1,
+    ensureTimeoutMs: 500,
+    log: { warn() {} },
+  })
+  const result = await bridge.proxy('/api/send', { method: 'POST', body: { text: 'Hello', autoSend: true } })
+  assert.equal(result.status, 200)
+  assert.equal(result.data.ok, true)
+  assert.equal(result.data.enText, 'Hello')
+  assert.equal(requests, 1)
+})
+
+test('v2 server exposes desktop channel proxy, actions and allowlist', async () => {
+  const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'claude-zh-desktop-'))
+  const calls = []
+  const desktopBridge = {
+    pingLegacy: async () => ({ ready: true, vncOk: true, sseOk: true, controlOk: true }),
+    ensureLegacy: async () => ({ ready: true, vncOk: true, sseOk: true, controlOk: true, attempted: false }),
+    proxy: async (legacyPath, options = {}) => {
+      calls.push({ legacyPath, ...options })
+      if (legacyPath === '/api/sessions' || legacyPath.startsWith('/api/sessions?')) {
+        return { status: 200, data: { ok: true, online: true, conversations: [{ uuid: 'u-1', name: 'Demo' }] } }
+      }
+      if (legacyPath === '/api/sessions/u-1/messages?refresh=1') {
+        return { status: 200, data: { ok: true, messages: [{ id: 'm1', role: 'user', zhText: '你好' }] } }
+      }
+      if (legacyPath === '/api/send') return { status: 200, data: { ok: true, enText: 'Hello' } }
+      if (legacyPath === '/api/ocr-read?engine=rapid%2Bllm') return { status: 200, data: { ok: true, chars: 12, engine: 'rapid+llm' } }
+      return { status: 200, data: { ok: true, legacyPath } }
+    },
+    relayEvents(req, res) {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.end('event: init\ndata: {"status":{"state":"connected"}}\n\n')
+    },
+    actionPath(name) {
+      return name === 'ocr-read' ? '/api/ocr-read' : name === 'paste-to-x99' ? '/api/paste-to-x99' : null
+    },
+  }
+  const app = await createWorkbenchServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir,
+    desktopBridge,
+    bridge: { channel: 'test', protocol: 'test', updateConfig() {}, probe: async () => ({ available: true }) },
+    translator: { describe: async () => ({ available: false, providers: [] }) },
+    files: { setDistro() {} },
+    claudeSessions: { setDistro() {} },
+    terminal: { handleUpgrade() {} },
+    log: { log() {}, warn() {}, error() {} },
+  })
+  await app.start()
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  const request = async (urlPath, init) => {
+    const response = await fetch(base + urlPath, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+    })
+    return { status: response.status, data: await response.json() }
+  }
+  try {
+    let res = await request('/api/desktop/status')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.ready, true)
+
+    res = await request('/api/desktop/ensure', { method: 'POST' })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.ok, true)
+
+    res = await request('/api/desktop/sessions?local=1')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.conversations[0].uuid, 'u-1')
+    assert.equal(calls.at(-1).legacyPath, '/api/sessions?local=1')
+
+    res = await request('/api/desktop/sessions/u-1/messages?refresh=1')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.messages[0].zhText, '你好')
+    assert.equal(calls.at(-1).legacyPath, '/api/sessions/u-1/messages?refresh=1')
+
+    res = await request('/api/desktop/send', { method: 'POST', body: JSON.stringify({ text: 'Hello' }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.enText, 'Hello')
+    assert.deepEqual(calls.at(-1).body, { text: 'Hello' })
+
+    res = await request('/api/desktop/action/ocr-read?engine=rapid%2Bllm', { method: 'POST', body: '{}' })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.chars, 12)
+    assert.equal(calls.at(-1).legacyPath, '/api/ocr-read?engine=rapid%2Bllm')
+
+    res = await request('/api/desktop/action/paste-to-x99', { method: 'POST', body: '{}' })
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/paste-to-x99')
+
+    res = await request('/api/desktop/action/not-allowed', { method: 'POST', body: '{}' })
+    assert.equal(res.status, 404)
+    assert.equal(res.data.ok, false)
+
+    const sse = await fetch(`${base}/api/desktop/events`)
+    assert.equal(sse.status, 200)
+    assert.match(sse.headers.get('content-type') || '', /text\/event-stream/)
+    const text = await sse.text()
+    assert.match(text, /event: init/)
+  } finally {
+    await app.stop()
+    await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {})
+  }
+})

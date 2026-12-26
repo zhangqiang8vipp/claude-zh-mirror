@@ -56,7 +56,10 @@ def normalize_text(s):
 
 def strip_title(title):
     s = (title or "").strip()
-    for suffix in (" — Claude", " - Claude", " — claude", " - claude"):
+    for suffix in (
+        " — Claude Code", " - Claude Code", " — claude code", " - claude code",
+        " — Claude", " - Claude", " — claude", " - claude",
+    ):
         if s.endswith(suffix):
             return s[: -len(suffix)].strip()
     return s
@@ -156,27 +159,52 @@ def find_document_title(frame):
     return candidates[0] if candidates else ""
 
 
-def collect_sidebar_links(frame):
+SIDEBAR_NAV_SKIP = {
+    "new", "new chat", "search", "projects", "your library", "plugins", "view all",
+    "get apps and extensions", "claude", "recents", "recent", "pinned", "settings",
+    "help", "what's new", "upgrade", "sign in",
+}
+
+
+def _sidebar_roots(frame):
+    """Yield (root, require_list_item) for both the Sidebar and Navigation landmarks.
+
+    Older Claude Desktop builds nested conversation links under a list item inside
+    the "Sidebar" landmark. Newer builds render the same links directly under a
+    "Navigation" landmark (no list items), so support both shapes.
+    """
+    roots = []
     sidebar = find_landmark(frame, "Sidebar")
-    if not sidebar:
-        return []
+    if sidebar:
+        roots.append((sidebar, True))
+    navigation = find_landmark(frame, "Navigation")
+    if navigation and navigation != sidebar:
+        roots.append((navigation, False))
+    return roots
+
+
+def collect_sidebar_links(frame):
     links = []
+    for root, require_list_item in _sidebar_roots(frame):
+        seen = set()
 
-    def walk(node, in_item=False):
-        role = role_of(node)
-        if role == "list item":
-            in_item = True
-        if in_item and role == "link":
-            nm = normalize_text(name_of(node))
-            if nm and nm not in links:
-                links.append(nm)
-            return
-        for i in range(kids_of(node)):
-            c = child_at(node, i)
-            if c:
-                walk(c, in_item)
+        def walk(node, in_item=not require_list_item):
+            role = role_of(node)
+            if require_list_item and role == "list item":
+                in_item = True
+            if in_item and role == "link":
+                nm = normalize_text(name_of(node))
+                if nm and nm.lower() not in SIDEBAR_NAV_SKIP and nm not in seen:
+                    seen.add(nm)
+                    if nm not in links:
+                        links.append(nm)
+                return
+            for i in range(kids_of(node)):
+                c = child_at(node, i)
+                if c:
+                    walk(c, in_item)
 
-    walk(sidebar)
+        walk(root, not require_list_item)
     return links
 
 
@@ -186,30 +214,28 @@ def collect_sidebar_targets(frame):
     The sidebar itself can scroll or change height, so callers should click the
     element's current AT-SPI rect instead of a fixed RECENTS_Y0/DY layout.
     """
-    sidebar = find_landmark(frame, "Sidebar")
-    if not sidebar:
-        return []
     targets = []
     seen = set()
+    for root, require_list_item in _sidebar_roots(frame):
 
-    def walk(node, in_item=False):
-        role = role_of(node)
-        if role == "list item":
-            in_item = True
-        if in_item and role == "link":
-            nm = normalize_text(name_of(node))
-            if nm and nm not in seen:
-                rect = _node_visible_rect(node)
-                if rect:
-                    seen.add(nm)
-                    targets.append({"name": nm, "rect": rect})
-            return
-        for i in range(kids_of(node)):
-            c = child_at(node, i)
-            if c:
-                walk(c, in_item)
+        def walk(node, in_item=not require_list_item):
+            role = role_of(node)
+            if require_list_item and role == "list item":
+                in_item = True
+            if in_item and role == "link":
+                nm = normalize_text(name_of(node))
+                if nm and nm.lower() not in SIDEBAR_NAV_SKIP and nm not in seen:
+                    rect = _node_visible_rect(node)
+                    if rect:
+                        seen.add(nm)
+                        targets.append({"name": nm, "rect": rect})
+                return
+            for i in range(kids_of(node)):
+                c = child_at(node, i)
+                if c:
+                    walk(c, in_item)
 
-    walk(sidebar)
+        walk(root, not require_list_item)
     return targets
 
 

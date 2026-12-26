@@ -26,7 +26,7 @@ test('creates, updates, persists and reloads sessions/settings', async () => {
   store.updateSettings({ displayMode: 'bilingual', translateOutput: false, permissionMode: 'invalid-mode', theme: 'dark' })
   assert.equal(store.settings.displayMode, 'bilingual')
   assert.equal(store.settings.translateOutput, false)
-  assert.equal(store.settings.permissionMode, 'acceptEdits')
+  assert.equal(store.settings.permissionMode, 'manual')
   assert.equal(store.settings.theme, 'dark')
   await store.flush()
 

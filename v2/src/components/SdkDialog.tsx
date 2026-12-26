@@ -134,7 +134,7 @@ export function SdkDialog() {
   const [optionsError, setOptionsError] = useState<string | null>(null)
   const [savingOptions, setSavingOptions] = useState(false)
   const [modelDraft, setModelDraft] = useState('')
-  const [permissionDraft, setPermissionDraft] = useState<PermissionMode>('acceptEdits')
+  const [permissionDraft, setPermissionDraft] = useState<PermissionMode>('manual')
   const [thinkingDraft, setThinkingDraft] = useState('')
   const [controlMethod, setControlMethod] = useState('setModel')
   const [controlArgs, setControlArgs] = useState(DEFAULT_ARGS.setModel)
@@ -151,7 +151,7 @@ export function SdkDialog() {
   useEffect(() => {
     if (!open) return
     setModelDraft(session?.model || '')
-    setPermissionDraft(session?.permissionMode || 'acceptEdits')
+    setPermissionDraft(session?.permissionMode || 'manual')
     const thinking = settings?.sdk?.maxThinkingTokens
     setThinkingDraft(thinking === null || thinking === undefined ? '' : String(thinking))
   }, [open, session?.id, session?.model, session?.permissionMode, settings?.sdk?.maxThinkingTokens])

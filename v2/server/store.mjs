@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = {
   effort: 'high',
   fastMode: false,
   ultracode: false,
-  permissionMode: 'acceptEdits',
+  permissionMode: 'manual',
   distro: DEFAULT_DISTRO,
   claudeBin: DEFAULT_CLAUDE_BIN,
   defaultCwd: ALLOWED_HOME,
@@ -206,7 +206,7 @@ function previewOf(message) {
 
 export function normalizePermissionMode(value) {
   if (value === 'default') return 'manual'
-  return PERMISSION_MODES.includes(value) ? value : 'acceptEdits'
+  return PERMISSION_MODES.includes(value) ? value : 'manual'
 }
 
 export function normalizeEffort(value) {

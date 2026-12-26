@@ -400,6 +400,20 @@ def activate_window(wid):
     }
 
 
+A11Y_DISABLE_FLAG_FILE = "/home/claude/.config/claude-zh-a11y.disabled"
+
+
+def a11y_flag_enabled():
+    return not os.path.exists(A11Y_DISABLE_FLAG_FILE)
+
+
+def _claude_cmd():
+    cmd = ["/usr/bin/claude-desktop", "--disable-gpu", "--password-store=gnome-libsecret"]
+    if a11y_flag_enabled():
+        cmd.append("--force-renderer-accessibility")
+    return cmd
+
+
 _DESKTOP_APP_SPECS = {
     "chrome": {
         "cmd": ["/usr/bin/google-chrome-stable", "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble"],
@@ -542,8 +556,9 @@ def _launch_app_locked(app_key):
     else:
         try:
             log = open(log_path, "ab")
+            launch_cmd = _claude_cmd() if app_key == "claude" else spec["cmd"]
             proc = subprocess.Popen(
-                spec["cmd"],
+                launch_cmd,
                 env=_desktop_env(),
                 cwd="/home/claude",
                 stdin=subprocess.DEVNULL,
@@ -772,8 +787,8 @@ def _move_submovement(inp, sx, sy, tx, ty, duration_ms, bend, tremor_amp, peak_a
     inp.sync()
 
 
-def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, hover_ms=None, button_dwell_ms=None):
-    """Move like a human (Fitts + sigma-lognormal + possible correction) and click."""
+def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, hover_ms=None, button_dwell_ms=None, click=True):
+    """Move like a human (Fitts + sigma-lognormal + possible correction) and optionally click."""
     sx, sy = inp.pointer()
     dist = math.hypot(tx - sx, ty - sy)
     already = dist < 5.0
@@ -827,6 +842,8 @@ def human_move_and_click(inp, tx, ty, target_width=30.0, click_target_w=None, ho
         # hand settling after arrival
         sleep_ms(rand_int(20, 46))
 
+    if not click:
+        return {"from": [sx, sy], "to": [round(tx, 1), round(ty, 1)], "dist": round(dist, 1), "already": already, "clicked": False}
     hover = hover_ms if hover_ms is not None else rand_int(45, 100)
     sleep_ms(hover)
     dwell = button_dwell_ms if button_dwell_ms is not None else rand_int(45, 84)
@@ -1422,3 +1439,304 @@ def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):
             }
 
         return {"ok": False, "error": "conversation not found", "actual": get_name(wid)}
+
+
+def _node_rect(node):
+    try:
+        e = node.get_extents(0)
+        if e.width > 0 and e.height > 0:
+            return [int(e.x), int(e.y), int(e.width), int(e.height)]
+    except Exception:
+        pass
+    return None
+
+
+def _sidebar_frame(mod):
+    if not mod:
+        return None
+    app = mod.find_claude_app(2.0)
+    return mod.find_main_frame(app) if app else None
+
+
+def _find_sidebar_more_btn(mod, inp, title):
+    want_exact = f"More options for {title}"
+    want_low = want_exact.lower()
+    for attempt in range(2):
+        frame = _sidebar_frame(mod)
+        if not frame:
+            return None
+        row_rect = None
+        for n in mod.iter_nodes(frame, 3200):
+            role = mod.role_of(n)
+            nm = (mod.name_of(n) or "").strip()
+            if role == "push button" and nm.lower() == want_low:
+                r = _node_rect(n)
+                if r and r[0] < 300:
+                    return r
+            if attempt == 0 and row_rect is None and role == "link" and nm.lower() == title.lower():
+                r = _node_rect(n)
+                if r and r[0] < 300:
+                    row_rect = r
+        if attempt == 0 and row_rect:
+            hx = int(round(row_rect[0] + row_rect[2] * 0.45))
+            hy = int(round(row_rect[1] + row_rect[3] * 0.5))
+            human_move_and_click(inp, hx, hy, target_width=max(40.0, float(row_rect[2]) * 0.6), click=False)
+            sleep_ms(rand_int(220, 320))
+    return None
+
+
+def _wait_menu_item(mod, item_name, timeout=1.6):
+    want = item_name.strip().lower()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        frame = _sidebar_frame(mod)
+        if frame:
+            for n in mod.iter_nodes(frame, 3600):
+                if mod.role_of(n) == "menu item" and (mod.name_of(n) or "").strip().lower() == want:
+                    r = _node_rect(n)
+                    if r:
+                        return r
+        sleep_ms(80)
+    return None
+
+
+def _sidebar_has_title(mod, title):
+    want = title.strip().lower()
+    frame = _sidebar_frame(mod)
+    if not frame:
+        return None
+    for n in mod.iter_nodes(frame, 3200):
+        if mod.role_of(n) == "link" and (mod.name_of(n) or "").strip().lower() == want:
+            r = _node_rect(n)
+            if r and r[0] < 300:
+                return True
+    return False
+
+
+def do_rename(title, new_title):
+    old_t = str(title or "").strip()
+    new_t = " ".join(str(new_title or "").strip().split())
+    if not old_t or not new_t:
+        return {"ok": False, "error": "title and newTitle are required"}
+    if len(new_t) > 120:
+        return {"ok": False, "error": "newTitle too long (max 120 chars)"}
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in new_t):
+        return {"ok": False, "error": "newTitle must be printable ASCII English"}
+    if old_t == new_t:
+        return {"ok": True, "title": new_t, "method": "unchanged"}
+    mod = _get_a11y_mod()
+    if not mod:
+        return {"ok": False, "error": "x99-a11y module unavailable"}
+    with _lock_ctx():
+        main, wins = find_main()
+        if not main:
+            return {"ok": False, "error": "Claude main window not found", "windows": wins}
+        activate(main["id"])
+        inp = X99Input()
+        inp.tap_code(inp.k_escape, hold_ms=rand_int(30, 42))
+        sleep_ms(rand_int(55, 90))
+        btn = _find_sidebar_more_btn(mod, inp, old_t)
+        if not btn:
+            return {"ok": False, "error": f"AT-SPI could not find sidebar menu button for {old_t!r}"}
+        x0, y0, tw, th = btn
+        human_move_and_click(inp, int(round(x0 + tw * random.uniform(0.32, 0.68))), int(round(y0 + th * random.uniform(0.32, 0.68))), target_width=max(20.0, float(tw)))
+        item = _wait_menu_item(mod, "Rename", 1.8)
+        if not item:
+            inp.tap_code(inp.k_escape, hold_ms=35)
+            return {"ok": False, "error": "AT-SPI could not find Rename menu item"}
+        ix, iy, iw, ih = item
+        human_move_and_click(inp, int(round(ix + iw * random.uniform(0.25, 0.72))), int(round(iy + ih * random.uniform(0.32, 0.68))), target_width=max(40.0, float(iw) * 0.7))
+        entry_rect = None
+        deadline = time.time() + 1.8
+        while time.time() < deadline:
+            frame = _sidebar_frame(mod)
+            if frame:
+                for n in mod.iter_nodes(frame, 3600):
+                    if mod.role_of(n) == "entry" and (mod.name_of(n) or "").strip().lower() == "rename":
+                        entry_rect = _node_rect(n)
+                        if entry_rect:
+                            break
+            if entry_rect:
+                break
+            sleep_ms(80)
+        if not entry_rect:
+            inp.tap_code(inp.k_escape, hold_ms=35)
+            return {"ok": False, "error": "AT-SPI could not find inline Rename input"}
+        a_entry = inp.keycode_for_char("a")
+        a_code = a_entry[0] if a_entry else 0x26
+        inp.ctrl_key(a_code, hold_ms=rand_int(36, 52))
+        sleep_ms(rand_int(45, 80))
+        inp.tap_code(inp.k_backspace, hold_ms=rand_int(35, 55))
+        sleep_ms(rand_int(60, 110))
+        for ch in new_t:
+            inp.tap_char(ch, hold_ms=rand_int(26, 48))
+            sleep_ms(rand_int(22, 54))
+        sleep_ms(rand_int(80, 140))
+        inp.tap_code(inp.k_return, hold_ms=rand_int(38, 62))
+        verified = False
+        verify_deadline = time.time() + 2.4
+        while time.time() < verify_deadline:
+            sleep_ms(140)
+            if _sidebar_has_title(mod, new_t) is True:
+                verified = True
+                break
+        return {"ok": True, "oldTitle": old_t, "title": new_t, "verified": verified, "method": "a11y-rename"}
+
+
+def do_delete(title):
+    target_t = str(title or "").strip()
+    if not target_t:
+        return {"ok": False, "error": "title is required"}
+    mod = _get_a11y_mod()
+    if not mod:
+        return {"ok": False, "error": "x99-a11y module unavailable"}
+    with _lock_ctx():
+        main, wins = find_main()
+        if not main:
+            return {"ok": False, "error": "Claude main window not found", "windows": wins}
+        activate(main["id"])
+        inp = X99Input()
+        inp.tap_code(inp.k_escape, hold_ms=rand_int(30, 42))
+        sleep_ms(rand_int(55, 90))
+        btn = _find_sidebar_more_btn(mod, inp, target_t)
+        if not btn:
+            return {"ok": False, "error": f"AT-SPI could not find sidebar menu button for {target_t!r}"}
+        x0, y0, tw, th = btn
+        human_move_and_click(inp, int(round(x0 + tw * random.uniform(0.32, 0.68))), int(round(y0 + th * random.uniform(0.32, 0.68))), target_width=max(20.0, float(tw)))
+        item = _wait_menu_item(mod, "Delete", 1.8)
+        if not item:
+            inp.tap_code(inp.k_escape, hold_ms=35)
+            return {"ok": False, "error": "AT-SPI could not find Delete menu item"}
+        ix, iy, iw, ih = item
+        human_move_and_click(inp, int(round(ix + iw * random.uniform(0.25, 0.72))), int(round(iy + ih * random.uniform(0.32, 0.68))), target_width=max(40.0, float(iw) * 0.7))
+        confirmed = False
+        dlg_deadline = time.time() + 1.2
+        while time.time() < dlg_deadline:
+            frame = _sidebar_frame(mod)
+            confirm_rect = None
+            if frame:
+                for n in mod.iter_nodes(frame, 3600):
+                    if mod.role_of(n) in ("dialog", "alert"):
+                        for sub in mod.iter_nodes(n, 200):
+                            if mod.role_of(sub) == "push button" and (mod.name_of(sub) or "").strip().lower() in ("delete", "confirm", "remove", "yes, delete"):
+                                confirm_rect = _node_rect(sub)
+                                if confirm_rect:
+                                    break
+                        if confirm_rect:
+                            break
+            if confirm_rect:
+                cx, cy, cw, ch = confirm_rect
+                human_move_and_click(inp, int(round(cx + cw * random.uniform(0.32, 0.68))), int(round(cy + ch * random.uniform(0.32, 0.68))), target_width=max(40.0, float(cw) * 0.7))
+                confirmed = True
+                break
+            if _sidebar_has_title(mod, target_t) is False:
+                break
+            sleep_ms(100)
+        verify_deadline = time.time() + 2.4
+        gone = False
+        while time.time() < verify_deadline:
+            if _sidebar_has_title(mod, target_t) is False:
+                gone = True
+                break
+            sleep_ms(140)
+        if not gone:
+            return {"ok": False, "error": f"conversation still visible after delete attempt: {target_t!r}", "confirmed": confirmed}
+        return {"ok": True, "deleted": True, "title": target_t, "confirmed": confirmed, "method": "a11y-delete"}
+
+
+def _list_claude_main_procs():
+    procs = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                raw = f.read().decode("utf-8", errors="ignore")
+            parts = [p for p in raw.split("\x00") if p]
+        except Exception:
+            continue
+        if not parts:
+            continue
+        # Electron rewrites /proc/<pid>/cmdline into a single space-joined string.
+        tokens = " ".join(parts).split()
+        if tokens and tokens[0].endswith("/claude-desktop") and "--disable-gpu" in tokens and not any(t.startswith("--type=") for t in tokens):
+            procs.append((pid, tokens))
+    return procs
+
+
+def set_a11y_flag_and_restart(enabled):
+    import signal
+
+    want = bool(enabled)
+    flag_dir = os.path.dirname(A11Y_DISABLE_FLAG_FILE)
+    os.makedirs(flag_dir, exist_ok=True)
+    if want:
+        try:
+            os.remove(A11Y_DISABLE_FLAG_FILE)
+        except FileNotFoundError:
+            pass
+    else:
+        with open(A11Y_DISABLE_FLAG_FILE, "w", encoding="utf-8") as f:
+            f.write("disabled\n")
+
+    with _lock_ctx():
+        current = _list_claude_main_procs()
+        if current:
+            cur_has_flag = any("--force-renderer-accessibility" in parts for _, parts in current)
+            if cur_has_flag == want:
+                return {"ok": True, "enabled": want, "restarted": False, "flagPresent": cur_has_flag, "pid": current[0][0]}
+            for pid, _ in current:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            stop_deadline = time.time() + 4.5
+            while time.time() < stop_deadline:
+                if not _list_claude_main_procs():
+                    break
+                time.sleep(0.15)
+            for pid, _ in _list_claude_main_procs():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            time.sleep(0.3)
+
+        # Wait for start-claude-vnc.sh loop to respawn Claude with the updated flag;
+        # launch directly only if no respawn loop picked it up within 4.5s.
+        start_deadline = time.time() + 14.0
+        fallback_launched = False
+        while time.time() < start_deadline:
+            alive = _list_claude_main_procs()
+            if alive:
+                new_pid, parts = alive[0]
+                has_flag = "--force-renderer-accessibility" in parts
+                if has_flag == want:
+                    return {"ok": True, "enabled": want, "restarted": True, "flagPresent": has_flag, "pid": new_pid}
+                return {
+                    "ok": False,
+                    "enabled": want,
+                    "restarted": True,
+                    "flagPresent": has_flag,
+                    "pid": new_pid,
+                    "error": f"Claude Desktop restarted with unexpected flag state (flagPresent={has_flag})",
+                }
+            if not fallback_launched and time.time() > start_deadline - 9.5:
+                fallback_launched = True
+                try:
+                    with open("/tmp/claude-desktop99.log", "ab") as log:
+                        subprocess.Popen(
+                            _claude_cmd(),
+                            env=_desktop_env(),
+                            cwd="/home/claude",
+                            stdin=subprocess.DEVNULL,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            start_new_session=True,
+                            close_fds=True,
+                        )
+                except Exception as e:
+                    return {"ok": False, "enabled": want, "restarted": True, "error": str(e)}
+            time.sleep(0.25)
+        return {"ok": False, "enabled": want, "restarted": True, "error": "Claude Desktop did not come back up in time"}

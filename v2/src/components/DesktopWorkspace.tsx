@@ -1,12 +1,18 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
+import { toast } from 'sonner'
 import {
   ArrowDown,
   ArrowUp,
   Check,
   CircleAlert,
   ClipboardPaste,
+  Copy,
+  Dices,
   Eraser,
+  Eye,
+  EyeOff,
+  Folder,
   Languages,
   LoaderCircle,
   Maximize2,
@@ -17,10 +23,16 @@ import {
   PanelLeftOpen,
   PlugZap,
   RefreshCw,
+  RotateCw,
+  Scan,
   ScanText,
   Settings2,
+  Share2,
+  ShieldCheck,
   Sparkles,
   SquarePen,
+  Terminal,
+  UserRound,
   WifiOff,
   X,
 } from 'lucide-react'
@@ -29,42 +41,61 @@ import { useDesktop } from '../store/useDesktop'
 import {
   blocksHaveZh,
   buildVncUrl,
+  fetchDesktopAiTopic,
+  formatDesktopTime,
   messageText,
   messageTranslationReady,
   type DesktopGrabMode,
   type DesktopMessage,
+  type DesktopSendMode,
+  type DesktopTypeSpeed,
 } from '../lib/desktop'
-import { cn } from '../lib/utils'
+import { cn, copyText, formatTime } from '../lib/utils'
 import type { DisplayMode } from '../types'
 import { Button } from './ui/Button'
-import { Select } from './ui/Select'
 import { Tooltip } from './ui/Tooltip'
+import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 
 const MarkdownView = lazy(() => import('./MarkdownView').then((module) => ({ default: module.MarkdownView })))
 
-const GRAB_MODE_OPTIONS: Array<{ value: DesktopGrabMode; label: string }> = [
-  { value: 'off', label: '关闭自动抓取' },
-  { value: 'sse', label: 'SSE 自动同步' },
-  { value: 'auto-copy', label: '自动复制' },
-  { value: 'vision', label: '静默读屏' },
-  { value: 'rapid+llm', label: 'OCR 整理' },
-  { value: 'rapid', label: '纯 OCR' },
+const GRAB_MODES: Array<{ value: 'hybrid' | 'a11y' | 'auto-copy' | 'ocr'; short: string; hint: string }> = [
+  { value: 'hybrid', short: '混合', hint: '直读优先，缺时自动点拷并监听剪贴板' },
+  { value: 'a11y', short: '直读', hint: '仅 AT-SPI 事件流与剪贴板，不动鼠标' },
+  { value: 'auto-copy', short: '点拷', hint: '仅拟人点击复制按钮，保留完整格式' },
+  { value: 'ocr', short: '译屏', hint: '仅本机画面实时译屏，不碰桌面进程' },
 ]
 
+const TYPE_SPEED_OPTIONS: Array<{ value: DesktopTypeSpeed; label: string; title: string }> = [
+  { value: 'slow', label: '慢速', title: '拟人打字慢速（68ms 基准间隔）' },
+  { value: 'natural', label: '自然', title: '拟人打字自然节奏（38ms 基准间隔，推荐）' },
+  { value: 'fast', label: '稍快', title: '拟人打字稍快（22ms 基准间隔）' },
+]
+
+const SEND_MODE_OPTIONS: Array<{ value: DesktopSendMode; label: string; short: string; title: string }> = [
+  { value: 'bg-x99', label: '后台 :99 无感', short: ':99 真实桌面', title: '后台 :99 无感输入：不抢焦点、不碰 Windows 剪贴板' },
+  { value: 'wsl-type', label: '前台 WSLg', short: 'WSLg 前台', title: '通过 Windows 原生 type-claude.exe 输入到前台 WSLg 窗口' },
+  { value: 'clipboard', label: '仅复制英文', short: '复制英文', title: '默认安全模式：仅改写为美式英文并写入剪贴板，不自动输入、不自动发送' },
+]
+
+function normalizeCoreGrabMode(mode: DesktopGrabMode): 'hybrid' | 'a11y' | 'auto-copy' | 'ocr' {
+  if (mode === 'a11y' || mode === 'sse') return 'a11y'
+  if (mode === 'auto-copy') return 'auto-copy'
+  if (mode === 'ocr' || mode === 'vision' || mode === 'rapid+llm' || mode === 'rapid') return 'ocr'
+  return 'hybrid'
+}
+
 function grabButtonLabel(mode: DesktopGrabMode) {
-  if (mode === 'auto-copy') return '立即复制'
-  if (mode === 'vision') return '静默读屏'
-  if (mode === 'rapid+llm') return 'OCR 整理'
-  if (mode === 'rapid') return '纯 OCR'
-  return '拉取历史'
+  if (mode === 'auto-copy') return '立即点拷'
+  if (mode === 'a11y' || mode === 'sse') return '直读一次'
+  if (mode === 'ocr' || mode === 'vision' || mode === 'rapid+llm' || mode === 'rapid') return '抓图识别'
+  return '抓一次'
 }
 
 function grabButtonTitle(mode: DesktopGrabMode) {
   if (mode === 'auto-copy') return '立即滚到底并拟人点击复制最新回复'
-  if (mode === 'vision') return '滚动截长图 → 视觉模型还原 Markdown'
-  if (mode === 'rapid+llm') return '滚动截长图 → 本地 OCR + 语言模型整理 Markdown'
-  if (mode === 'rapid') return '滚动截长图 → 纯本地 RapidOCR 识别'
-  return '从 :99 重新拉取当前会话完整消息（恢复漏抓的回复）'
+  if (mode === 'a11y' || mode === 'sse') return '通过 AT-SPI 直接读取当前会话最新消息（不动鼠标）'
+  if (mode === 'ocr' || mode === 'vision' || mode === 'rapid+llm' || mode === 'rapid') return '滚动截长图并用 RapidOCR + 模型整理 Markdown 写入聊天框'
+  return '优先直读，失败自动拟人点拷，仍失败再 OCR 兜底'
 }
 
 function desktopBusyState(state?: string) {
@@ -97,12 +128,46 @@ export function DesktopTopBar() {
   const ensureBridge = useDesktop((state) => state.ensureBridge)
   const grabMode = useDesktop((state) => state.grabMode)
   const setGrabMode = useDesktop((state) => state.setGrabMode)
+  const typeSpeed = useDesktop((state) => state.typeSpeed)
+  const setTypeSpeed = useDesktop((state) => state.setTypeSpeed)
+  const sendMode = useDesktop((state) => state.sendMode)
+  const setSendMode = useDesktop((state) => state.setSendMode)
+  const a11yEnabled = useDesktop((state) => state.a11yEnabled)
+  const a11yBusy = useDesktop((state) => state.a11yBusy)
+  const setA11yEnabled = useDesktop((state) => state.setA11yEnabled)
   const grabReply = useDesktop((state) => state.grabReply)
   const translatingAll = useDesktop((state) => state.translatingAll)
   const translateProgress = useDesktop((state) => state.translateProgress)
   const translateAllMessages = useDesktop((state) => state.translateAllMessages)
   const clearTranslationHistory = useDesktop((state) => state.clearTranslationHistory)
   const hasActiveSession = useDesktop((state) => Boolean(state.activeUuid))
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
+  const [selectedGrabMode, setSelectedGrabMode] = useState<'hybrid' | 'a11y' | 'auto-copy' | 'ocr'>(
+    normalizeCoreGrabMode(grabMode),
+  )
+
+  useEffect(() => {
+    if (grabMode !== 'off') setSelectedGrabMode(normalizeCoreGrabMode(grabMode))
+  }, [grabMode])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
 
   if (!settings) return <header className="topbar" />
 
@@ -158,7 +223,6 @@ export function DesktopTopBar() {
 
       <div className="topbar-right">
         <div className="mode-switch hide-sm" role="group" aria-label="回答显示模式">
-          <Languages size={12} className="opacity-55" />
           {(
             [
               ['zh', '中'],
@@ -178,89 +242,213 @@ export function DesktopTopBar() {
           ))}
         </div>
 
-        <span className="topbar-divider desktop-only-divider" />
+        <div className="desktop-menu-wrap" ref={menuWrapRef}>
+          <Tooltip content={grabMode === 'off' ? '桌面翻译（点击展开）' : `桌面翻译已开启：${GRAB_MODES.find((m) => m.value === grabMode)?.short ?? grabMode}`}>
+            <button
+              type="button"
+              className={cn('icon-btn', (grabMode !== 'off' || menuOpen) && 'is-active')}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label="桌面翻译"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {translatingAll || actionBusy === 'ocr-read' || actionBusy === 'auto-copy-now' || actionBusy === 'reload-messages' || actionBusy === 'clear-history' ? (
+                <LoaderCircle size={15} className="animate-spin" />
+              ) : (
+                <Languages size={16} />
+              )}
+            </button>
+          </Tooltip>
 
-        <Tooltip content="把剪贴板内容粘入 :99 输入框">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!bridge.ready || Boolean(actionBusy)}
-            onClick={() => void pasteToX99()}
-          >
-            <ClipboardPaste size={16} />
-          </button>
-        </Tooltip>
-        <Tooltip content="强制翻译当前剪贴板">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!bridge.ready || Boolean(actionBusy)}
-            onClick={() => void translateClipboard()}
-          >
-            <Languages size={16} />
-          </button>
-        </Tooltip>
-        <Tooltip content="把当前会话里的英文回复逐条翻译为中文">
-          <button
-            type="button"
-            className="desktop-text-btn"
-            disabled={!bridge.ready || !hasActiveSession || translatingAll || Boolean(actionBusy)}
-            onClick={() => void translateAllMessages()}
-          >
-            {translatingAll ? (
-              <LoaderCircle size={13} className="animate-spin" />
-            ) : (
-              <Languages size={13} />
-            )}
-            <span>{translatingAll ? translateProgress || '翻译中…' : '译中文'}</span>
-          </button>
-        </Tooltip>
-        <Tooltip content="清空右侧中文翻译记录（不删除 :99 会话）">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!bridge.ready || Boolean(actionBusy)}
-            onClick={() => void clearTranslationHistory()}
-          >
-            {actionBusy === 'clear-history' ? (
-              <LoaderCircle size={16} className="animate-spin" />
-            ) : (
-              <Eraser size={16} />
-            )}
-          </button>
-        </Tooltip>
+          {menuOpen && (
+            <div className="desktop-menu-popover" role="menu" aria-label="桌面翻译菜单">
+              <div className="desktop-menu-head">
+                <div className="desktop-menu-head-title">
+                  <Languages size={14} className={grabMode !== 'off' ? 'is-accent' : 'opacity-60'} />
+                  <span>桌面翻译</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={grabMode !== 'off'}
+                  aria-label="开关桌面翻译"
+                  disabled={!bridge.ready || Boolean(actionBusy)}
+                  className={cn('desktop-switch', grabMode !== 'off' && 'is-on')}
+                  onClick={() => {
+                    const next = grabMode === 'off' ? selectedGrabMode : 'off'
+                    void setGrabMode(next)
+                  }}
+                >
+                  <span className="desktop-switch-thumb" />
+                </button>
+              </div>
 
-        <span className="topbar-divider" />
+              <div className="desktop-mode-grid" role="group" aria-label="回复抓取模式">
+                {GRAB_MODES.map((item) => {
+                  const selected = selectedGrabMode === item.value
+                  const active = grabMode !== 'off' && normalizeCoreGrabMode(grabMode) === item.value
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      disabled={!bridge.ready || Boolean(actionBusy)}
+                      className={cn('desktop-mode-pill', selected && 'is-selected', active && 'is-on')}
+                      onClick={() => {
+                        setSelectedGrabMode(item.value)
+                        void setGrabMode(item.value)
+                      }}
+                    >
+                      {item.short}
+                    </button>
+                  )
+                })}
+              </div>
 
-        <Tooltip content="选择从 :99 获取 Claude 回复的方式（沿用 v1 回复获取引擎）">
-          <div className="desktop-grab-mode">
-            <Select
-              value={grabMode}
-              onValueChange={(value) => void setGrabMode(value as DesktopGrabMode)}
-              options={GRAB_MODE_OPTIONS}
-              ariaLabel="回复抓取方式"
-              className="desktop-grab-select"
-              disabled={!bridge.ready || Boolean(actionBusy)}
-            />
-          </div>
-        </Tooltip>
-        <Tooltip content={grabButtonTitle(grabMode)}>
-          <button
-            type="button"
-            className="desktop-text-btn desktop-grab-btn"
-            disabled={!bridge.ready || Boolean(actionBusy) || (grabMode !== 'off' && grabMode !== 'sse' && !hasActiveSession)}
-            onClick={() => void grabReply()}
-          >
-            {actionBusy === 'ocr-read' || actionBusy === 'auto-copy-now' || actionBusy === 'reload-messages' ? (
-              <LoaderCircle size={13} className="animate-spin" />
-            ) : (
-              <ScanText size={13} />
-            )}
-            <span>{grabButtonLabel(grabMode)}</span>
-          </button>
-        </Tooltip>
+              <p className="desktop-menu-hint">
+                {GRAB_MODES.find((item) => item.value === selectedGrabMode)?.hint ?? ''}
+              </p>
 
-        <span className="topbar-divider" />
+              <div className="desktop-menu-sep" />
+
+              <div className="desktop-menu-head desktop-menu-subhead">
+                <div className="desktop-menu-head-title">
+                  {a11yEnabled ? <Eye size={14} className="is-accent" /> : <EyeOff size={14} className="opacity-60" />}
+                  <span>AT-SPI 直读</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={a11yEnabled}
+                  aria-label="开关 AT-SPI 直读"
+                  disabled={a11yBusy || Boolean(actionBusy)}
+                  className={cn('desktop-switch', a11yEnabled && 'is-on')}
+                  onClick={() => void setA11yEnabled(!a11yEnabled)}
+                >
+                  <span className="desktop-switch-thumb" />
+                </button>
+              </div>
+              <p className="desktop-menu-hint">
+                {a11yBusy
+                  ? '正在切换启动参数并重启 :99 Claude…'
+                  : a11yEnabled
+                    ? '开启中：带 --force-renderer-accessibility 读取目录/模型/历史'
+                    : '已关闭：已去掉启动参数并重启 :99 Claude，仅用点拷或译屏'}
+              </p>
+
+              <div className="desktop-menu-sep" />
+
+              <div className="desktop-menu-label">拟人打字节奏</div>
+              <div className="desktop-mode-grid is-three" role="group" aria-label="拟人打字节奏">
+                {TYPE_SPEED_OPTIONS.map((item) => (
+                  <Tooltip key={item.value} content={item.title}>
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusy)}
+                      aria-pressed={typeSpeed === item.value}
+                      className={cn('desktop-mode-pill', typeSpeed === item.value && 'is-selected is-on')}
+                      onClick={() => setTypeSpeed(item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  </Tooltip>
+                ))}
+              </div>
+
+              <div className="desktop-menu-label">输入方式（默认仅复制，不自动输入）</div>
+              <div className="desktop-mode-grid is-three" role="group" aria-label="输入方式">
+                {SEND_MODE_OPTIONS.map((item) => (
+                  <Tooltip key={item.value} content={item.title}>
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusy)}
+                      aria-pressed={sendMode === item.value}
+                      className={cn('desktop-mode-pill', sendMode === item.value && 'is-selected is-on')}
+                      onClick={() => setSendMode(item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  </Tooltip>
+                ))}
+              </div>
+
+              <div className="desktop-menu-sep" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="desktop-menu-item"
+                disabled={!bridge.ready || Boolean(actionBusy) || (grabMode !== 'off' && grabMode !== 'sse' && !hasActiveSession)}
+                title={grabButtonTitle(grabMode)}
+                onClick={() => {
+                  setMenuOpen(false)
+                  void grabReply()
+                }}
+              >
+                <ScanText size={14} />
+                <span>{grabButtonLabel(grabMode)}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="desktop-menu-item"
+                disabled={!bridge.ready || !hasActiveSession || translatingAll || Boolean(actionBusy)}
+                onClick={() => {
+                  setMenuOpen(false)
+                  void translateAllMessages()
+                }}
+              >
+                <Sparkles size={14} />
+                <span>{translatingAll ? translateProgress || '翻译中…' : '译当前会话'}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="desktop-menu-item"
+                disabled={!bridge.ready || Boolean(actionBusy)}
+                onClick={() => {
+                  setMenuOpen(false)
+                  void translateClipboard()
+                }}
+              >
+                <Languages size={14} />
+                <span>译剪贴板</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="desktop-menu-item"
+                disabled={!bridge.ready || Boolean(actionBusy)}
+                onClick={() => {
+                  setMenuOpen(false)
+                  void pasteToX99()
+                }}
+              >
+                <ClipboardPaste size={14} />
+                <span>粘入 :99 输入框</span>
+              </button>
+
+              <div className="desktop-menu-sep" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="desktop-menu-item is-danger"
+                disabled={!bridge.ready || Boolean(actionBusy)}
+                title="清空右侧中文翻译记录（不删除 :99 会话）"
+                onClick={() => {
+                  setMenuOpen(false)
+                  void clearTranslationHistory()
+                }}
+              >
+                <Eraser size={14} />
+                <span>清空中文记录</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         <Tooltip content="刷新当前桌面会话与历史">
           <button type="button" className="icon-btn" disabled={refreshBusy} onClick={() => void handleRefresh()}>
@@ -363,6 +551,7 @@ function DesktopChatPane() {
   const messagesError = useDesktop((state) => state.messagesError)
   const bridge = useDesktop((state) => state.bridge)
   const online = useDesktop((state) => state.online)
+  const a11yEnabled = useDesktop((state) => state.a11yEnabled)
   const desktopStatus = useDesktop((state) => state.desktopStatus)
   const newChatBusy = useDesktop((state) => state.newChatBusy)
   const newChat = useDesktop((state) => state.newChat)
@@ -372,6 +561,9 @@ function DesktopChatPane() {
   const refreshSessions = useDesktop((state) => state.refreshSessions)
   const remoteActiveUuid = useDesktop((state) => state.remoteActiveUuid)
   const sessions = useDesktop((state) => state.sessions)
+  const meta = useDesktop((state) => state.meta)
+  const modeSwitching = useDesktop((state) => state.modeSwitching)
+  const setDesktopMode = useDesktop((state) => state.setDesktopMode)
 
   const displayMode = useWorkbench((state) => state.settings?.displayMode || 'zh')
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -422,9 +614,11 @@ function DesktopChatPane() {
     ? '正在从 :99 读取历史消息…'
     : activeUuid
       ? `${messages.length} 条消息${bridge.ready && online ? ' · 已与 :99 同步' : ''}`
-      : bridge.ready
-        ? '选择左侧会话，或直接输入开始新对话'
-        : '等待桌面桥连接'
+      : !a11yEnabled
+        ? 'AT-SPI 直读已关闭'
+        : bridge.ready
+          ? '选择左侧会话，或直接输入开始新对话'
+          : '等待桌面桥连接'
 
   return (
     <div className="chat-pane desktop-chat-pane">
@@ -433,9 +627,43 @@ function DesktopChatPane() {
           <span className="desktop-chat-title">{displayTitle}</span>
           <span className="desktop-chat-sub">{subtitle}</span>
         </div>
-        {runtimeLabel && (
-          <span className="desktop-chat-runtime">{runtimeLabel}</span>
-        )}
+        <div className="desktop-chat-meta-right">
+          {runtimeLabel && (
+            <span className="desktop-chat-runtime">{runtimeLabel}</span>
+          )}
+          <div className="desktop-scale-switch desktop-claude-mode-switch" role="group" aria-label=":99 Claude 模式">
+            {(['chat', 'code'] as const).map((mode) => {
+              const label = mode === 'chat' ? 'Chat' : 'Code'
+              const isActive = a11yEnabled && meta.mode === mode
+              return (
+                <Tooltip
+                  key={mode}
+                  content={
+                    !a11yEnabled
+                      ? 'AT-SPI 已关闭，无法自动定位 :99 模式按钮'
+                      : isActive
+                        ? `当前处于 :99 ${label} 模式`
+                        : `拟人点击切换 :99 真实 Claude 窗口到 ${label} 模式`
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={!bridge.ready || !a11yEnabled || modeSwitching}
+                    aria-pressed={isActive}
+                    className={cn('desktop-scale-btn', isActive && 'is-active')}
+                    onClick={() => void setDesktopMode(mode)}
+                  >
+                    {modeSwitching && !isActive ? (
+                      <LoaderCircle size={10} className="animate-spin" />
+                    ) : (
+                      label
+                    )}
+                  </button>
+                </Tooltip>
+              )
+            })}
+          </div>
+        </div>
       </div>
 
       <div ref={scrollRef} className="chat-scroll desktop-chat-scroll" onScroll={handleScroll}>
@@ -574,7 +802,7 @@ function DesktopEmptyState({
     return (
       <div className="desktop-empty-card">
         <div className="desktop-empty-icon">
-          <Sparkles size={20} />
+          <ClaudeBrandIcon size={22} />
         </div>
         <div className="desktop-empty-title">这个会话还没有消息</div>
         <div className="desktop-empty-desc">可以直接在下方输入中文，也可以用右上角读屏 OCR 从 :99 重新抓取回复。</div>
@@ -591,7 +819,7 @@ function DesktopEmptyState({
   return (
     <div className="desktop-empty-card">
       <div className="desktop-empty-icon">
-        {online ? <Sparkles size={20} /> : <WifiOff size={20} />}
+        {online ? <ClaudeBrandIcon size={22} /> : <WifiOff size={20} />}
       </div>
       <div className="desktop-empty-title">{online ? '桌面 Claude 通道已连接' : '等待 :99 中的 Claude Desktop'}</div>
       <div className="desktop-empty-desc">
@@ -617,18 +845,89 @@ function DesktopEmptyState({
   )
 }
 
+function resolveDesktopMessageTs(message: DesktopMessage) {
+  if (typeof message.ts === 'number' && Number.isFinite(message.ts) && message.ts > 0) return message.ts
+  const created = formatDesktopTime(typeof message.created_at === 'string' ? message.created_at : null)
+  return created > 0 ? created : 0
+}
+
+function formatDesktopRelativeTime(ts: number) {
+  if (!ts) return ''
+  const diffMs = Date.now() - ts
+  if (diffMs < 60_000) return '刚刚'
+  const mins = Math.floor(diffMs / 60_000)
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days} 天前`
+  return formatTime(ts)
+}
+
 function DesktopMessageItem({ message, displayMode }: { message: DesktopMessage; displayMode: DisplayMode }) {
+  const retranslateMessage = useDesktop((state) => state.retranslateMessage)
+  const [localMode, setLocalMode] = useState<DisplayMode | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [shared, setShared] = useState(false)
+  const [retranslating, setRetranslating] = useState(false)
+
+  useEffect(() => {
+    setLocalMode(null)
+  }, [displayMode])
+
+  const effectiveMode = localMode ?? displayMode
+  const msgTs = resolveDesktopMessageTs(message)
+  const relTime = formatDesktopRelativeTime(msgTs)
+  const fullTime = msgTs ? new Date(msgTs).toLocaleString('zh-CN') : ''
+
+  async function handleCopy(text: string) {
+    if (!text) return
+    if (await copyText(text)) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    }
+  }
+
+  async function handleShare(zhText: string, enText: string) {
+    const shareBody =
+      effectiveMode === 'bilingual' && zhText && enText && zhText !== enText
+        ? `${zhText}\n\n---\n\n${enText}`
+        : effectiveMode === 'en'
+          ? enText || zhText
+          : zhText || enText
+    if (!shareBody) return
+    if (await copyText(shareBody)) {
+      setShared(true)
+      toast.success('已复制可分享内容')
+      window.setTimeout(() => setShared(false), 1400)
+    }
+  }
+
   if (message.role === 'user') {
     const zh = String(message.zhText || '')
     const en = String(message.enText || '')
-    const primary = displayMode === 'en' ? en || zh : zh || en
-    const secondary = displayMode === 'bilingual' && en && zh && en !== zh ? en : ''
+    const primary = effectiveMode === 'en' ? en || zh : zh || en
+    const secondary = effectiveMode === 'bilingual' && en && zh && en !== zh ? en : ''
     return (
       <div className="message-row message-row-user desktop-message-row">
         <div className="user-message-card desktop-user-card">
           <div className="user-message-text">{primary || '…'}</div>
           {secondary && <div className="user-message-en">{secondary}</div>}
           {message._pending && <div className="desktop-message-pending">正在输入到 :99…</div>}
+          {!message._pending && (
+            <div className="user-message-tools">
+              {relTime && (
+                <Tooltip content={fullTime}>
+                  <span className="desktop-msg-time">{relTime}</span>
+                </Tooltip>
+              )}
+              <Tooltip content="复制消息">
+                <button type="button" className="mini-icon-btn" onClick={() => void handleCopy(primary)}>
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              </Tooltip>
+            </div>
+          )}
         </div>
       </div>
     )
@@ -636,39 +935,106 @@ function DesktopMessageItem({ message, displayMode }: { message: DesktopMessage;
 
   const zhText = messageText(message, 'zh')
   const enText = messageText(message, 'en')
-  const showZh = displayMode !== 'en'
+  const showZh = effectiveMode !== 'en'
   const primary = showZh ? zhText || enText : enText || zhText
-  const secondary = displayMode === 'bilingual' && zhText && enText && zhText !== enText ? enText : ''
+  const secondary = effectiveMode === 'bilingual' && zhText && enText && zhText !== enText ? enText : ''
   const hasZh = blocksHaveZh(message.blocks)
+  const hasEn = Boolean(String(message.rawEn || message.enText || '').trim())
   const translationPending = showZh && !message.streaming && !hasZh && Boolean(message.rawEn) && !messageTranslationReady(message)
 
   return (
     <div className="message-row message-row-assistant desktop-message-row">
-      <div className="assistant-avatar">
-        <Sparkles size={15} />
+      <div className="assistant-avatar desktop-assistant-avatar">
+        <ClaudeBrandIcon size={14} />
       </div>
       <div className="assistant-body">
-        <div className="assistant-head">
-          <span className="assistant-name">Claude · 桌面</span>
-          {message.streaming && (
-            <span className="assistant-state">
-              <LoaderCircle size={11} className="animate-spin" /> 正在输出
-            </span>
-          )}
-          {translationPending && <span className="translation-chip is-busy">译文准备中</span>}
-          {message.history && !message.streaming && <span className="translation-chip">:99 历史</span>}
-        </div>
+        {(message.streaming || translationPending) && (
+          <div className="assistant-head desktop-assistant-head">
+            {message.streaming && (
+              <span className="assistant-state">
+                <LoaderCircle size={11} className="animate-spin" /> 正在输出
+              </span>
+            )}
+            {translationPending && <span className="translation-chip is-busy">译文准备中</span>}
+          </div>
+        )}
         <div className="assistant-content desktop-assistant-content">
           <Suspense fallback={<div className="desktop-md-fallback">{primary}</div>}>
             <MarkdownView text={primary || ''} streaming={Boolean(message.streaming)} />
             {secondary && (
               <div className="desktop-en-sub">
-                <div className="desktop-en-label">EN</div>
                 <MarkdownView text={secondary} />
               </div>
             )}
           </Suspense>
         </div>
+        {!message.streaming && (
+          <div className="assistant-footer desktop-assistant-footer">
+            <div className="assistant-footer-actions">
+              <Tooltip content="复制回答">
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  aria-label="复制回答"
+                  onClick={() => void handleCopy(primary)}
+                >
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              </Tooltip>
+              <Tooltip content="复制为可分享内容">
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  aria-label="分享回答"
+                  onClick={() => void handleShare(zhText, enText)}
+                >
+                  {shared ? <Check size={13} /> : <Share2 size={13} />}
+                </button>
+              </Tooltip>
+              {relTime && (
+                <Tooltip content={fullTime}>
+                  <span className="desktop-msg-time">{relTime}</span>
+                </Tooltip>
+              )}
+            </div>
+            <div className="assistant-footer-meta desktop-msg-controls">
+              <div className="desktop-msg-lang" role="group" aria-label="单条显示语言">
+                {(
+                  [
+                    ['bilingual', '双'],
+                    ['zh', '中'],
+                    ['en', '英'],
+                  ] as Array<[DisplayMode, string]>
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={cn('desktop-msg-lang-btn', effectiveMode === mode && 'is-active')}
+                    onClick={() => setLocalMode(mode)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {hasEn && (
+                <button
+                  type="button"
+                  className="mini-link desktop-msg-retranslate"
+                  disabled={retranslating}
+                  onClick={() => {
+                    setRetranslating(true)
+                    void retranslateMessage(message)
+                      .catch(() => {})
+                      .finally(() => setRetranslating(false))
+                  }}
+                >
+                  <RotateCw size={11} className={cn(retranslating && 'animate-spin')} />
+                  <span>{retranslating ? '重译中' : '重译'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
@@ -683,11 +1049,20 @@ function DesktopComposer() {
   const sendMessage = useDesktop((state) => state.sendMessage)
   const desktopStatus = useDesktop((state) => state.desktopStatus)
   const bridge = useDesktop((state) => state.bridge)
+  const typeSpeed = useDesktop((state) => state.typeSpeed)
+  const sendMode = useDesktop((state) => state.sendMode)
+  const meta = useDesktop((state) => state.meta)
+  const metaLoading = useDesktop((state) => state.metaLoading)
+  const a11yEnabled = useDesktop((state) => state.a11yEnabled)
+  const refreshMeta = useDesktop((state) => state.refreshMeta)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [topicBusy, setTopicBusy] = useState(false)
 
   const runtimeState = desktopStatus?.state
   const busy = sending || desktopBusyState(runtimeState)
   const disabled = !bridge.ready || busy
+  const sendModeOption = SEND_MODE_OPTIONS.find((item) => item.value === sendMode) || SEND_MODE_OPTIONS[2]
+  const speedLabel = TYPE_SPEED_OPTIONS.find((item) => item.value === typeSpeed)?.label || '自然'
 
   useEffect(() => {
     const el = textareaRef.current
@@ -706,15 +1081,40 @@ function DesktopComposer() {
     await sendMessage(text)
   }
 
+  async function loadAiTopic() {
+    if (topicBusy || busy || !bridge.ready) return
+    setTopicBusy(true)
+    try {
+      const data = await fetchDesktopAiTopic()
+      setDraft(data.zhPrompt)
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      })
+      const source = data.source ? `${data.source}${data.sourceTitle ? ` · ${data.sourceTitle}` : ''}` : ''
+      toast.success(source ? `已填入美国 AI 热点：${source.slice(0, 72)}` : '已填入美国 AI 热点开场白')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '抓取 AI 热点失败')
+    } finally {
+      setTopicBusy(false)
+    }
+  }
+
   const placeholder = !bridge.ready
     ? '桌面桥未就绪，启动后在下方输入…'
     : sending
-      ? '正在把消息拟人输入到 :99…'
+      ? sendMode === 'clipboard'
+        ? '正在改写为美式英文并复制到剪贴板…'
+        : '正在把消息拟人输入到 :99…'
       : runtimeState === 'typing'
         ? ':99 正在敲字中，请稍候…'
         : runtimeState === 'generating'
           ? '已发送，正在等待 Claude 回复并自动复制…'
-          : '输入你想对桌面 Claude 说的话，中文即可…'
+          : sendMode === 'clipboard'
+            ? '输入中文，改写为美式英文后复制到剪贴板…'
+            : '输入你想对桌面 Claude 说的话，中文即可…'
 
   return (
     <div className="composer-wrap desktop-composer-wrap">
@@ -751,14 +1151,27 @@ function DesktopComposer() {
             aria-label="发送到桌面 Claude"
           />
           <div className="composer-actions">
-            <div className="composer-pipeline">
-              <span>中文直输</span>
-              <span className="composer-arrow">→</span>
-              <span>自动改写英文</span>
-              <span className="composer-arrow">→</span>
-              <span>:99 真实桌面</span>
+            <div className="desktop-composer-left">
+              <Tooltip content="抓取今日美国 AI / 科技热点（HN / TechCrunch / The Verge），生成一句工程师视角的开场白填入输入框">
+                <button
+                  type="button"
+                  className="desktop-topic-btn"
+                  disabled={disabled || topicBusy}
+                  onClick={() => void loadAiTopic()}
+                >
+                  {topicBusy ? <LoaderCircle size={12} className="animate-spin" /> : <Dices size={12} />}
+                  <span>{topicBusy ? '抓热点中…' : 'AI 热点'}</span>
+                </button>
+              </Tooltip>
+              <div className="composer-pipeline">
+                <span>中文直输</span>
+                <span className="composer-arrow">→</span>
+                <span>自动改写英文</span>
+                <span className="composer-arrow">→</span>
+                <span>{sendModeOption.short}</span>
+              </div>
             </div>
-            <Tooltip content={busy ? '正在处理中' : '发送到 :99 (Enter)'}>
+            <Tooltip content={busy ? '正在处理中' : sendMode === 'clipboard' ? '改写并复制美式英文 (Enter)' : `发送到 :99 (Enter) · ${speedLabel}节奏`}>
               <button
                 type="button"
                 className="send-btn"
@@ -770,18 +1183,147 @@ function DesktopComposer() {
             </Tooltip>
           </div>
         </div>
+        <div className="composer-underbar desktop-composer-foot" aria-label="桌面 Claude 当前环境">
+          <div className="desktop-composer-foot-left">
+            <Tooltip content="运行环境：WSL2 claude-us 隔离容器">
+              <span className="desktop-foot-chip">
+                <Terminal size={12} />
+                <span>claude-us</span>
+              </span>
+            </Tooltip>
+            <Tooltip
+              content={
+                meta.folder
+                  ? `当前 :99 工作目录：${meta.folder}（AT-SPI 只读同步；切换目录请在右侧画面操作）`
+                  : a11yEnabled
+                    ? '当前 :99 工作目录尚未从 AT-SPI 识别'
+                    : 'AT-SPI 直读已关闭'
+              }
+            >
+              <span className={cn('desktop-foot-chip', meta.folder && 'is-folder')}>
+                <Folder size={13} className="desktop-folder-icon" />
+                <span className="desktop-foot-ellipsis">
+                  {meta.folder || (!a11yEnabled ? 'AT-SPI 已关' : bridge.ready ? '未识别目录' : 'Claude Desktop')}
+                </span>
+              </span>
+            </Tooltip>
+            {meta.model && (
+              <Tooltip content={`当前 :99 模型：${meta.model}（AT-SPI 只读同步；暂未自动化二级 Model 弹窗）`}>
+                <span className="desktop-foot-chip">
+                  <Sparkles size={12} />
+                  <span className="desktop-foot-ellipsis">{meta.model}</span>
+                </span>
+              </Tooltip>
+            )}
+            {meta.permissionMode && (
+              <Tooltip content={`当前 :99 权限模式：${meta.permissionMode}（AT-SPI 只读同步）`}>
+                <span className="desktop-foot-chip">
+                  <ShieldCheck size={12} />
+                  <span className="desktop-foot-ellipsis">{meta.permissionMode}</span>
+                </span>
+              </Tooltip>
+            )}
+          </div>
+          <div className="desktop-composer-foot-right">
+            {meta.account && (
+              <Tooltip content={`当前 :99 登录账号档位：${meta.account}（AT-SPI 只读同步）`}>
+                <span className="desktop-foot-chip is-muted">
+                  <UserRound size={11} />
+                  <span className="desktop-foot-ellipsis">{meta.account}</span>
+                </span>
+              </Tooltip>
+            )}
+            <Tooltip content={a11yEnabled ? '重新读取 :99 模式、目录、模型与账号状态' : 'AT-SPI 已关闭'}>
+              <button
+                type="button"
+                className="desktop-foot-refresh"
+                aria-label="刷新桌面元数据"
+                disabled={!bridge.ready || !a11yEnabled || metaLoading}
+                onClick={() => void refreshMeta(true)}
+              >
+                <RefreshCw size={11} className={cn(metaLoading && 'animate-spin')} />
+              </button>
+            </Tooltip>
+          </div>
+        </div>
         <div className="composer-hint">
-          <span>回复自动翻译并同步为 v2 气泡 · Enter 发送 · Shift+Enter 换行</span>
+          <span>
+            {sendMode === 'clipboard'
+              ? '仅复制英文：复制后到 :99 粘贴并回车发送'
+              : `拟人节奏：${speedLabel} · 回复自动翻译并同步为 v2 气泡 · Enter 发送 · Shift+Enter 换行`}
+          </span>
         </div>
       </div>
     </div>
   )
 }
 
-function VncFrame({ className, style }: { className?: string; style?: CSSProperties }) {
+const VNC_ORIGIN = 'http://127.0.0.1:6080'
+let vncFrameSeq = 0
+
+function requestVncCanvasFrame(
+  iframe: HTMLIFrameElement | null,
+  timeoutMs = 2000,
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const win = iframe?.contentWindow
+    if (!win) {
+      reject(new Error('画面窗口未连接'))
+      return
+    }
+    const id = ++vncFrameSeq
+    const timer = window.setTimeout(() => {
+      window.removeEventListener('message', onMessage)
+      reject(new Error('画面未响应帧读取，请重连 VNC'))
+    }, timeoutMs)
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== VNC_ORIGIN || event.source !== win) return
+      const data = event.data as {
+        type?: string
+        id?: number
+        ok?: boolean
+        width?: number
+        height?: number
+        dataUrl?: string
+        error?: string
+      } | null
+      if (!data || data.type !== 'mirror-ui:frame' || data.id !== id) return
+      window.clearTimeout(timer)
+      window.removeEventListener('message', onMessage)
+      if (!data.ok || !data.dataUrl) {
+        reject(new Error(data.error || 'canvas 尚未就绪'))
+        return
+      }
+      resolve({
+        dataUrl: data.dataUrl,
+        width: typeof data.width === 'number' && data.width > 0 ? data.width : 1600,
+        height: typeof data.height === 'number' && data.height > 0 ? data.height : 900,
+      })
+    }
+    window.addEventListener('message', onMessage)
+    try {
+      win.postMessage({ type: 'mirror-ui:grab-frame', id }, VNC_ORIGIN)
+    } catch (error) {
+      window.clearTimeout(timer)
+      window.removeEventListener('message', onMessage)
+      reject(error instanceof Error ? error : new Error('发送帧请求失败'))
+    }
+  })
+}
+
+function VncFrame({
+  className,
+  style,
+  iframeRef,
+}: {
+  className?: string
+  style?: CSSProperties
+  iframeRef?: React.RefObject<HTMLIFrameElement | null>
+}) {
   const nonce = useDesktop((state) => state.vncNonce)
   const scale = useDesktop((state) => state.screenScale)
-  const frameRef = useRef<HTMLIFrameElement>(null)
+  const localRef = useRef<HTMLIFrameElement>(null)
+  const frameRef = iframeRef ?? localRef
 
   useEffect(() => {
     return () => {
@@ -791,7 +1333,7 @@ function VncFrame({ className, style }: { className?: string; style?: CSSPropert
         // ignore unmount cleanup failures
       }
     }
-  }, [])
+  }, [frameRef])
 
   return (
     <iframe
@@ -806,6 +1348,60 @@ function VncFrame({ className, style }: { className?: string; style?: CSSPropert
   )
 }
 
+function DesktopLiveOcrOverlay({
+  stageWidth,
+  stageHeight,
+}: {
+  stageWidth: number
+  stageHeight: number
+}) {
+  const liveOcr = useDesktop((state) => state.liveOcr)
+  const frameW = liveOcr.width > 0 ? liveOcr.width : 1600
+  const frameH = liveOcr.height > 0 ? liveOcr.height : 900
+  const scale = Math.min(stageWidth / frameW, stageHeight / frameH)
+  const fittedW = frameW * scale
+  const fittedH = frameH * scale
+  const offsetX = (stageWidth - fittedW) / 2
+  const offsetY = (stageHeight - fittedH) / 2
+
+  return (
+    <div
+      className="desktop-live-ocr-overlay"
+      style={{ left: offsetX, top: offsetY, width: fittedW, height: fittedH }}
+    >
+      {liveOcr.items.map((item, idx) => {
+        const boxW = Math.max(12, item.x1 - item.x0)
+        const boxH = Math.max(8, item.y1 - item.y0)
+        const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
+        return (
+          <div
+            key={`${idx}:${item.x0}:${item.y0}`}
+            className="desktop-live-ocr-item"
+            style={{
+              left: `${(item.x0 / frameW) * 100}%`,
+              top: `${(item.y0 / frameH) * 100}%`,
+              minWidth: `${(boxW / frameW) * 100}%`,
+              maxWidth: '96%',
+              height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
+              fontSize: `${fontPx}px`,
+            }}
+          >
+            <span>{item.zh}</span>
+          </div>
+        )
+      })}
+      <div className="desktop-live-ocr-badge">
+        <span className="runtime-dot is-ok" />
+        <span>
+          {liveOcr.error
+            ? `实时译屏异常：${liveOcr.error.slice(0, 36)}`
+            : `实时译屏 · ${liveOcr.engine || 'PP-OCRv6'}${liveOcr.elapsedMs ? ` · ${liveOcr.elapsedMs}ms` : ''}${liveOcr.pending > 0 ? ` · 翻译中 ${liveOcr.pending}` : ''}`}
+        </span>
+      </div>
+    </div>
+  )
+}
+
 function DesktopScreenPane() {
   const bridge = useDesktop((state) => state.bridge)
   const actionBusy = useDesktop((state) => state.actionBusy)
@@ -813,11 +1409,61 @@ function DesktopScreenPane() {
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
   const screenScale = useDesktop((state) => state.screenScale)
   const setScreenScale = useDesktop((state) => state.setScreenScale)
+  const grabMode = useDesktop((state) => state.grabMode)
+  const pollLiveOcr = useDesktop((state) => state.pollLiveOcr)
+  const clearLiveOcr = useDesktop((state) => state.clearLiveOcr)
+  const setLiveOcrError = useDesktop((state) => state.setLiveOcrError)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const ensureBridge = useDesktop((state) => state.ensureBridge)
   const refreshBridgeStatus = useDesktop((state) => state.refreshBridgeStatus)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const vncIframeRef = useRef<HTMLIFrameElement>(null)
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
 
   const vncReady = bridge.ready && bridge.vncOk
+  const liveOcrActive = vncReady && !screenExpanded && grabMode === 'ocr' && screenScale === 'fit'
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const update = () => {
+      const rect = el.getBoundingClientRect()
+      setStageSize({ width: rect.width, height: rect.height })
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (!liveOcrActive) {
+      if (grabMode !== 'ocr') clearLiveOcr()
+      return
+    }
+    let cancelled = false
+    let ticking = false
+    const tick = async () => {
+      if (cancelled || ticking || document.visibilityState === 'hidden') return
+      ticking = true
+      try {
+        const frame = await requestVncCanvasFrame(vncIframeRef.current, 2000)
+        if (!cancelled) await pollLiveOcr(frame)
+      } catch (error) {
+        if (!cancelled) {
+          setLiveOcrError(error instanceof Error ? error.message : '读取画面帧失败')
+        }
+      } finally {
+        ticking = false
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [liveOcrActive, grabMode, pollLiveOcr, clearLiveOcr, setLiveOcrError])
 
   return (
     <div className="desktop-screen-pane">
@@ -830,24 +1476,23 @@ function DesktopScreenPane() {
           </span>
         </div>
         <div className="desktop-screen-actions">
-          <div className="desktop-scale-switch" role="group" aria-label="画面比例">
-            {(
-              [
-                ['fit', '自适应', '整屏缩放到面板，适合快速浏览'],
-                ['actual', '1:1', '原始像素；画面静止，用滚轮或滚动条平移，点击位置不漂移'],
-              ] as const
-            ).map(([value, label, tip]) => (
-              <Tooltip key={value} content={tip}>
-                <button
-                  type="button"
-                  className={cn('desktop-scale-btn', screenScale === value && 'is-active')}
-                  onClick={() => setScreenScale(value)}
-                >
-                  {label}
-                </button>
-              </Tooltip>
-            ))}
-          </div>
+          <Tooltip
+            content={
+              screenScale === 'fit'
+                ? '切为 1:1 原图（最清晰，滚轮/滚动条平移）'
+                : '切为适应窗口（整屏缩放）'
+            }
+          >
+            <button
+              type="button"
+              className={cn('icon-btn', screenScale === 'actual' && 'is-active')}
+              aria-label={screenScale === 'fit' ? '切为 1:1 原图' : '切为适应窗口'}
+              aria-pressed={screenScale === 'actual'}
+              onClick={() => setScreenScale(screenScale === 'fit' ? 'actual' : 'fit')}
+            >
+              {screenScale === 'fit' ? <Scan size={15} /> : <Minimize2 size={14} />}
+            </button>
+          </Tooltip>
           <Tooltip content="重启 VNC 服务并重连">
             <button
               type="button"
@@ -866,12 +1511,17 @@ function DesktopScreenPane() {
         </div>
       </div>
 
-      <div className="desktop-vnc-stage">
+      <div className="desktop-vnc-stage" ref={stageRef}>
         {vncReady ? (
           screenExpanded ? (
             <div className="desktop-vnc-hold">大屏已展开</div>
           ) : (
-            <VncFrame />
+            <>
+              <VncFrame iframeRef={vncIframeRef} />
+              {liveOcrActive && stageSize.width > 0 && stageSize.height > 0 && (
+                <DesktopLiveOcrOverlay stageWidth={stageSize.width} stageHeight={stageSize.height} />
+              )}
+            </>
           )
         ) : (
           <div className="desktop-vnc-placeholder">

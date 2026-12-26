@@ -1,6 +1,6 @@
 # Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
 
-> 当前版本：**v1.9.16（桌面版最终稳定归档）**（v1.9.16：新增回复获取关闭模式 `replyMode=off` 并停用自动同步；修复 WSL 桌面重复启动 Claude 导致窗口切换被抢回焦点。WSL Chrome 通过 WSLg `/dev/dxg` + Mesa D3D12 使用 Windows 真实 GPU：启动环境加 `MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0` 并自动识别 `MESA_D3D12_DEFAULT_ADAPTER_NAME`（NVIDIA/AMD/Intel，优先独显；可用 `MIRROR_WSL_GPU_ADAPTER` 覆盖），WebGL 渲染器从 `Mesa llvmpipe` 变为 `ANGLE (Microsoft Corporation, D3D12 (NVIDIA GeForce RTX 5060 Laptop GPU), OpenGL 4.6)`；WebGPU 仍不启用 SwiftShader，保持不可用）。v1.9.13：回退 v1.9.12 的 WebGPU 启用（仅能拿到 `google/swiftshader` 软件适配器，比不支持更像虚拟机/无头环境）。v1.9.11：补齐 Ubuntu 桌面常见字体基线 fonts-noto-core / fonts-ubuntu / fonts-cantarell / fonts-freefont-ttf，严格保持中文字体为 0。v1.9.10：WSL 安装 Noto Color Emoji + speech-dispatcher/espeak-ng；Chrome 统一使用 `chrome-cdp` 单一资料目录；环境体检浏览器项同步检查 WebGL/语音，并保留 12 项出口/TLS/DNS/IPv6/WebRTC 体检。
+> 当前版本：**v2.0.0（Claude ZH React 中文工作台）**（默认推荐 CLI 通道；桌面 Claude 通道与 v1.9.16 旧版工作台继续保留。安全默认：所有自动化/高风险开关默认关闭，CLI 权限为手动确认，桌面通道默认仅复制英文不自动输入/发送，AT-SPI 自动直读、自动监听、回复抓取、OCR、9333 调试口默认关闭；需要开启时请先咨询 AI 或截图相关界面让 AI 指导。v1.9.16 桌面版最终归档见 Release `v1.9.16`。）
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
@@ -346,7 +346,7 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 | 外部 API 兜底 | `?engine=auto` | 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 仅在直接调用接口且未指定明确引擎时使用 |
 
 - 配置（`config.json`，`config.example.json` 有完整最优默认模板）：
-  - 默认 UI：`mode=bg-x99`、`speed=natural`、`autoSend=true`、`autoCopy=false`、`replyMode=off`（纯 SSE）、`isSwapped=true`（镜像在左、Claude 在右）、`theme=system`（跟随系统）、`splitH=50`、`splitV=44`、`zhFont=16.5`、`vpPref=auto`。`server.js` 启动时会把缺失字段按这套默认值补齐，前端首次启动也使用同一套默认值。
+  - 安全默认 UI：`mode=clipboard`（仅复制英文，不自动输入/发送）、`speed=slow`、`autoSend=false`、`autoCopy=false`、`a11yEnabled=false`、`replyMode=off`（不抓取回复）、`isSwapped=true`（镜像在左、Claude 在右）、`theme=system`（跟随系统）、`splitH=50`、`splitV=44`、`zhFont=16.5`、`vpPref=auto`。`server.js` 启动时会把缺失字段按这套默认值补齐；前端首次启动也使用同一套安全默认值。需要开启自动化功能前请先确认用途，或截图相关界面咨询 AI。
   - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider，默认模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`。
   - `ocr.llmFormat.enabled / models`：路径二用的文本模型列表（优先按 `models` 里写的 id 匹配 `llmProviders` 的模型，且会跳过返回太短/被安全策略过滤的结果）。
 - 截屏（`wsl-scripts/x99-grab-chat.py`，源文件在仓库，`/api/env-init` 会部署到 WSL `/usr/local/bin/`）：

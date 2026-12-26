@@ -62,7 +62,7 @@ export const SDK_CONTROL_METHODS = new Set([
 export function mapSdkPermissionMode(permissionMode) {
   if (permissionMode === 'manual' || permissionMode === 'default') return 'default'
   if (VALID_SDK_PERMISSION_MODES.has(permissionMode)) return permissionMode
-  return 'acceptEdits'
+  return 'default'
 }
 
 /**
@@ -133,7 +133,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     effort = 'high',
     fastMode = false,
     ultracode = false,
-    permissionMode = 'acceptEdits',
+    permissionMode = 'manual',
     resumeSessionId = '',
     sessionId = '',
     userMessageUuid = '',

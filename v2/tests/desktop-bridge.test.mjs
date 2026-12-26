@@ -100,7 +100,14 @@ test('v2 server exposes desktop channel proxy, actions and allowlist', async () 
       res.end('event: init\ndata: {"status":{"state":"connected"}}\n\n')
     },
     actionPath(name) {
-      return name === 'ocr-read' ? '/api/ocr-read' : name === 'paste-to-x99' ? '/api/paste-to-x99' : null
+      if (name === 'ocr-read') return '/api/ocr-read'
+      if (name === 'paste-to-x99') return '/api/paste-to-x99'
+      if (name === 'x99-meta') return '/api/x99-meta'
+      if (name === 'x99-mode') return '/api/x99-mode'
+      if (name === 'x99-rename') return '/api/x99-rename'
+      if (name === 'x99-delete') return '/api/x99-delete'
+      if (name === 'a11y-mode') return '/api/a11y-mode'
+      return null
     },
   }
   const app = await createWorkbenchServer({
@@ -156,6 +163,37 @@ test('v2 server exposes desktop channel proxy, actions and allowlist', async () 
     res = await request('/api/desktop/action/paste-to-x99', { method: 'POST', body: '{}' })
     assert.equal(res.status, 200)
     assert.equal(calls.at(-1).legacyPath, '/api/paste-to-x99')
+
+    res = await request('/api/desktop/action/x99-meta?refresh=1')
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/x99-meta?refresh=1')
+
+    res = await request('/api/desktop/action/x99-mode', { method: 'POST', body: JSON.stringify({ mode: 'code' }) })
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/x99-mode')
+    assert.deepEqual(calls.at(-1).body, { mode: 'code' })
+
+    const realBridge = createDesktopBridge({ repoRoot: 'C:/mirror-ui', log: { warn() {} } })
+    assert.equal(realBridge.actionPath('x99-meta'), '/api/x99-meta')
+    assert.equal(realBridge.actionPath('x99-mode'), '/api/x99-mode')
+    assert.equal(realBridge.actionPath('x99-rename'), '/api/x99-rename')
+    assert.equal(realBridge.actionPath('x99-delete'), '/api/x99-delete')
+    assert.equal(realBridge.actionPath('a11y-mode'), '/api/a11y-mode')
+
+    res = await request('/api/desktop/action/x99-rename', { method: 'POST', body: JSON.stringify({ uuid: 'u-1', title: 'Old', newTitle: 'New' }) })
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/x99-rename')
+    assert.deepEqual(calls.at(-1).body, { uuid: 'u-1', title: 'Old', newTitle: 'New' })
+
+    res = await request('/api/desktop/action/x99-delete', { method: 'POST', body: JSON.stringify({ uuid: 'u-1', title: 'Old' }) })
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/x99-delete')
+    assert.deepEqual(calls.at(-1).body, { uuid: 'u-1', title: 'Old' })
+
+    res = await request('/api/desktop/action/a11y-mode', { method: 'POST', body: JSON.stringify({ enabled: false }) })
+    assert.equal(res.status, 200)
+    assert.equal(calls.at(-1).legacyPath, '/api/a11y-mode')
+    assert.deepEqual(calls.at(-1).body, { enabled: false })
 
     res = await request('/api/desktop/action/not-allowed', { method: 'POST', body: '{}' })
     assert.equal(res.status, 404)

@@ -83,7 +83,7 @@ export function effortLabel(effort?: string | null) {
 }
 
 export function permissionOption(mode?: string | null): PermissionOption {
-  return PERMISSION_OPTIONS.find((item) => item.value === mode) || PERMISSION_OPTIONS[1]
+  return PERMISSION_OPTIONS.find((item) => item.value === mode) || PERMISSION_OPTIONS[0]
 }
 
 export function formatActualModel(actual?: string | null) {

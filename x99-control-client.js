@@ -46,6 +46,22 @@ function controlNew() {
   return controlRequest("/new", {}, 10000);
 }
 
+function controlMode(mode) {
+  return controlRequest("/mode", { mode }, 12000);
+}
+
+function controlRename({ title, newTitle }) {
+  return controlRequest("/rename", { title: title || "", newTitle: newTitle || "" }, 25000);
+}
+
+function controlDelete({ title }) {
+  return controlRequest("/delete", { title: title || "" }, 25000);
+}
+
+function controlA11yRestart(enabled) {
+  return controlRequest("/a11y-restart", { enabled: Boolean(enabled) }, 35000);
+}
+
 function controlType({ text, baseDelay = 38, autoSend = true, clickInput = true }) {
   return controlRequest("/type", { text, baseDelay, autoSend, clickInput }, 90000);
 }
@@ -72,6 +88,10 @@ module.exports = {
   controlHealth,
   controlSelect,
   controlNew,
+  controlMode,
+  controlRename,
+  controlDelete,
+  controlA11yRestart,
   controlType,
   controlDesktop,
   controlActivate,

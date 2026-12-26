@@ -32,13 +32,13 @@ export function buildTurnArgs({
   claudeBin = DEFAULT_CLAUDE_BIN,
   model = '',
   effort = 'high',
-  permissionMode = 'acceptEdits',
+  permissionMode = 'manual',
   resumeSessionId = '',
   sessionId = '',
 } = {}) {
   const effectivePermission = permissionMode === 'default'
     ? 'manual'
-    : VALID_PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'acceptEdits'
+    : VALID_PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'manual'
   const effectiveEffort = VALID_EFFORT_LEVELS.includes(effort) ? effort : 'high'
   const cliArgs = [
     '--print',
@@ -198,7 +198,7 @@ export class ClaudeBridge {
     messageId,
     cwd = '/home/claude',
     model = '',
-    permissionMode = 'acceptEdits',
+    permissionMode = 'manual',
     resumeSessionId = '',
     sessionId = '',
     onEvent = () => {},

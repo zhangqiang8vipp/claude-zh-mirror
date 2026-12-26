@@ -297,7 +297,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         effort: current?.effort ?? get().settings?.effort ?? 'high',
         fastMode: current?.fastMode ?? get().settings?.fastMode ?? false,
         ultracode: current?.ultracode ?? get().settings?.ultracode ?? false,
-        permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'acceptEdits',
+        permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'manual',
       })
       detachSessionEvents()
       subscribedSession = null

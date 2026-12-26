@@ -5515,3 +5515,11 @@ button:disabled {
   width: 18px !important;
   height: 18px !important;
 }
+
+/* Tree keyboard focus ring only when the row really has focus */
+.ht-row.is-focused {
+  box-shadow: none;
+}
+.ht-row.is-focused:focus-visible {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 46%, transparent);
+}

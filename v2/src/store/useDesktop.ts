@@ -1,10 +1,14 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
 import {
+  blocksHaveZh,
   desktopRequest,
+  type DesktopBlock,
   type DesktopBridgeStatus,
+  type DesktopGrabMode,
   type DesktopMessage,
   type DesktopRuntimeStatus,
+  type DesktopScreenScale,
   type DesktopSession,
   type DesktopSessionsPayload,
 } from '../lib/desktop'
@@ -12,6 +16,29 @@ import {
 export type WorkbenchChannel = 'cli' | 'desktop'
 
 const CHANNEL_KEY = 'claude-zh-workbench-channel'
+const SCALE_KEY = 'claude-zh-desktop-scale'
+const GRAB_MODES: DesktopGrabMode[] = ['off', 'sse', 'auto-copy', 'vision', 'rapid+llm', 'rapid']
+
+function initialScale(): DesktopScreenScale {
+  try {
+    return localStorage.getItem(SCALE_KEY) === 'actual' ? 'actual' : 'fit'
+  } catch {
+    return 'fit'
+  }
+}
+
+function isGrabMode(value: unknown): value is DesktopGrabMode {
+  return typeof value === 'string' && (GRAB_MODES as string[]).includes(value)
+}
+
+function initialGrabMode(): DesktopGrabMode {
+  try {
+    const saved = localStorage.getItem('claude-zh-desktop-grab-mode')
+    return isGrabMode(saved) ? saved : 'off'
+  } catch {
+    return 'off'
+  }
+}
 
 function initialChannel(): WorkbenchChannel {
   try {
@@ -60,7 +87,11 @@ interface DesktopState {
   newChatBusy: boolean
   screenOpen: boolean
   screenExpanded: boolean
+  screenScale: DesktopScreenScale
   vncNonce: number
+  grabMode: DesktopGrabMode
+  translatingAll: boolean
+  translateProgress: string
 
   setChannel: (channel: WorkbenchChannel) => void
   setDraft: (draft: string) => void
@@ -79,6 +110,11 @@ interface DesktopState {
   clearSendError: () => void
   setScreenOpen: (open: boolean) => void
   setScreenExpanded: (expanded: boolean) => void
+  setScreenScale: (scale: DesktopScreenScale) => void
+  setGrabMode: (mode: DesktopGrabMode) => Promise<void>
+  grabReply: () => Promise<void>
+  translateAllMessages: () => Promise<void>
+  clearTranslationHistory: () => Promise<void>
   reconnectVnc: () => Promise<void>
   pasteToX99: () => Promise<void>
   translateClipboard: () => Promise<void>
@@ -104,6 +140,26 @@ export const useDesktop = create<DesktopState>((set, get) => {
       replyWatchTimer = null
     }
     replyWatchGeneration += 1
+  }
+
+  async function syncGrabModeFromLegacy() {
+    try {
+      const data = await desktopRequest<{ ok?: boolean; mode?: string; replyMode?: string }>(
+        '/api/desktop/action/reply-mode',
+        undefined,
+        10_000,
+      )
+      const mode = data?.mode || data?.replyMode
+      if (!isGrabMode(mode)) return
+      set({ grabMode: mode })
+      try {
+        localStorage.setItem('claude-zh-desktop-grab-mode', mode)
+      } catch {
+        // ignore persistence failures
+      }
+    } catch {
+      // keep the locally persisted selection when the legacy query fails
+    }
   }
 
   /**
@@ -227,7 +283,11 @@ export const useDesktop = create<DesktopState>((set, get) => {
     newChatBusy: false,
     screenOpen: true,
     screenExpanded: false,
+    screenScale: initialScale(),
     vncNonce: Date.now(),
+    grabMode: initialGrabMode(),
+    translatingAll: false,
+    translateProgress: '',
 
     setChannel: (channel) => {
       try {
@@ -260,6 +320,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
           if (!state.sessionsLoading && !state.sessionsLoaded) {
             void state.refreshSessions({ local: true, silent: true })
           }
+          void syncGrabModeFromLegacy()
         } catch {
           // ignore malformed init payload
         }
@@ -479,6 +540,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
         set({ bridge: next, online: Boolean(data.ready) })
         if (data.ready) {
           await get().refreshSessions({ local: true })
+          void syncGrabModeFromLegacy()
         } else {
           set({ sessionsLoading: false, sessionsError: next.error || '桌面桥未就绪' })
         }
@@ -691,6 +753,161 @@ export const useDesktop = create<DesktopState>((set, get) => {
 
     setScreenExpanded: (expanded) => set({ screenExpanded: expanded }),
 
+    setScreenScale: (scale) => {
+      try {
+        localStorage.setItem(SCALE_KEY, scale)
+      } catch {
+        // ignore persistence failures
+      }
+      set({ screenScale: scale })
+    },
+
+    setGrabMode: async (mode) => {
+      if (!isGrabMode(mode)) return
+      const previous = get().grabMode
+      set({ grabMode: mode })
+      try {
+        localStorage.setItem('claude-zh-desktop-grab-mode', mode)
+      } catch {
+        // ignore persistence failures
+      }
+      try {
+        const data = await desktopRequest<{ ok?: boolean; error?: string; replyMode?: string }>(
+          '/api/desktop/action/reply-mode',
+          { method: 'POST', body: JSON.stringify({ mode }) },
+          15_000,
+        )
+        if (!data || data.ok === false) throw new Error(data?.error || '切换抓取方式失败')
+      } catch (error) {
+        set({ grabMode: previous })
+        try {
+          localStorage.setItem('claude-zh-desktop-grab-mode', previous)
+        } catch {
+          // ignore persistence failures
+        }
+        toast.error(error instanceof Error ? error.message : '切换抓取方式失败')
+      }
+    },
+
+    grabReply: async () => {
+      const mode = get().grabMode
+      if (get().actionBusy) return
+      if (mode === 'off' || mode === 'sse') {
+        set({ actionBusy: 'reload-messages' })
+        toast.message('正在从 :99 重新拉取当前会话完整消息…')
+        try {
+          await get().reloadMessages(true)
+          toast.success('已重新拉取当前会话')
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : '拉取会话失败')
+        } finally {
+          set({ actionBusy: null })
+        }
+        return
+      }
+      if (mode === 'auto-copy') {
+        set({ actionBusy: 'auto-copy-now' })
+        try {
+          const data = await desktopRequest<{ ok?: boolean; error?: string }>(
+            '/api/desktop/action/auto-copy-now',
+            { method: 'POST', body: '{}' },
+            30_000,
+          )
+          if (!data || data.ok === false) throw new Error(data?.error || '触发自动复制失败')
+          toast.success('已触发自动复制，完成后会同步最新回复')
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : '触发自动复制失败')
+        } finally {
+          set({ actionBusy: null })
+        }
+        return
+      }
+      set({ actionBusy: 'ocr-read' })
+      toast.message(mode === 'vision' ? '正在静默读屏并用视觉模型还原回复…' : '正在读屏并抓取最新回复，可能需要几十秒…')
+      try {
+        const data = await desktopRequest<{ ok?: boolean; error?: string; chars?: number; engine?: string }>(
+          `/api/desktop/action/ocr-read?engine=${encodeURIComponent(mode)}`,
+          { method: 'POST', body: '{}' },
+          300_000,
+        )
+        if (!data || data.ok === false) throw new Error(data?.error || '抓取回复失败')
+        toast.success(`已抓取回复：${data.chars || 0} 字符（${data.engine || mode}）`)
+        // Keep the SSE 'message' bubble in place; only refresh the session list summary.
+        window.setTimeout(() => {
+          void get().refreshSessions({ local: true, silent: true })
+        }, 900)
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : '抓取回复失败')
+      } finally {
+        set({ actionBusy: null })
+      }
+    },
+
+    translateAllMessages: async () => {
+      if (get().translatingAll) return
+      const targets = get().messages.filter(
+        (message) =>
+          message.role === 'assistant' &&
+          !message.streaming &&
+          Boolean(String(message.rawEn || '').trim()) &&
+          !blocksHaveZh(message.blocks),
+      )
+      if (!targets.length) {
+        toast.info('当前会话没有需要翻译的英文回复')
+        return
+      }
+      set({ translatingAll: true, translateProgress: '' })
+      let done = 0
+      try {
+        for (const target of targets) {
+          set({ translateProgress: `翻译 ${done + 1}/${targets.length}` })
+          const raw = String(target.rawEn || '')
+          const data = await desktopRequest<{ ok?: boolean; error?: string; blocks?: DesktopBlock[] }>(
+            '/api/desktop/action/translate-blocks',
+            { method: 'POST', body: JSON.stringify({ text: raw }) },
+            120_000,
+          )
+          if (!data || data.ok === false || !Array.isArray(data.blocks)) {
+            throw new Error(data?.error || '翻译失败')
+          }
+          const blocks = data.blocks
+          const targetId = target.id
+          set((state) => ({
+            messages: state.messages.map((item) =>
+              item.role === 'assistant' && ((targetId && item.id === targetId) || item.rawEn === raw)
+                ? { ...item, blocks }
+                : item,
+            ),
+          }))
+          done += 1
+        }
+        toast.success(`已翻译 ${done} 条回复`)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '翻译失败'
+        toast.error(done ? `已翻译 ${done} 条，后续失败：${message}` : `翻译失败：${message}`)
+      } finally {
+        set({ translatingAll: false, translateProgress: '' })
+      }
+    },
+
+    clearTranslationHistory: async () => {
+      if (get().actionBusy) return
+      set({ actionBusy: 'clear-history' })
+      try {
+        const data = await desktopRequest<{ ok?: boolean; error?: string }>(
+          '/api/desktop/action/clear-history',
+          { method: 'POST', body: '{}' },
+          30_000,
+        )
+        if (!data || data.ok === false) throw new Error(data?.error || '清空翻译记录失败')
+        toast.success('已清空翻译记录')
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : '清空翻译记录失败')
+      } finally {
+        set({ actionBusy: null })
+      }
+    },
+
     reconnectVnc: async () => {
       if (get().actionBusy) return
       set({ actionBusy: 'vnc-restart', bridge: { ...get().bridge, vncOk: false } })
@@ -766,9 +983,11 @@ export const useDesktop = create<DesktopState>((set, get) => {
         )
         if (!data || data.ok === false) throw new Error(data?.error || 'OCR 读屏失败')
         toast.success(`读屏完成：${data.chars || 0} 字符（${data.engine || 'rapid+llm'}）`)
-        setTimeout(() => {
-          if (get().activeUuid) void get().loadMessages(get().activeUuid as string, { force: true })
-        }, 700)
+        // The legacy server broadcasts the grabbed reply as an SSE 'message' event.
+        // Do not overwrite the message list here, otherwise an OCR-only capture can vanish.
+        window.setTimeout(() => {
+          void get().refreshSessions({ local: true, silent: true })
+        }, 900)
       } catch (error) {
         toast.error(error instanceof Error ? error.message : 'OCR 读屏失败')
       } finally {

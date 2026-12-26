@@ -242,73 +242,47 @@ def generate_vnc_clean():
   html, body { width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #181818 !important; }
   #top_bar, #noVNC_status_bar { display: none !important; }
   #screen { width: 100vw !important; height: 100vh !important; overflow: hidden !important; }
-  /* 1:1 原图模式：不显示滚动条，画面切换成「鼠标贴边自动平移」 */
-  #screen > div { overflow: hidden !important; scrollbar-width: none !important; -ms-overflow-style: none !important; }
-  #screen > div::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+  /* 1:1 原图模式：画布不自动移动（避免点击目标在光标下滑走），用内部滚动条/滚轮手动平移 */
+  #screen > div {
+    overflow: auto !important;
+    scrollbar-width: thin !important;
+    scrollbar-color: rgba(255, 255, 255, .34) transparent !important;
+  }
+  #screen > div::-webkit-scrollbar { width: 9px !important; height: 9px !important; background: transparent !important; }
+  #screen > div::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .3) !important; border-radius: 999px !important; }
+  #screen > div::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .5) !important; }
+  #screen > div::-webkit-scrollbar-track { background: transparent !important; }
+  #screen > div::-webkit-scrollbar-corner { background: transparent !important; }
 </style>
 <script>
 (function () {
-  var EDGE = 30;        // 鼠标距面板边缘多少 CSS 像素开始自动平移
-  var MIN_SPEED = 2.2;  // 刚进入边缘带时的速度 (px/帧)
-  var MAX_SPEED = 16;   // 贴死边缘时的最大速度 (px/帧)
-  var screenEl = null;   // <script> 在 <head> 里执行，此时 #screen 还没解析出来，用到时再取
-  var px = null, py = null, inside = false, buttonsDown = false, raf = null;
-
-  function getScreen() { if (!screenEl) screenEl = document.getElementById('screen'); return screenEl; }
   function scroller() {
-    var el = getScreen();
+    var el = document.getElementById('screen');
     var first = el && el.firstElementChild;
     return first && first.tagName === 'DIV' ? first : null;
   }
   function panMode() {
     return !!(window.__rfb && window.__rfb.scaleViewport === false);
   }
-  function speed(dist) {
-    if (dist >= EDGE) return 0;
-    var k = Math.max(0, Math.min(1, (EDGE - dist) / EDGE));
-    return Math.min(MAX_SPEED, MIN_SPEED + k * k * (MAX_SPEED - MIN_SPEED));
-  }
-  function tick() {
-    raf = null;
-    var sc = scroller();
-    if (!sc || !panMode() || !inside || buttonsDown || px === null) return;
-    var el = getScreen(); if (!el) return;
-    var w = el.clientWidth, h = el.clientHeight;
-    var dl = px, dr = w - px, dt = py, db = h - py;
-    var vx = 0, vy = 0;
-    if (dl < EDGE) vx = -speed(Math.max(0, dl));
-    else if (dr < EDGE) vx = speed(Math.max(0, dr));
-    if (dt < EDGE) vy = -speed(Math.max(0, dt));
-    else if (db < EDGE) vy = speed(Math.max(0, db));
-    if (!vx && !vy) return;
-    var maxL = Math.max(0, sc.scrollWidth - sc.clientWidth);
-    var maxT = Math.max(0, sc.scrollHeight - sc.clientHeight);
-    var nl = Math.max(0, Math.min(maxL, sc.scrollLeft + vx));
-    var nt = Math.max(0, Math.min(maxT, sc.scrollTop + vy));
-    var moved = false;
-    if (nl !== sc.scrollLeft) { sc.scrollLeft = nl; moved = true; }
-    if (nt !== sc.scrollTop) { sc.scrollTop = nt; moved = true; }
-    if (moved) raf = requestAnimationFrame(tick);
-  }
-  function kick() { if (raf === null) raf = requestAnimationFrame(tick); }
+  function clamp(value, max) { return Math.max(0, Math.min(max, value)); }
 
-  document.addEventListener('mousemove', function (e) {
-    inside = true; px = e.clientX; py = e.clientY; kick();
-  }, true);
-  document.addEventListener('mousedown', function () { buttonsDown = true; });
-  document.addEventListener('mouseup', function () { buttonsDown = false; kick(); });
-  document.documentElement.addEventListener('mouseleave', function () { inside = false; px = null; });
+  // Wheel pans the clipped 1:1 canvas. The screen never moves on its own, so pointer
+  // coordinates stay stable under the cursor and clicks land on the intended target.
   document.addEventListener('wheel', function (e) {
     if (!panMode()) return;
     var sc = scroller(); if (!sc) return;
+    var maxL = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    var maxT = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    if (maxL <= 0 && maxT <= 0) return;
     e.preventDefault();
     var dx = (e.deltaX || 0) + (e.shiftKey ? (e.deltaY || 0) : 0);
     var dy = e.shiftKey ? 0 : (e.deltaY || 0);
-    sc.scrollLeft = Math.max(0, Math.min(Math.max(0, sc.scrollWidth - sc.clientWidth), sc.scrollLeft + dx));
-    sc.scrollTop = Math.max(0, Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), sc.scrollTop + dy));
+    // When only the horizontal axis overflows (the common split-pane case),
+    // a plain vertical wheel scrolls the canvas sideways.
+    if (dy && maxT <= 0 && maxL > 0) { dx += dy; dy = 0; }
+    sc.scrollLeft = clamp(sc.scrollLeft + dx, maxL);
+    sc.scrollTop = clamp(sc.scrollTop + dy, maxT);
   }, { passive: false });
-  window.addEventListener('resize', kick);
-
 })();
 </script></head>"""
     assert "</head>" in out, "vnc_lite.html: </head> not found"

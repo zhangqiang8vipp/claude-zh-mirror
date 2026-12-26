@@ -44,6 +44,12 @@ x11.XOpenDisplay.argtypes = [c_char_p]
 x11.XOpenDisplay.restype = c_void_p
 x11.XDefaultRootWindow.argtypes = [c_void_p]
 x11.XDefaultRootWindow.restype = c_ulong
+x11.XDefaultScreen.argtypes = [c_void_p]
+x11.XDefaultScreen.restype = c_int
+x11.XDisplayWidth.argtypes = [c_void_p, c_int]
+x11.XDisplayWidth.restype = c_int
+x11.XDisplayHeight.argtypes = [c_void_p, c_int]
+x11.XDisplayHeight.restype = c_int
 x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
 x11.XKeysymToKeycode.restype = c_ubyte
 x11.XkbKeycodeToKeysym.argtypes = [c_void_p, c_uint, c_int, c_int]
@@ -78,6 +84,14 @@ class X99Input:
         if not self.dpy:
             raise InputError("cannot open DISPLAY=:99")
         self.root = x11.XDefaultRootWindow(self.dpy)
+        try:
+            scr = x11.XDefaultScreen(self.dpy)
+            sw = int(x11.XDisplayWidth(self.dpy, scr))
+            sh = int(x11.XDisplayHeight(self.dpy, scr))
+            self.screen_w = sw if sw >= 300 else SCREEN_W
+            self.screen_h = sh if sh >= 300 else SCREEN_H
+        except Exception:
+            self.screen_w, self.screen_h = SCREEN_W, SCREEN_H
         self._keymap = {}
         self._init_keymap()
         self.k_shift = int(x11.XKeysymToKeycode(self.dpy, 0xFFE1))
@@ -127,8 +141,10 @@ class X99Input:
         return int(rx.value), int(ry.value)
 
     def move(self, x, y):
-        x = max(0, min(SCREEN_W - 1, int(round(x))))
-        y = max(0, min(SCREEN_H - 1, int(round(y))))
+        sw = getattr(self, "screen_w", SCREEN_W)
+        sh = getattr(self, "screen_h", SCREEN_H)
+        x = max(0, min(sw - 1, int(round(x))))
+        y = max(0, min(sh - 1, int(round(y))))
         xtst.XTestFakeMotionEvent(self.dpy, 0, x, y, 0)
         self.flush()
 
@@ -941,7 +957,9 @@ def click_input_box(inp, rect=None):
             res.setdefault("entry", info["entry"])
         return res
     # Fallback for the full-width chat layout when a11y is unavailable.
-    wx, wy, ww, wh = rect or (0, 0, SCREEN_W, SCREEN_H)
+    fb_w = getattr(inp, "screen_w", SCREEN_W)
+    fb_h = getattr(inp, "screen_h", SCREEN_H)
+    wx, wy, ww, wh = rect or (0, 0, fb_w, fb_h)
     def px(v):
         return wx + v * ww / 1280.0
     def py(v):

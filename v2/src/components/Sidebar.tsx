@@ -21,6 +21,8 @@ import {
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
 import { ClaudeCodeIcon } from './ClaudeCodeIcon'
+import { Button } from './ui/Button'
+import { DialogShell } from './ui/DialogShell'
 
 function folderName(cwd?: string | null) {
   if (!cwd) return '未选择文件夹'
@@ -269,33 +271,30 @@ export function Sidebar() {
         </div>
       </div>
 
-      {pendingDelete && (
-        <div
-          className="modal-backdrop confirm-backdrop"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setPendingDelete(null)
-          }}
-        >
-          <div className="confirm-modal" role="alertdialog" aria-modal="true" aria-label="删除会话">
-            <div className="confirm-icon">
-              <Trash2 size={18} />
-            </div>
-            <h3 className="confirm-title">删除这个会话？</h3>
-            <p className="confirm-desc">
-              “{pendingDelete.title}”的本地对话记录将被移除，WSL 中的 Claude 会话文件不会受影响。
-            </p>
-            <div className="confirm-actions">
-              <button type="button" className="btn-ghost" onClick={() => setPendingDelete(null)}>
-                取消
-              </button>
-              <button type="button" className="btn-danger" onClick={() => void confirmDelete()}>
-                删除会话
-              </button>
-            </div>
-          </div>
+      <DialogShell
+        open={Boolean(pendingDelete)}
+        onClose={() => setPendingDelete(null)}
+        className="confirm-modal"
+        backdropClassName="modal-backdrop confirm-backdrop"
+        role="alertdialog"
+        ariaLabel="删除会话"
+      >
+        <div className="confirm-icon">
+          <Trash2 size={18} />
         </div>
-      )}
+        <h3 className="confirm-title">删除这个会话？</h3>
+        <p className="confirm-desc">
+          “{pendingDelete?.title || 'New session'}”的本地对话记录将被移除，WSL 中的 Claude 会话文件不会受影响。
+        </p>
+        <div className="confirm-actions">
+          <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+            取消
+          </Button>
+          <Button variant="danger" onClick={() => void confirmDelete()}>
+            删除会话
+          </Button>
+        </div>
+      </DialogShell>
     </aside>
   )
 

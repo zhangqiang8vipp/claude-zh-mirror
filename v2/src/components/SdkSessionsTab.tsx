@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  flexRender,
+  getCoreRowModel,
+  getSortedRowModel,
+  useReactTable,
+  type ColumnDef,
+  type SortingState,
+} from '@tanstack/react-table'
+import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CircleAlert,
   Copy,
@@ -68,6 +79,7 @@ export function SdkSessionsTab() {
   const toast = useWorkbench((state) => state.toast)
   const [scope, setScope] = useState<'all' | 'cwd'>('all')
   const [query, setQuery] = useState('')
+  const [sorting, setSorting] = useState<SortingState>([{ id: 'updated', desc: true }])
   const [items, setItems] = useState<ClaudeSessionInfo[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -172,6 +184,57 @@ export function SdkSessionsTab() {
       return haystack.includes(q)
     })
   }, [items, query])
+
+  const liveSessionId = session?.claudeSessionId
+  const columns = useMemo<ColumnDef<ClaudeSessionInfo>[]>(
+    () => [
+      {
+        id: 'session',
+        header: '会话',
+        accessorFn: (item) => item.customTitle || item.summary || '未命名会话',
+        cell: ({ row }) => {
+          const item = row.original
+          const live = Boolean(liveSessionId && liveSessionId === item.sessionId)
+          return (
+            <div className="cli-session-main">
+              <div className="cli-session-title">
+                <span>{item.customTitle || item.summary || '未命名会话'}</span>
+                {live && <span className="cli-badge cli-badge-accent">当前工作台</span>}
+                {item.archived && <span className="cli-badge">已归档</span>}
+                {item.tag && (
+                  <span className="cli-badge cli-badge-tag">
+                    <Tag size={9} /> {item.tag}
+                  </span>
+                )}
+              </div>
+              <div className="cli-session-sub">
+                <code>{item.sessionId.slice(0, 8)}</code>
+                {item.cwd && <span title={item.cwd}>{item.cwd}</span>}
+                {item.gitBranch && <span>⎇ {item.gitBranch}</span>}
+              </div>
+            </div>
+          )
+        },
+      },
+      {
+        id: 'updated',
+        header: '更新时间',
+        accessorFn: (item) => new Date(item.lastModified || 0).getTime(),
+        cell: ({ row }) => <span className="cli-session-time">{formatTime(row.original.lastModified)}</span>,
+      },
+    ],
+    [liveSessionId],
+  )
+
+  const table = useReactTable({
+    data: filtered,
+    columns,
+    state: { sorting },
+    onSortingChange: setSorting,
+    getRowId: (item) => item.sessionId,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  })
 
   async function refreshSelected() {
     if (!selectedInfo) return
@@ -349,37 +412,62 @@ export function SdkSessionsTab() {
             </div>
           )}
           {!loading && filtered.length === 0 && !error && <div className="sdk-empty">没有匹配的 CLI 会话。</div>}
-          {filtered.map((item) => {
-            const active = item.sessionId === selectedId
-            const live = session?.claudeSessionId && session.claudeSessionId === item.sessionId
-            return (
-              <button
-                type="button"
-                key={item.sessionId}
-                className={cn('cli-session-row', active && 'is-active')}
-                onClick={() => void loadDetail(item)}
-              >
-                <div className="cli-session-main">
-                  <div className="cli-session-title">
-                    <span>{item.customTitle || item.summary || '未命名会话'}</span>
-                    {live && <span className="cli-badge cli-badge-accent">当前工作台</span>}
-                    {item.archived && <span className="cli-badge">已归档</span>}
-                    {item.tag && (
-                      <span className="cli-badge cli-badge-tag">
-                        <Tag size={9} /> {item.tag}
-                      </span>
-                    )}
-                  </div>
-                  <div className="cli-session-sub">
-                    <code>{item.sessionId.slice(0, 8)}</code>
-                    {item.cwd && <span title={item.cwd}>{item.cwd}</span>}
-                    {item.gitBranch && <span>⎇ {item.gitBranch}</span>}
-                  </div>
-                </div>
-                <span className="cli-session-time">{formatTime(item.lastModified)}</span>
-              </button>
-            )
-          })}
+          {filtered.length > 0 && (
+            <table className="cli-session-table">
+              <thead>
+                {table.getHeaderGroups().map((headerGroup) => (
+                  <tr key={headerGroup.id}>
+                    {headerGroup.headers.map((header) => {
+                      const sorted = header.column.getIsSorted()
+                      return (
+                        <th key={header.id} style={{ width: header.column.id === 'updated' ? 76 : undefined }}>
+                          <button
+                            type="button"
+                            className={cn('cli-sort-btn', sorted && 'is-sorted')}
+                            onClick={header.column.getToggleSortingHandler()}
+                            title={`按${header.column.id === 'updated' ? '更新时间' : '会话标题'}排序`}
+                          >
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            {sorted === 'asc' ? (
+                              <ArrowUp size={10} />
+                            ) : sorted === 'desc' ? (
+                              <ArrowDown size={10} />
+                            ) : (
+                              <ArrowUpDown size={10} />
+                            )}
+                          </button>
+                        </th>
+                      )
+                    })}
+                  </tr>
+                ))}
+              </thead>
+              <tbody>
+                {table.getRowModel().rows.map((row) => {
+                  const item = row.original
+                  const active = item.sessionId === selectedId
+                  return (
+                    <tr
+                      key={row.id}
+                      className={cn(active && 'is-active')}
+                      tabIndex={0}
+                      onClick={() => void loadDetail(item)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          void loadDetail(item)
+                        }
+                      }}
+                    >
+                      {row.getVisibleCells().map((cell) => (
+                        <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                      ))}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
 
         <div className="cli-session-detail">

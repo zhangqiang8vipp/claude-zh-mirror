@@ -16,6 +16,8 @@ import { useWorkbench } from '../store/useWorkbench'
 import { compactPath, cn } from '../lib/utils'
 import { buildModelChoices, EFFORT_OPTIONS, PERMISSION_OPTIONS, resolveModelValue } from '../lib/agent-options'
 import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
+import { Button } from './ui/Button'
+import { DialogShell } from './ui/DialogShell'
 
 const THEMES: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [
   { value: 'system', label: '跟随系统', icon: Monitor },
@@ -58,7 +60,7 @@ export function SettingsDialog() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, setSettingsOpen])
 
-  if (!open || !draft) return null
+  if (!draft) return null
 
   const dirty = settings ? JSON.stringify(draft) !== JSON.stringify(settings) : false
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((current) => (current ? { ...current, [key]: value } : current))
@@ -85,8 +87,7 @@ export function SettingsDialog() {
   const translation = health?.translation
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setSettingsOpen(false)}>
-      <div className="settings-modal" role="dialog" aria-modal="true" aria-label="设置">
+    <DialogShell open={open} onClose={() => setSettingsOpen(false)} className="settings-modal" ariaLabel="设置">
         <div className="settings-head">
           <div>
             <div className="settings-kicker">Claude ZH 2.0</div>
@@ -329,17 +330,16 @@ export function SettingsDialog() {
         <div className="settings-foot">
           <span className="settings-foot-note">{dirty ? '有未保存的修改' : '所有修改仅保存在本机 v2-data 中'}</span>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-ghost" onClick={() => setSettingsOpen(false)}>
+            <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
               取消
-            </button>
-            <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !dirty}>
+            </Button>
+            <Button variant="primary" onClick={() => void save()} disabled={saving || !dirty}>
               {saving && <LoaderCircle size={13} className="animate-spin" />}
               {saving ? '保存中…' : '保存设置'}
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
-    </div>
+    </DialogShell>
   )
 }
 

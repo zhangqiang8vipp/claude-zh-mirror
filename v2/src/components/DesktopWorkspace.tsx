@@ -695,7 +695,6 @@ function DesktopComposer() {
 }
 
 function VncFrame({ className, style }: { className?: string; style?: CSSProperties }) {
-  const scaleMode = useDesktop((state) => state.screenScale)
   const nonce = useDesktop((state) => state.vncNonce)
   const frameRef = useRef<HTMLIFrameElement>(null)
 
@@ -712,10 +711,10 @@ function VncFrame({ className, style }: { className?: string; style?: CSSPropert
   return (
     <iframe
       ref={frameRef}
-      key={`${scaleMode}-${nonce}`}
+      key={nonce}
       className={cn('desktop-vnc-frame', className)}
       style={style}
-      src={buildVncUrl(scaleMode, nonce)}
+      src={buildVncUrl(nonce)}
       title="Claude Desktop :99"
       allow="clipboard-read; clipboard-write"
     />
@@ -725,9 +724,7 @@ function VncFrame({ className, style }: { className?: string; style?: CSSPropert
 function DesktopScreenPane() {
   const bridge = useDesktop((state) => state.bridge)
   const actionBusy = useDesktop((state) => state.actionBusy)
-  const screenScale = useDesktop((state) => state.screenScale)
   const screenExpanded = useDesktop((state) => state.screenExpanded)
-  const setScreenScale = useDesktop((state) => state.setScreenScale)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const ensureBridge = useDesktop((state) => state.ensureBridge)
@@ -741,18 +738,9 @@ function DesktopScreenPane() {
         <div className="desktop-screen-title">
           <span className={cn('runtime-dot', vncReady ? 'is-ok' : 'is-warn')} />
           <span>:99 后台屏</span>
-          <span className="desktop-screen-note">{vncReady ? '1600×900 · noVNC' : '等待 VNC 就绪…'}</span>
+          <span className="desktop-screen-note">{vncReady ? '1600×900 · 自适应 · noVNC' : '等待 VNC 就绪…'}</span>
         </div>
         <div className="desktop-screen-actions">
-          <Tooltip content={screenScale === 'scale' ? '当前自适应缩放，点击切到 1:1' : '当前 1:1 像素，点击切到自适应缩放'}>
-            <button
-              type="button"
-              className="desktop-screen-chip"
-              onClick={() => setScreenScale(screenScale === 'scale' ? 'actual' : 'scale')}
-            >
-              {screenScale === 'scale' ? '自适应' : '1:1'}
-            </button>
-          </Tooltip>
           <Tooltip content="重启 VNC 服务并重连">
             <button
               type="button"
@@ -763,7 +751,7 @@ function DesktopScreenPane() {
               <RefreshCw size={14} className={cn(actionBusy === 'vnc-restart' && 'animate-spin')} />
             </button>
           </Tooltip>
-          <Tooltip content="展开大屏查看 :99">
+          <Tooltip content="展开大屏（完整 1600×900）">
             <button type="button" className="icon-btn" onClick={() => setScreenExpanded(true)}>
               <Maximize2 size={14} />
             </button>
@@ -824,8 +812,6 @@ function DesktopScreenPane() {
 function ExpandedScreenOverlay() {
   const bridge = useDesktop((state) => state.bridge)
   const actionBusy = useDesktop((state) => state.actionBusy)
-  const screenScale = useDesktop((state) => state.screenScale)
-  const setScreenScale = useDesktop((state) => state.setScreenScale)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -860,19 +846,10 @@ function ExpandedScreenOverlay() {
           <span className={cn('runtime-dot', vncReady ? 'is-ok' : 'is-warn')} />
           <span>:99 后台屏 · 大屏展开</span>
           <span className="desktop-screen-note">
-            {box.width && box.height ? `${box.width}×${box.height}` : '1600×900'} · {screenScale === 'scale' ? '自适应' : '1:1'}
+            {box.width && box.height ? `${box.width}×${box.height}${box.width === 1600 && box.height === 900 ? ' · 1:1' : ' · 自适应'}` : '1600×900'}
           </span>
         </div>
         <div className="desktop-screen-actions">
-          <Tooltip content={screenScale === 'scale' ? '切到 1:1' : '切到自适应缩放'}>
-            <button
-              type="button"
-              className="desktop-screen-chip"
-              onClick={() => setScreenScale(screenScale === 'scale' ? 'actual' : 'scale')}
-            >
-              {screenScale === 'scale' ? '自适应' : '1:1'}
-            </button>
-          </Tooltip>
           <Tooltip content="重启 VNC 并重连">
             <button
               type="button"

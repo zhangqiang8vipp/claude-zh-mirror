@@ -10,24 +10,14 @@ import {
 } from '../lib/desktop'
 
 export type WorkbenchChannel = 'cli' | 'desktop'
-export type DesktopScreenScale = 'scale' | 'actual'
 
 const CHANNEL_KEY = 'claude-zh-workbench-channel'
-const SCALE_KEY = 'claude-zh-desktop-scale'
 
 function initialChannel(): WorkbenchChannel {
   try {
     return localStorage.getItem(CHANNEL_KEY) === 'desktop' ? 'desktop' : 'cli'
   } catch {
     return 'cli'
-  }
-}
-
-function initialScale(): DesktopScreenScale {
-  try {
-    return localStorage.getItem(SCALE_KEY) === 'actual' ? 'actual' : 'scale'
-  } catch {
-    return 'scale'
   }
 }
 
@@ -69,7 +59,6 @@ interface DesktopState {
   actionBusy: string | null
   newChatBusy: boolean
   screenOpen: boolean
-  screenScale: DesktopScreenScale
   screenExpanded: boolean
   vncNonce: number
 
@@ -89,7 +78,6 @@ interface DesktopState {
   sendMessage: (text: string) => Promise<void>
   clearSendError: () => void
   setScreenOpen: (open: boolean) => void
-  setScreenScale: (scale: DesktopScreenScale) => void
   setScreenExpanded: (expanded: boolean) => void
   reconnectVnc: () => Promise<void>
   pasteToX99: () => Promise<void>
@@ -238,7 +226,6 @@ export const useDesktop = create<DesktopState>((set, get) => {
     actionBusy: null,
     newChatBusy: false,
     screenOpen: true,
-    screenScale: initialScale(),
     screenExpanded: false,
     vncNonce: Date.now(),
 
@@ -701,15 +688,6 @@ export const useDesktop = create<DesktopState>((set, get) => {
     clearSendError: () => set({ sendError: null }),
 
     setScreenOpen: (open) => set({ screenOpen: open, screenExpanded: open ? get().screenExpanded : false }),
-
-    setScreenScale: (scale) => {
-      try {
-        localStorage.setItem(SCALE_KEY, scale)
-      } catch {
-        // ignore
-      }
-      set({ screenScale: scale, vncNonce: Date.now() })
-    },
 
     setScreenExpanded: (expanded) => set({ screenExpanded: expanded }),
 

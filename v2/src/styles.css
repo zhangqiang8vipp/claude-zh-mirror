@@ -6651,8 +6651,18 @@ button:disabled {
   min-height: 0;
   height: 100%;
 }
+.desktop-chat-panel {
+  container-type: inline-size;
+}
 .desktop-chat-pane {
   height: 100%;
+}
+/* When the user pushes the VNC pane to its 1600px native width, avoid leaving
+   clipped text fragments in the narrow chat strip; hide it until dragged back. */
+@container (max-width: 180px) {
+  .desktop-chat-pane {
+    visibility: hidden;
+  }
 }
 .desktop-chat-meta {
   flex: 0 0 auto;

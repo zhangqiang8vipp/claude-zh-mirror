@@ -525,13 +525,16 @@ export function DesktopWorkspace() {
   return (
     <div className="desktop-workspace">
       <Group orientation="horizontal" className="desktop-workspace-body">
-        <Panel id="desktop-chat" defaultSize="44%" minSize="32%" style={{ overflow: 'hidden' }}>
+        <Panel id="desktop-chat" className="desktop-chat-panel" defaultSize="44%" minSize="0px" style={{ overflow: 'hidden' }}>
           <DesktopChatPane />
         </Panel>
         {screenOpen && (
           <>
-            <Separator className="resize-sep resize-sep-vertical" />
-            <Panel id="desktop-screen" defaultSize="56%" minSize="30%" style={{ overflow: 'hidden' }}>
+            <Separator
+              className="resize-sep resize-sep-vertical"
+              title="拖动调整对话 / VNC 宽度（VNC 原生最大 1600px）"
+            />
+            <Panel id="desktop-screen" defaultSize="56%" minSize="30%" maxSize="1600px" style={{ overflow: 'hidden' }}>
               <DesktopScreenPane />
             </Panel>
           </>
@@ -1472,14 +1475,20 @@ function DesktopScreenPane() {
           <span className={cn('runtime-dot', vncReady ? 'is-ok' : 'is-warn')} />
           <span>:99 后台屏</span>
           <span className="desktop-screen-note">
-            {vncReady ? `1600×900 · ${screenScale === 'fit' ? '自适应' : '1:1（滚轮平移）'} · noVNC` : '等待 VNC 就绪…'}
+            {vncReady
+              ? screenScale === 'fit'
+                ? '1600×900 · 自适应 · noVNC'
+                : stageSize.width >= 1600
+                  ? '1600×900 · 1:1 原生完整 · noVNC'
+                  : `1600×900 · 1:1（${Math.round(stageSize.width)}/1600，向左拖分隔线放大）· noVNC`
+              : '等待 VNC 就绪…'}
           </span>
         </div>
         <div className="desktop-screen-actions">
           <Tooltip
             content={
               screenScale === 'fit'
-                ? '切为 1:1 原图（最清晰，滚轮/滚动条平移）'
+                ? '切为 1:1 原图（最清晰；向左拖分隔线到 1600px 原生满宽）'
                 : '切为适应窗口（整屏缩放）'
             }
           >

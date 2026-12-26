@@ -15,6 +15,7 @@ import type {
   SessionEvent,
   SessionSummary,
   Settings,
+  SlashCommandInfo,
   ToastKind,
   ToolCall,
   UserMessage,
@@ -32,6 +33,10 @@ interface WorkbenchState {
   settings: Settings | null
   models: ClaudeModelInfo[]
   modelsSource: string
+  slashCommands: SlashCommandInfo[]
+  slashCommandsCwd: string
+  slashCommandsLoading: boolean
+  slashCommandsError: string | null
   sessions: SessionSummary[]
   activeId: string | null
   session: Session | null
@@ -56,6 +61,7 @@ interface WorkbenchState {
   bootstrap: () => Promise<void>
   refreshHealth: (force?: boolean) => Promise<void>
   refreshModels: () => Promise<void>
+  loadSlashCommands: (cwd?: string, refresh?: boolean) => Promise<void>
   refreshSessions: () => Promise<void>
   refreshWorkspaces: () => Promise<void>
   openSession: (id: string) => Promise<void>
@@ -64,7 +70,7 @@ interface WorkbenchState {
   sendMessage: (text: string) => Promise<void>
   cancelTurn: () => Promise<void>
   updateSettings: (patch: Partial<Settings>) => Promise<boolean>
-  updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; permissionMode?: string; title?: string }) => Promise<void>
+  updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; ultracode?: boolean; permissionMode?: string; title?: string }) => Promise<void>
   setComposerDraft: (text: string) => void
   setComposerError: (error: string | null) => void
   setInspectorOpen: (open: boolean) => void
@@ -115,6 +121,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   settings: null,
   models: [],
   modelsSource: '',
+  slashCommands: [],
+  slashCommandsCwd: '',
+  slashCommandsLoading: false,
+  slashCommandsError: null,
   sessions: [],
   activeId: null,
   session: null,
@@ -195,6 +205,25 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  async loadSlashCommands(cwd, refresh = false) {
+    const targetCwd = cwd || get().session?.cwd || get().settings?.defaultCwd || '/home/claude'
+    const state = get()
+    if (!refresh && state.slashCommandsCwd === targetCwd && state.slashCommands.length > 0) return
+    if (state.slashCommandsLoading && state.slashCommandsCwd === targetCwd) return
+    set({ slashCommandsCwd: targetCwd, slashCommandsLoading: true, slashCommandsError: null })
+    try {
+      const res = await api.claudeCommands(targetCwd, refresh)
+      if (get().slashCommandsCwd !== targetCwd) return
+      set({ slashCommands: Array.isArray(res.commands) ? res.commands : [], slashCommandsLoading: false, slashCommandsError: null })
+    } catch (error) {
+      if (get().slashCommandsCwd !== targetCwd) return
+      set({
+        slashCommandsLoading: false,
+        slashCommandsError: error instanceof Error ? error.message : '读取斜杠命令失败',
+      })
+    }
+  },
+
   async refreshSessions() {
     try {
       const res = await api.sessions()
@@ -244,6 +273,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         cwd: targetCwd,
         model: current?.model ?? get().settings?.model ?? '',
         effort: current?.effort ?? get().settings?.effort ?? 'high',
+        ultracode: current?.ultracode ?? get().settings?.ultracode ?? false,
         permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'acceptEdits',
       })
       closeEvents?.()
@@ -717,6 +747,7 @@ function summarize(session: Session): SessionSummary {
     cwd: session.cwd,
     model: session.model,
     effort: session.effort,
+    ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: session.permissionMode,
     status: session.status,

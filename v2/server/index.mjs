@@ -60,6 +60,72 @@ export async function createWorkbenchServer({
   const terminalImpl = terminal || createTerminalManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const activeTurns = new Map()
   const sseClients = new Set()
+  const slashCommandCache = new Map()
+  const slashCommandInflight = new Map()
+  const SLASH_COMMAND_TTL_MS = 5 * 60_000
+
+  function normalizeSlashCommands(raw) {
+    if (!Array.isArray(raw)) return []
+    const seen = new Set()
+    const commands = []
+    for (const item of raw) {
+      if (!item || typeof item.name !== 'string') continue
+      const name = item.name.trim().replace(/^\/+/, '')
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      const description = typeof item.menuDescription === 'string' && item.menuDescription.trim()
+        ? item.menuDescription.trim()
+        : typeof item.description === 'string'
+          ? item.description.trim()
+          : ''
+      commands.push({
+        name,
+        description: description.length > 220 ? `${description.slice(0, 219)}…` : description,
+        argumentHint: typeof item.argumentHint === 'string' ? item.argumentHint.trim() : '',
+        aliases: Array.isArray(item.aliases) ? item.aliases.filter((alias) => typeof alias === 'string' && alias.trim()).map((alias) => alias.trim()) : [],
+        builtin: Boolean(item.builtin),
+      })
+    }
+    return commands
+  }
+
+  async function getSlashCommands(cwd, { refresh = false } = {}) {
+    const key = `${settings.distro}|${settings.claudeBin}|${cwd}`
+    const cached = slashCommandCache.get(key)
+    if (!refresh && cached && Date.now() - cached.at < SLASH_COMMAND_TTL_MS) {
+      return { ...cached, cached: true }
+    }
+    if (slashCommandInflight.has(key)) return slashCommandInflight.get(key)
+    const pending = (async () => {
+      if (typeof bridgeImpl.inspectSdk !== 'function') {
+        throw Object.assign(new Error('Slash commands require the official Agent SDK bridge.'), { statusCode: 501 })
+      }
+      const result = await bridgeImpl.inspectSdk({
+        cwd,
+        sdk: settings.sdk || {},
+        methods: ['supportedCommands'],
+        timeoutMs: 15_000,
+      })
+      const entry = result?.methods?.supportedCommands
+      if (!entry?.ok) {
+        throw Object.assign(new Error(entry?.error || 'Failed to read Claude Code slash commands.'), { statusCode: 502 })
+      }
+      const record = {
+        at: Date.now(),
+        cwd,
+        source: 'sdk-supported-commands',
+        commands: normalizeSlashCommands(entry.value),
+      }
+      slashCommandCache.set(key, record)
+      return { ...record, cached: false }
+    })()
+    slashCommandInflight.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      slashCommandInflight.delete(key)
+    }
+  }
 
   async function probeHealth({ force = false } = {}) {
     const claude = await bridgeImpl.probe({ force })
@@ -86,6 +152,7 @@ export async function createWorkbenchServer({
       translateOutput: value.translateOutput,
       model: value.model,
       effort: value.effort,
+      ultracode: Boolean(value.ultracode),
       permissionMode: value.permissionMode,
       distro: value.distro,
       claudeBin: value.claudeBin,
@@ -201,12 +268,15 @@ export async function createWorkbenchServer({
 
     let textEn = text
     let translationStatus = 'original'
-    const needsTranslation = settings.translateInput !== false && requiresOutgoingTranslation(text)
+    // Keep a leading Claude Code slash command verbatim; only translate its arguments.
+    const slashCommand = /^(\/[A-Za-z0-9:_-]+)(?:\s+([\s\S]*))?$/.exec(text)
+    const translationTarget = slashCommand ? (slashCommand[2] || '') : text
+    const needsTranslation = settings.translateInput !== false && Boolean(translationTarget) && requiresOutgoingTranslation(translationTarget)
     if (needsTranslation) {
       try {
-        const translated = await translatorImpl.outgoing(text)
+        const translated = await translatorImpl.outgoing(translationTarget)
         if (!translated.translated || !translated.text) throw new Error('empty translation')
-        textEn = translated.text
+        textEn = slashCommand ? `${slashCommand[1]} ${translated.text}` : translated.text
         translationStatus = 'translated'
       } catch (error) {
         session.status = 'idle'
@@ -265,6 +335,7 @@ export async function createWorkbenchServer({
       cwd: session.cwd,
       model: session.model || '',
       effort: session.effort || settings.effort || 'high',
+      ultracode: session.ultracode ?? settings.ultracode ?? false,
       permissionMode: session.permissionMode || 'acceptEdits',
       resumeSessionId: session.claudeSessionId || '',
       sessionId: cliSessionId,
@@ -510,6 +581,16 @@ export async function createWorkbenchServer({
       const catalog = await filesImpl.readModelCatalog()
       return sendJson(res, 200, { ok: true, ...catalog })
     }
+    if (pathname === '/api/claude/commands' && method === 'GET') {
+      const cwd = url.searchParams.get('cwd') || settings.defaultCwd || '/home/claude'
+      if (!isSafeCwd(cwd)) return sendJson(res, 400, { ok: false, error: 'Invalid workspace path' })
+      try {
+        const record = await getSlashCommands(cwd, { refresh: url.searchParams.get('refresh') === '1' })
+        return sendJson(res, 200, { ok: true, ...record })
+      } catch (error) {
+        return sendJson(res, error.statusCode || 502, { ok: false, error: error.message || String(error) })
+      }
+    }
 
     if (pathname === '/api/terminal/open' && method === 'POST') {
       const body = await readJsonBody(req)
@@ -641,6 +722,7 @@ export async function createWorkbenchServer({
         cwd,
         model: body.model !== undefined ? String(body.model) : settings.model,
         effort: body.effort || settings.effort,
+        ultracode: typeof body.ultracode === 'boolean' ? body.ultracode : Boolean(settings.ultracode),
         permissionMode: body.permissionMode || settings.permissionMode,
       })
       emit(session.id, { type: 'session.created', session })
@@ -661,6 +743,9 @@ export async function createWorkbenchServer({
         if (body.effort !== undefined && !EFFORT_LEVELS.includes(body.effort)) {
           throw Object.assign(new Error('Invalid effort level'), { statusCode: 400 })
         }
+        if (body.ultracode !== undefined && typeof body.ultracode !== 'boolean') {
+          throw Object.assign(new Error('ultracode must be a boolean'), { statusCode: 400 })
+        }
         if (body.sdk !== undefined) {
           try {
             body.sdk = normalizeSdkOptions(body.sdk, { strict: true })
@@ -677,6 +762,7 @@ export async function createWorkbenchServer({
         }
         if (body.model !== undefined) patch.model = String(body.model)
         if (body.effort !== undefined) patch.effort = body.effort
+        if (body.ultracode !== undefined) patch.ultracode = body.ultracode
         if (body.permissionMode !== undefined) patch.permissionMode = body.permissionMode
         if (body.sdk !== undefined) patch.sdk = body.sdk
         const updated = store.updateSession(session.id, patch)

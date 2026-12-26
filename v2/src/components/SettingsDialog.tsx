@@ -260,6 +260,14 @@ export function SettingsDialog() {
               </div>
             </div>
             <div className="field">
+              <ToggleRow
+                label="Ultracode（新会话默认开启）"
+                desc="Claude Code 动态工作流编排；按任务自动派生并行子代理，会明显增加 token 消耗与耗时。"
+                checked={Boolean(draft.ultracode)}
+                onChange={(value) => set('ultracode', value)}
+              />
+            </div>
+            <div className="field">
               <div className="field-label">默认权限模式</div>
               <div className="choice-column">
                 {PERMISSION_OPTIONS.map((item) => (

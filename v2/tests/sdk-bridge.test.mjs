@@ -441,3 +441,64 @@ test('official SDK bridge forwards SDK-added env vars into WSL so stdio permissi
   assert.equal(spawnCalls[0].options.env.WSL_UTF8, '1')
   await run.done
 })
+
+test('official SDK bridge forwards ultracode through the inline settings layer', async () => {
+  const child = new FakeChild()
+  let capturedOptions = null
+  const bridge = new ClaudeSdkBridge({
+    spawnImpl: () => child,
+    platform: 'linux',
+    sdkQueryImpl: ({ options }) => {
+      capturedOptions = options
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'sdk-ultra', result: 'OK' }
+      })()
+    },
+  })
+  const run = bridge.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-sdk-ultra',
+    cwd: '/tmp',
+    model: 'claude-opus-5-6',
+    effort: 'high',
+    ultracode: true,
+    sdk: { settings: { outputStyle: 'concise' }, interactivePermissions: false },
+    permissionMode: 'manual',
+  })
+  assert.ok(capturedOptions)
+  assert.equal(capturedOptions.effort, 'high')
+  assert.deepEqual(capturedOptions.settings, { outputStyle: 'concise', ultracode: true })
+  await run.done
+
+  const offRun = bridge.runTurn({ prompt: 'Hello', messageId: 'm-sdk-ultra-off', cwd: '/tmp' })
+  assert.deepEqual(capturedOptions.settings, { ultracode: false })
+  await offRun.done
+})
+
+test('official SDK bridge keeps a settings file path and warns when ultracode cannot be merged', async () => {
+  const child = new FakeChild()
+  let capturedOptions = null
+  const stderr = []
+  const bridge = new ClaudeSdkBridge({
+    spawnImpl: () => child,
+    platform: 'linux',
+    sdkQueryImpl: ({ options }) => {
+      capturedOptions = options
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'sdk-ultra-path', result: 'OK' }
+      })()
+    },
+  })
+  const run = bridge.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-sdk-ultra-path',
+    cwd: '/tmp',
+    ultracode: true,
+    sdk: { settings: '/tmp/custom-settings.json', interactivePermissions: false },
+    permissionMode: 'manual',
+    onStderr: (chunk) => stderr.push(chunk),
+  })
+  assert.equal(capturedOptions.settings, '/tmp/custom-settings.json')
+  assert.match(stderr.join(''), /Ultracode toggle ignored/)
+  await run.done
+})

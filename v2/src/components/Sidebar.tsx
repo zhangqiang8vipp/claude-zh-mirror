@@ -16,6 +16,7 @@ import {
   Sun,
   Trash2,
   WifiOff,
+  Workflow,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
@@ -171,6 +172,11 @@ export function Sidebar() {
                               </div>
                               <div className="session-preview">
                                 {session.preview || `${modelLabel(session.model, session.modelActual)} · 思考${effortLabel(session.effort)}`}
+                                {session.ultracode && (
+                                  <span className="session-ultracode" title="Ultracode 已开启">
+                                    <Workflow size={11} />
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <button

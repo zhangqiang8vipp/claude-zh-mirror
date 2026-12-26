@@ -10,6 +10,7 @@ export interface Settings {
   translateOutput: boolean
   model: string
   effort: EffortLevel
+  ultracode: boolean
   permissionMode: PermissionMode
   distro: string
   claudeBin: string
@@ -54,6 +55,7 @@ export interface SessionSummary {
   cwd: string
   model: string
   effort: EffortLevel
+  ultracode: boolean
   modelActual?: string | null
   permissionMode: PermissionMode
   status: string
@@ -177,6 +179,7 @@ export interface Session {
   cwd: string
   model: string
   effort: EffortLevel
+  ultracode: boolean
   modelActual?: string | null
   permissionMode: PermissionMode
   claudeSessionId: string | null
@@ -245,6 +248,24 @@ export interface ModelCatalogResponse {
   fetchedAt?: number | null
   cacheFile?: string
   warning?: string
+}
+
+export interface SlashCommandInfo {
+  name: string
+  description: string
+  argumentHint: string
+  aliases: string[]
+  builtin: boolean
+}
+
+export interface SlashCommandsResponse {
+  ok: boolean
+  at?: number
+  cwd?: string
+  source?: string
+  cached?: boolean
+  commands: SlashCommandInfo[]
+  error?: string
 }
 
 export interface SessionEvent {

@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   translateOutput: true,
   model: '',
   effort: 'high',
+  ultracode: false,
   permissionMode: 'acceptEdits',
   distro: DEFAULT_DISTRO,
   claudeBin: DEFAULT_CLAUDE_BIN,
@@ -94,7 +95,7 @@ export class WorkbenchStore {
     return this.state.sessions.find((session) => session.id === id) || null
   }
 
-  createSession({ title, cwd, model, effort, permissionMode } = {}) {
+  createSession({ title, cwd, model, effort, ultracode, permissionMode } = {}) {
     const now = this.now()
     const session = {
       id: createId('sess'),
@@ -104,6 +105,7 @@ export class WorkbenchStore {
       cwd: cwd || this.state.settings.defaultCwd || ALLOWED_HOME,
       model: model ?? this.state.settings.model ?? '',
       effort: normalizeEffort(effort ?? this.state.settings.effort),
+      ultracode: normalizeBoolean(ultracode, this.state.settings.ultracode),
       permissionMode: normalizePermissionMode(permissionMode || this.state.settings.permissionMode),
       modelActual: null,
       claudeSessionId: null,
@@ -122,12 +124,13 @@ export class WorkbenchStore {
   updateSession(id, patch) {
     const session = this.getSession(id)
     if (!session) return null
-    const allowed = ['title', 'cwd', 'model', 'effort', 'permissionMode', 'status', 'claudeSessionId', 'modelActual', 'sdk']
+    const allowed = ['title', 'cwd', 'model', 'effort', 'ultracode', 'permissionMode', 'status', 'claudeSessionId', 'modelActual', 'sdk']
     for (const key of allowed) {
       if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue
       if (patch[key] === undefined) continue
       if (key === 'permissionMode') session[key] = normalizePermissionMode(patch[key])
       else if (key === 'effort') session[key] = normalizeEffort(patch[key])
+      else if (key === 'ultracode') session[key] = normalizeBoolean(patch[key], false)
       else if (key === 'sdk') session[key] = normalizeSdkOptions(patch[key], { strict: true })
       else session[key] = patch[key]
     }
@@ -173,6 +176,7 @@ export function summarizeSession(session) {
     cwd: session.cwd,
     model: session.model || '',
     effort: normalizeEffort(session.effort),
+    ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: normalizePermissionMode(session.permissionMode),
     status: session.status,
@@ -196,6 +200,10 @@ export function normalizeEffort(value) {
   return EFFORT_LEVELS.includes(value) ? value : 'high'
 }
 
+function normalizeBoolean(value, fallback = false) {
+  return typeof value === 'boolean' ? value : Boolean(fallback)
+}
+
 function normalizeSettings(settings) {
   let sdk = { ...SDK_CONTROL_DEFAULTS }
   try {
@@ -208,6 +216,7 @@ function normalizeSettings(settings) {
     ...settings,
     permissionMode: normalizePermissionMode(settings.permissionMode),
     effort: normalizeEffort(settings.effort),
+    ultracode: normalizeBoolean(settings.ultracode, DEFAULT_SETTINGS.ultracode),
     sdk,
   }
 }
@@ -219,6 +228,7 @@ function normalizeSession(session) {
     cwd: session.cwd || ALLOWED_HOME,
     model: session.model || '',
     effort: normalizeEffort(session.effort),
+    ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: normalizePermissionMode(session.permissionMode),
     claudeSessionId: session.claudeSessionId || null,

@@ -29,3 +29,32 @@ test('creates, updates, persists and reloads sessions/settings', async () => {
   assert.equal(reloaded.listSessions()[0].title, 'Renamed')
   assert.equal(reloaded.settings.theme, 'dark')
 })
+
+test('persists ultracode defaults, per-session toggles and validation', async () => {
+  const dir = await tempDir()
+  const store = await new WorkbenchStore({ dataDir: dir }).load()
+  assert.equal(store.settings.ultracode, false)
+
+  store.updateSettings({ ultracode: true })
+  assert.equal(store.settings.ultracode, true)
+  store.updateSettings({ ultracode: 'yes' })
+  assert.equal(store.settings.ultracode, true)
+
+  const inherited = store.createSession({ title: 'Inherited' })
+  assert.equal(inherited.ultracode, true)
+
+  const overridden = store.createSession({ title: 'Explicit off', ultracode: false })
+  assert.equal(overridden.ultracode, false)
+  assert.equal(store.listSessions().find((item) => item.id === inherited.id).ultracode, true)
+
+  store.updateSession(overridden.id, { ultracode: true })
+  assert.equal(store.getSession(overridden.id).ultracode, true)
+  store.updateSession(overridden.id, { ultracode: 'invalid' })
+  assert.equal(store.getSession(overridden.id).ultracode, false)
+
+  await store.flush()
+  const reloaded = await new WorkbenchStore({ dataDir: dir }).load()
+  assert.equal(reloaded.settings.ultracode, true)
+  assert.equal(reloaded.getSession(inherited.id).ultracode, true)
+  assert.equal(reloaded.getSession(overridden.id).ultracode, false)
+})

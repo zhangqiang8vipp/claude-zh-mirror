@@ -126,6 +126,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     cwd = '/home/claude',
     model = '',
     effort = 'high',
+    ultracode = false,
     permissionMode = 'acceptEdits',
     resumeSessionId = '',
     sessionId = '',
@@ -250,8 +251,23 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       return result
     }
 
+    // Claude Code exposes Ultracode as a session-scoped Settings flag (flag-settings layer), not
+    // as a top-level SDK option. Merge it into the inline settings object while preserving extras.
+    let inlineSettings = extras.settings
+    if (typeof ultracode === 'boolean') {
+      if (typeof inlineSettings === 'string') {
+        onStderr('[workbench] Ultracode toggle ignored: sdk.settings is a settings file path.\n')
+      } else {
+        inlineSettings = {
+          ...(inlineSettings && typeof inlineSettings === 'object' && !Array.isArray(inlineSettings) ? inlineSettings : {}),
+          ultracode,
+        }
+      }
+    }
+
     const sdkOptions = {
       ...extras,
+      ...(inlineSettings !== undefined ? { settings: inlineSettings } : {}),
       model: model || undefined,
       effort: effectiveEffort,
       permissionMode: sdkPermissionMode,

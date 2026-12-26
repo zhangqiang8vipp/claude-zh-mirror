@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  Workflow,
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
 import {
@@ -103,21 +104,25 @@ export function PermissionPicker({
 export function ModelPicker({
   model,
   effort,
+  ultracode,
   modelActual,
   models,
   modelsSource,
   disabled,
   onModelChange,
   onEffortChange,
+  onUltracodeChange,
 }: {
   model: string
   effort: EffortLevel
+  ultracode: boolean
   modelActual?: string | null
   models: ClaudeModelInfo[]
   modelsSource?: string
   disabled?: boolean
   onModelChange: (model: string) => void
   onEffortChange: (effort: EffortLevel) => void
+  onUltracodeChange: (ultracode: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const choices = buildModelChoices(models)
@@ -173,11 +178,12 @@ export function ModelPicker({
           className={cn('tool-pill model-pill', open && 'is-open')}
           onClick={() => setOpen((next) => !next)}
           disabled={disabled}
-          title="选择模型版本与思考强度"
+          title="选择模型版本、思考强度与 Ultracode"
         >
           <Asterisk size={14} strokeWidth={2.4} className="model-star" />
           <span className="tool-pill-label">{currentLabel}</span>
           <span className="effort-chip">{effortLabel(effort)}</span>
+          {ultracode && <Workflow size={13} className="ultracode-trigger-icon" aria-label="Ultracode 已开启" />}
           <ChevronDown size={12} className="tool-chevron" />
         </button>
       }
@@ -213,6 +219,22 @@ export function ModelPicker({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={ultracode}
+          className={cn('ultracode-row', ultracode && 'is-on')}
+          onClick={() => onUltracodeChange(!ultracode)}
+          title="Ultracode：Claude Code 动态工作流编排，按任务自动派生并行子代理（消耗更多 token）"
+        >
+          <span className="ultracode-row-icon">
+            <Workflow size={16} />
+          </span>
+          <span className="ultracode-row-title">Ultracode</span>
+          <span className={cn('toggle-track', ultracode && 'is-on')} aria-hidden="true">
+            <span className="toggle-thumb" />
+          </span>
+        </button>
         <div className="picker-foot-note">
           官方 Agent SDK · 通过 wsl.exe 调用原版 Claude Code；模型目录只读自 CLI 原生缓存，包含 5.6 / 5.5 等完整 ID。
         </div>

@@ -158,11 +158,24 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
     assert.equal(res.status, 201)
     const sessionId = res.data.session.id
 
+    res = await request(`/api/sessions/${sessionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ultracode: true }),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.session.ultracode, true)
+    res = await request(`/api/sessions/${sessionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ultracode: 'yes' }),
+    })
+    assert.equal(res.status, 400)
+
     res = await request(`/api/sessions/${sessionId}/messages`, { method: 'POST', body: JSON.stringify({ text: 'Hello' }) })
     assert.equal(res.status, 202)
     const assistantMessageId = res.data.assistantMessageId
     await waitFor(() => activeQuery && capturedOptions)
     assert.equal(capturedOptions.permissionMode, 'default')
+    assert.equal(capturedOptions.settings.ultracode, true)
     assert.equal(capturedOptions.maxTurns, 2)
     assert.deepEqual(capturedOptions.additionalDirectories, ['/tmp/extra'])
     assert.equal(capturedOptions.mcpServers.demo.command, 'node')
@@ -260,6 +273,73 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
       body: JSON.stringify({ action: 'notARealMethod', args: [] }),
     })
     assert.equal(res.status, 400)
+
+    res = await request('/api/claude/commands?cwd=/tmp')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.ok, true)
+    assert.equal(res.data.cached, false)
+    assert.equal(res.data.commands[0].name, 'help')
+    assert.equal(res.data.commands[0].description, 'Show help')
+    res = await request('/api/claude/commands?cwd=/tmp')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.cached, true)
+    res = await request('/api/claude/commands?cwd=/tmp&refresh=1')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.cached, false)
+    res = await request('/api/claude/commands?cwd=/mnt/c/Users')
+    assert.equal(res.status, 400)
+  } finally {
+    await app.stop()
+  }
+})
+
+test('server protects leading slash commands and translates only their arguments', async () => {
+  const dataDir = await tempDir()
+  const prompts = []
+  const translatedInputs = []
+  const bridge = new ClaudeSdkBridge({
+    spawnImpl: () => new FakeChild(),
+    platform: 'linux',
+    sdkQueryImpl: ({ prompt }) => {
+      prompts.push(prompt)
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'sdk-slash-1', result: 'OK' }
+      })()
+    },
+  })
+  const translator = {
+    async describe() {
+      return { available: true, providers: [], mt: { baidu: false, niutrans: false, microsoft: false } }
+    },
+    async outgoing(text) {
+      translatedInputs.push(text)
+      return { translated: true, text: 'check this file' }
+    },
+    async incoming(text) {
+      return { translated: false, text }
+    },
+  }
+  const app = await createWorkbenchServer({ port: 0, host: '127.0.0.1', dataDir, bridge, translator, log: { log() {}, warn() {}, error() {} } })
+  await app.start()
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  try {
+    const post = async (urlPath, body) => {
+      const response = await fetch(base + urlPath, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return { status: response.status, data: await response.json() }
+    }
+    const created = await post('/api/sessions', { cwd: '/tmp' })
+    const sent = await post(`/api/sessions/${created.data.session.id}/messages`, { text: '/code-review 检查这个文件' })
+    assert.equal(sent.status, 202)
+    await waitFor(() => prompts.length > 0)
+    assert.deepEqual(translatedInputs, ['检查这个文件'])
+    assert.equal(prompts[0], '/code-review check this file')
+
+    const second = await post('/api/sessions', { cwd: '/tmp' })
+    const plain = await post(`/api/sessions/${second.data.session.id}/messages`, { text: '/compact' })
+    assert.equal(plain.status, 202)
+    await waitFor(() => prompts.length > 1)
+    assert.equal(prompts[1], '/compact')
+    assert.deepEqual(translatedInputs, ['检查这个文件'])
   } finally {
     await app.stop()
   }

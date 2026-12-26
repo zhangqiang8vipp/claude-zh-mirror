@@ -11,6 +11,7 @@ import type {
   SessionEvent,
   SessionSummary,
   Settings,
+  SlashCommandsResponse,
   WorkspaceProject,
 } from '../types'
 
@@ -55,11 +56,13 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: (force = false) => request<Health>(`/api/health${force ? '?force=1' : ''}`),
   claudeModels: () => request<ModelCatalogResponse>('/api/claude/models'),
+  claudeCommands: (cwd: string, refresh = false) =>
+    request<SlashCommandsResponse>(`/api/claude/commands?cwd=${encodeURIComponent(cwd)}${refresh ? '&refresh=1' : ''}`),
   settings: () => request<{ ok: boolean; settings: Settings; translation: Health['translation'] }>('/api/settings'),
   updateSettings: (patch: Partial<Settings>) =>
     request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
   sessions: () => request<{ ok: boolean; sessions: SessionSummary[] }>('/api/sessions'),
-  createSession: (input: { title?: string; cwd?: string; model?: string; effort?: string; permissionMode?: string } = {}) =>
+  createSession: (input: { title?: string; cwd?: string; model?: string; effort?: string; ultracode?: boolean; permissionMode?: string } = {}) =>
     request<{ ok: boolean; session: Session }>('/api/sessions', { method: 'POST', body: JSON.stringify(input) }),
   session: (id: string) => request<{ ok: boolean; session: Session }>(`/api/sessions/${encodeURIComponent(id)}`),
   updateSession: (id: string, patch: Record<string, unknown>) =>

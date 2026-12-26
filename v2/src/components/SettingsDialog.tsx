@@ -134,9 +134,7 @@ export function SettingsDialog() {
               <div>
                 <strong>WSL 保持纯干净</strong>
                 <p>
-                  Windows 只通过 <code>wsl.exe</code> 启动官方 <code>claude --print --output-format stream-json</code>，直接使用原版 CLI 的
-                  stream-json 通道（<strong>不是 ACP</strong>，也不需要安装 ACP 适配器）。不装 Kettu daemon、不启用{' '}
-                  <code>kettu.service</code>、不开端口、不挂载 Windows 目录；会话、翻译与界面状态都留在 Windows。
+                  Windows 侧运行官方 <code>@anthropic-ai/claude-agent-sdk</code>，通过其 <code>spawnClaudeCodeProcess</code> 官方钩子经 <code>wsl.exe</code> 启动原版 Claude Code CLI（<strong>不是 ACP</strong>）。不装 Kettu daemon、不启用 <code>kettu.service</code>、不在 WSL 安装任何 npm 包、不开端口、不挂载 Windows 目录；SDK、会话、翻译与界面状态都留在 Windows。
                 </p>
               </div>
             </div>
@@ -306,9 +304,8 @@ export function SettingsDialog() {
               </label>
             </div>
             <p className="settings-note">
-              每次发送都会通过 wsl.exe 启动一个原版 Claude Code 进程，使用 <code>--print --output-format stream-json --resume</code>{' '}
-              延续会话，并把当前完整模型 ID（如 <code>claude-sonnet-5-6</code>）、思考强度（<code>--effort</code>）与权限模式原样传给 CLI；进程退出即回收，不在 WSL 留下常驻服务。模型清单只读复用 WSL 内 Claude Code 自带的原生模型目录（与官方 SDK 同源），通道协议仍是 CLI 原生
-              stream-json（不是 ACP，不需要额外适配器或安装 SDK 包）。
+              每次发送由 Windows 侧的官方 <code>@anthropic-ai/claude-agent-sdk</code>（<code>query()</code>）经 <code>wsl.exe</code> 启动一个原版 Claude Code 进程，按 SDK 协议传入
+              <code>resume</code>/<code>sessionId</code>、完整模型 ID（如 <code>claude-sonnet-5-6</code>）、思考强度（<code>effort</code>）与权限模式；进程退出即回收，WSL 不留常驻服务、也不安装 SDK 包。模型清单只读复用 WSL 内 Claude Code 自带的原生模型目录，通道协议是官方 Agent SDK 的 Query 协议（<strong>不是 ACP</strong>）。
             </p>
           </section>
         </div>

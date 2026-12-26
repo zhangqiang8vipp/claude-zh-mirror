@@ -173,7 +173,7 @@ export function Composer() {
         </div>
         <div className="composer-hint">
           <span>Enter 发送 · Shift + Enter 换行</span>
-          <span className="hidden sm:inline">原版 Claude Code CLI · 原生 stream-json 直连 · 非 ACP</span>
+          <span className="hidden sm:inline">官方 Claude Agent SDK · 自定义 spawn → WSL CLI · 非 ACP</span>
         </div>
       </div>
       <FolderPickerDialog

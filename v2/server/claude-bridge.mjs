@@ -75,6 +75,8 @@ export class ClaudeBridge {
     this.probeTtlMs = probeTtlMs
     this.now = now
     this.probeCache = null
+    this.channel = CLAUDE_BRIDGE_CHANNEL
+    this.protocol = 'claude-code-stream-json'
   }
 
   updateConfig({ distro, claudeBin } = {}) {
@@ -142,7 +144,7 @@ export class ClaudeBridge {
             error: null,
             distro: this.distro,
             claudeBin: this.claudeBin,
-            channel: CLAUDE_BRIDGE_CHANNEL,
+            channel: this.channel,
           })
         }
         done({

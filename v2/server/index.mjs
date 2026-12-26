@@ -8,7 +8,8 @@ import { DIST_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.m
 import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
 import { Translator, TranslationError, requiresOutgoingTranslation } from './translate.mjs'
-import { ClaudeBridge, CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
+import { CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
+import { createClaudeBridge, CLAUDE_SDK_PROTOCOL } from './claude-sdk-bridge.mjs'
 import { WorkspaceFiles } from './files.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -45,7 +46,7 @@ export async function createWorkbenchServer({
   const bus = new SessionEventBus()
   const translatorImpl = translator || new Translator({ log })
   let settings = store.settings
-  const bridgeImpl = bridge || new ClaudeBridge({ distro: settings.distro || DEFAULT_DISTRO, claudeBin: settings.claudeBin })
+  const bridgeImpl = bridge || createClaudeBridge({ distro: settings.distro || DEFAULT_DISTRO, claudeBin: settings.claudeBin })
   const filesImpl = files || new WorkspaceFiles({ distro: settings.distro || DEFAULT_DISTRO })
   const activeTurns = new Map()
   const sseClients = new Set()
@@ -56,9 +57,9 @@ export async function createWorkbenchServer({
     return {
       ok: true,
       version: V2_VERSION,
-      arch: 'windows-shell + wsl.exe -> official Claude Code CLI',
-      channel: CLAUDE_BRIDGE_CHANNEL,
-      protocol: 'claude-code-stream-json',
+      arch: 'windows-shell + @anthropic-ai/claude-agent-sdk -> wsl.exe -> official Claude Code CLI',
+      channel: bridgeImpl.channel || CLAUDE_BRIDGE_CHANNEL,
+      protocol: bridgeImpl.protocol || CLAUDE_SDK_PROTOCOL,
       wslClean: true,
       claude,
       translation,
@@ -156,7 +157,7 @@ export async function createWorkbenchServer({
       throw error
     }
     if (!isSafeCwd(session.cwd)) {
-      const error = new Error(`Workspace outside /home/claude: ${session.cwd}`)
+      const error = new Error(`Workspace is not an accessible WSL directory: ${session.cwd}`)
       error.statusCode = 400
       throw error
     }

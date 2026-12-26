@@ -18,6 +18,7 @@ import { cn, copyText, formatDuration } from '../lib/utils'
 import { useWorkbench } from '../store/useWorkbench'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
+import { Tooltip } from './ui/Tooltip'
 
 // Markdown/Streamdown (with syntax highlighting and diagrams) is heavy; load it on demand so the
 // workbench shell, sidebar and session list paint quickly even for long conversations.
@@ -69,9 +70,11 @@ function UserMessageView({ message, onToast }: { message: UserMessage; onToast: 
                 {showEnglish ? '收起英文' : '查看发给 Claude 的英文'}
               </button>
             )}
-            <button type="button" className="mini-icon-btn" title="复制" onClick={handleCopy}>
-              {copied ? <Check size={13} /> : <Copy size={13} />}
-            </button>
+            <Tooltip content="复制">
+              <button type="button" className="mini-icon-btn" onClick={handleCopy}>
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+              </button>
+            </Tooltip>
           </div>
         )}
         {showEnglish && translated && <div className="user-message-en">{message.textEn}</div>}
@@ -187,31 +190,32 @@ function AssistantMessageView({
                   ['bilingual', '对照'],
                 ] as const
               ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={cn('view-switch-btn', mode === value && 'is-active')}
-                  onClick={() => setLocalMode(value)}
-                  disabled={value !== 'en' && !hasZh}
-                  title={value !== 'en' && !hasZh ? '暂无中文译文' : label}
-                >
-                  {label}
-                </button>
+                <Tooltip key={value} content={value !== 'en' && !hasZh ? '暂无中文译文' : label}>
+                  <button
+                    type="button"
+                    className={cn('view-switch-btn', mode === value && 'is-active')}
+                    onClick={() => setLocalMode(value)}
+                    disabled={value !== 'en' && !hasZh}
+                  >
+                    {label}
+                  </button>
+                </Tooltip>
               ))}
             </div>
           )}
           {translationLabel && (
-            <span
-              className={cn(
-                'translation-chip',
-                message.translationStatus === 'translating' && 'is-busy',
-                message.translationStatus === 'failed' && 'is-failed',
-              )}
-              title={message.translationError || undefined}
-            >
-              {message.translationStatus === 'translating' && <LoaderCircle size={11} className="animate-spin" />}
-              {translationLabel}
-            </span>
+            <Tooltip content={message.translationError} side="bottom">
+              <span
+                className={cn(
+                  'translation-chip',
+                  message.translationStatus === 'translating' && 'is-busy',
+                  message.translationStatus === 'failed' && 'is-failed',
+                )}
+              >
+                {message.translationStatus === 'translating' && <LoaderCircle size={11} className="animate-spin" />}
+                {translationLabel}
+              </span>
+            </Tooltip>
           )}
         </div>
 
@@ -268,9 +272,11 @@ function AssistantMessageView({
                 <RotateCcw size={13} />
                 <span>回滚此轮文件改动</span>
               </div>
-              <button type="button" className="mini-icon-btn" title="取消" onClick={() => setRewindPreview(null)} disabled={rewindBusy}>
-                <X size={13} />
-              </button>
+              <Tooltip content="取消">
+                <button type="button" className="mini-icon-btn" onClick={() => setRewindPreview(null)} disabled={rewindBusy}>
+                  <X size={13} />
+                </button>
+              </Tooltip>
             </div>
             <div className="rewind-panel-stats">
               <span>{(rewindPreview.filesChanged || []).length} 个文件</span>
@@ -280,9 +286,9 @@ function AssistantMessageView({
             {(rewindPreview.filesChanged || []).length > 0 && (
               <div className="rewind-file-list">
                 {(rewindPreview.filesChanged || []).slice(0, 6).map((file) => (
-                  <code key={file} title={file}>
-                    {file}
-                  </code>
+                  <Tooltip key={file} content={file}>
+                    <code>{file}</code>
+                  </Tooltip>
                 ))}
                 {(rewindPreview.filesChanged || []).length > 6 && (
                   <span className="rewind-more">等 {(rewindPreview.filesChanged || []).length} 个文件</span>
@@ -320,25 +326,28 @@ function AssistantMessageView({
         {!streaming && message.status === 'completed' && (
           <div className="assistant-footer">
             <div className="assistant-footer-actions">
-              <button type="button" className="mini-icon-btn" title="复制回答" onClick={handleCopy}>
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-              </button>
+              <Tooltip content="复制回答">
+                <button type="button" className="mini-icon-btn" onClick={handleCopy}>
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              </Tooltip>
               {hasZh && mode !== 'en' && rawText && (
                 <button type="button" className="mini-link" onClick={() => setLocalMode('en')}>
                   原文
                 </button>
               )}
               {message.userMessageUuid && !message.rewind && (
-                <button
-                  type="button"
-                  className="mini-link rewind-trigger"
-                  title="预览并回滚该消息产生的文件改动"
-                  onClick={() => void handleRewindPreview()}
-                  disabled={rewindBusy}
-                >
-                  <RotateCcw size={11} />
-                  {rewindBusy && !rewindPreview ? '检查中…' : '回滚改动'}
-                </button>
+                <Tooltip content="预览并回滚该消息产生的文件改动">
+                  <button
+                    type="button"
+                    className="mini-link rewind-trigger"
+                    onClick={() => void handleRewindPreview()}
+                    disabled={rewindBusy}
+                  >
+                    <RotateCcw size={11} />
+                    {rewindBusy && !rewindPreview ? '检查中…' : '回滚改动'}
+                  </button>
+                </Tooltip>
               )}
               {message.translationStatus === 'failed' && (
                 <span className="text-[11px] text-[var(--warn)]">{message.translationError || '翻译服务暂不可用'}</span>
@@ -346,12 +355,13 @@ function AssistantMessageView({
             </div>
             <div className="assistant-footer-meta">
               {message.rewind?.status === 'rewound' && (
-                <span
-                  className="rewind-badge"
-                  title={`${new Date(message.rewind.at).toLocaleString('zh-CN')} · +${message.rewind.insertions} -${message.rewind.deletions}`}
+                <Tooltip
+                  content={`${new Date(message.rewind.at).toLocaleString('zh-CN')} · +${message.rewind.insertions} -${message.rewind.deletions}`}
                 >
-                  已回滚 {message.rewind.filesChanged?.length || 0} 个文件
-                </span>
+                  <span className="rewind-badge">
+                    已回滚 {message.rewind.filesChanged?.length || 0} 个文件
+                  </span>
+                </Tooltip>
               )}
               {message.durationMs != null && <span>{formatDuration(message.durationMs)}</span>}
               {message.costUsd != null && <span>${message.costUsd.toFixed(4)}</span>}

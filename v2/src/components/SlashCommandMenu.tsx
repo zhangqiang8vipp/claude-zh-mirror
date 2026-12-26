@@ -45,6 +45,7 @@ import {
 } from 'lucide-react'
 import type { SlashCommandInfo } from '../types'
 import { cn } from '../lib/utils'
+import { Tooltip } from './ui/Tooltip'
 
 const ICON_RULES: Array<[RegExp, LucideIcon]> = [
   [/^(compact|compress)/i, Minimize2],
@@ -147,15 +148,16 @@ export function SlashCommandMenu({
         </span>
         <span className="slash-menu-meta">
           Claude Code · supportedCommands
-          <button
-            type="button"
-            className="slash-refresh"
-            title="刷新斜杠命令"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={onRefresh}
-          >
-            <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
-          </button>
+          <Tooltip content="刷新斜杠命令">
+            <button
+              type="button"
+              className="slash-refresh"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onRefresh}
+            >
+              <RefreshCw size={12} className={cn(loading && 'animate-spin')} />
+            </button>
+          </Tooltip>
         </span>
       </div>
 

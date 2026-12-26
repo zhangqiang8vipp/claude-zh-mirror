@@ -6,6 +6,7 @@ import { Toaster } from 'sonner'
 import { useWorkbench } from './store/useWorkbench'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import { TooltipProvider } from './components/ui/Tooltip'
 import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
 import { Composer } from './components/Composer'
@@ -102,7 +103,8 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <TooltipProvider delayDuration={320} skipDelayDuration={120}>
+      <div className="app-shell">
       <div className={cn('sidebar-slot', !sidebarOpen && 'is-collapsed')}>
         <Sidebar />
       </div>
@@ -176,7 +178,8 @@ export default function App() {
           },
         }}
       />
-    </div>
+      </div>
+    </TooltipProvider>
   )
 }
 

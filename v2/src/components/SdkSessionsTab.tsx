@@ -30,6 +30,8 @@ import { api } from '../lib/api'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, copyText } from '../lib/utils'
 import type { ClaudeSessionInfo, ClaudeSessionMessage, ClaudeUsageStats } from '../types'
+import { Tooltip } from './ui/Tooltip'
+import { Checkbox } from './ui/Checkbox'
 
 function formatTime(value?: number | string | null) {
   if (!value) return '—'
@@ -209,7 +211,11 @@ export function SdkSessionsTab() {
               </div>
               <div className="cli-session-sub">
                 <code>{item.sessionId.slice(0, 8)}</code>
-                {item.cwd && <span title={item.cwd}>{item.cwd}</span>}
+                {item.cwd && (
+                  <Tooltip content={item.cwd} side="bottom">
+                    <span>{item.cwd}</span>
+                  </Tooltip>
+                )}
                 {item.gitBranch && <span>⎇ {item.gitBranch}</span>}
               </div>
             </div>
@@ -363,9 +369,11 @@ export function SdkSessionsTab() {
             <span className="cli-usage-sub"> / {usageNumber(usage?.totalDays)} 天</span>
           </div>
         </div>
-        <button type="button" className="cli-usage-refresh" onClick={() => void loadUsage()} disabled={usageLoading} title="刷新用量统计">
-          {usageLoading ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-        </button>
+        <Tooltip content="刷新用量统计">
+          <button type="button" className="cli-usage-refresh" onClick={() => void loadUsage()} disabled={usageLoading}>
+            {usageLoading ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+          </button>
+        </Tooltip>
       </section>
 
       <div className="cli-toolbar">
@@ -373,23 +381,26 @@ export function SdkSessionsTab() {
           <button type="button" className={cn('view-switch-btn', scope === 'all' && 'is-active')} onClick={() => setScope('all')}>
             全部工作区
           </button>
-          <button
-            type="button"
-            className={cn('view-switch-btn', scope === 'cwd' && 'is-active')}
-            onClick={() => setScope('cwd')}
-            disabled={!session?.cwd}
-            title={session?.cwd || '当前没有活动工作区'}
-          >
-            当前工作区
-          </button>
+          <Tooltip content={session?.cwd || '当前没有活动工作区'}>
+            <button
+              type="button"
+              className={cn('view-switch-btn', scope === 'cwd' && 'is-active')}
+              onClick={() => setScope('cwd')}
+              disabled={!session?.cwd}
+            >
+              当前工作区
+            </button>
+          </Tooltip>
         </div>
         <div className="cli-search">
           <Search size={12} />
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题 / ID / 目录 / 标签" />
           {query && (
-            <button type="button" className="mini-icon-btn" title="清空搜索" onClick={() => setQuery('')}>
-              <X size={11} />
-            </button>
+            <Tooltip content="清空搜索">
+              <button type="button" className="mini-icon-btn" onClick={() => setQuery('')}>
+                <X size={11} />
+              </button>
+            </Tooltip>
           )}
         </div>
         <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void loadSessions()} disabled={loading}>
@@ -421,21 +432,22 @@ export function SdkSessionsTab() {
                       const sorted = header.column.getIsSorted()
                       return (
                         <th key={header.id} style={{ width: header.column.id === 'updated' ? 76 : undefined }}>
-                          <button
-                            type="button"
-                            className={cn('cli-sort-btn', sorted && 'is-sorted')}
-                            onClick={header.column.getToggleSortingHandler()}
-                            title={`按${header.column.id === 'updated' ? '更新时间' : '会话标题'}排序`}
-                          >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
-                            {sorted === 'asc' ? (
-                              <ArrowUp size={10} />
-                            ) : sorted === 'desc' ? (
-                              <ArrowDown size={10} />
-                            ) : (
-                              <ArrowUpDown size={10} />
-                            )}
-                          </button>
+                          <Tooltip content={`按${header.column.id === 'updated' ? '更新时间' : '会话标题'}排序`}>
+                            <button
+                              type="button"
+                              className={cn('cli-sort-btn', sorted && 'is-sorted')}
+                              onClick={header.column.getToggleSortingHandler()}
+                            >
+                              {flexRender(header.column.columnDef.header, header.getContext())}
+                              {sorted === 'asc' ? (
+                                <ArrowUp size={10} />
+                              ) : sorted === 'desc' ? (
+                                <ArrowDown size={10} />
+                              ) : (
+                                <ArrowUpDown size={10} />
+                              )}
+                            </button>
+                          </Tooltip>
                         </th>
                       )
                     })}
@@ -478,20 +490,25 @@ export function SdkSessionsTab() {
               <div className="cli-detail-head">
                 <div className="cli-detail-title-wrap">
                   <div className="cli-detail-title">{selectedInfo?.customTitle || selectedInfo?.summary || selectedItem.summary}</div>
-                  <button
-                    type="button"
-                    className="mini-link inline-flex items-center gap-1"
-                    title="复制完整会话 ID"
-                    onClick={() => void copyText(selectedItem.sessionId).then((ok) => ok && toast('已复制会话 ID', 'success'))}
-                  >
-                    <Copy size={11} /> {selectedItem.sessionId}
-                  </button>
+                  <Tooltip content="复制完整会话 ID">
+                    <button
+                      type="button"
+                      className="mini-link inline-flex items-center gap-1"
+                      onClick={() => void copyText(selectedItem.sessionId).then((ok) => ok && toast('已复制会话 ID', 'success'))}
+                    >
+                      <Copy size={11} /> {selectedItem.sessionId}
+                    </button>
+                  </Tooltip>
                 </div>
               </div>
 
               <div className="cli-detail-meta">
                 <span>更新 {formatTime(selectedInfo?.lastModified ?? selectedItem.lastModified)}</span>
-                {selectedInfo?.cwd && <span title={selectedInfo.cwd}>{selectedInfo.cwd}</span>}
+                {selectedInfo?.cwd && (
+                  <Tooltip content={selectedInfo.cwd}>
+                    <span>{selectedInfo.cwd}</span>
+                  </Tooltip>
+                )}
                 {selectedInfo?.gitBranch && <span>⎇ {selectedInfo.gitBranch}</span>}
                 {selectedInfo?.archived && <span className="cli-badge">已归档</span>}
               </div>
@@ -605,8 +622,8 @@ export function SdkSessionsTab() {
                 <div className="cli-messages-title">
                   <MessageSquare size={12} /> 消息 <span>{messages.length}</span>
                 </div>
-                <label className="cli-check">
-                  <input type="checkbox" checked={includeSystem} onChange={(event) => setIncludeSystem(event.target.checked)} />
+                <label className="cli-check" htmlFor="cli-include-system">
+                  <Checkbox id="cli-include-system" checked={includeSystem} onCheckedChange={setIncludeSystem} ariaLabel="含系统消息" />
                   含系统消息
                 </label>
               </div>
@@ -631,15 +648,16 @@ export function SdkSessionsTab() {
                         <div className="cli-message-top">
                           <span className="cli-message-role">{role}</span>
                           {message.uuid && (
-                            <button
-                              type="button"
-                              className="mini-link cli-fork-here"
-                              title="分叉到这个消息（包含此消息）"
-                              onClick={() => void handleFork(message.uuid)}
-                              disabled={Boolean(actionBusy)}
-                            >
-                              <GitFork size={10} /> 分叉到此
-                            </button>
+                            <Tooltip content="分叉到这个消息（包含此消息）">
+                              <button
+                                type="button"
+                                className="mini-link cli-fork-here"
+                                onClick={() => void handleFork(message.uuid)}
+                                disabled={Boolean(actionBusy)}
+                              >
+                                <GitFork size={10} /> 分叉到此
+                              </button>
+                            </Tooltip>
                           )}
                         </div>
                         <div className="cli-message-text">{text ? (text.length > 320 ? `${text.slice(0, 320)}…` : text) : '（无文本内容）'}</div>

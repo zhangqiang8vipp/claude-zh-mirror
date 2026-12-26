@@ -13,6 +13,7 @@ import {
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, STATUS_LABELS } from '../lib/utils'
 import type { DisplayMode } from '../types'
+import { Tooltip } from './ui/Tooltip'
 
 export function TopBar() {
   const session = useWorkbench((state) => state.session)
@@ -50,14 +51,11 @@ export function TopBar() {
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <button
-          type="button"
-          className="icon-btn"
-          title={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-          onClick={() => setSidebarOpen(!sidebarOpen)}
-        >
-          {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
-        </button>
+        <Tooltip content={sidebarOpen ? '收起侧栏' : '展开侧栏'}>
+          <button type="button" className="icon-btn" onClick={() => setSidebarOpen(!sidebarOpen)}>
+            {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+          </button>
+        </Tooltip>
         <div className="topbar-title-wrap">
           {editingTitle ? (
             <input
@@ -77,10 +75,12 @@ export function TopBar() {
               aria-label="会话标题"
             />
           ) : (
-            <button type="button" className="title-button group" onClick={() => setEditingTitle(true)} title="点击重命名">
-              <span>{session.title || 'New session'}</span>
-              <Pencil size={11} className="title-pencil" />
-            </button>
+            <Tooltip content="点击重命名">
+              <button type="button" className="title-button group" onClick={() => setEditingTitle(true)}>
+                <span>{session.title || 'New session'}</span>
+                <Pencil size={11} className="title-pencil" />
+              </button>
+            </Tooltip>
           )}
           <span className={cn('status-pill', busy && 'is-busy', session.status === 'error' && 'is-error')}>
             {busy && <span className="pulse-dot" />}
@@ -99,54 +99,58 @@ export function TopBar() {
               ['bilingual', '对照'],
             ] as Array<[DisplayMode, string]>
           ).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              className={cn('mode-switch-btn', settings.displayMode === mode && 'is-active')}
-              onClick={() => void updateSettings({ displayMode: mode })}
-              title={mode === 'zh' ? '仅中文' : mode === 'en' ? '仅原文' : '中英对照'}
-            >
-              {label}
-            </button>
+            <Tooltip key={mode} content={mode === 'zh' ? '仅中文' : mode === 'en' ? '仅原文' : '中英对照'}>
+              <button
+                type="button"
+                className={cn('mode-switch-btn', settings.displayMode === mode && 'is-active')}
+                onClick={() => void updateSettings({ displayMode: mode })}
+              >
+                {label}
+              </button>
+            </Tooltip>
           ))}
         </div>
 
         {health?.claude.available && (
-          <span
-            className="clean-badge hide-lg"
-            title={`官方 Claude Agent SDK · 自定义 spawn → wsl.exe → 原版 Claude Code ${health.claude.version} · WSL 无新增服务`}
-          >
-            <Check size={11} /> Agent SDK
-          </span>
+          <Tooltip content={`官方 Claude Agent SDK · 自定义 spawn → wsl.exe → 原版 Claude Code ${health.claude.version} · WSL 无新增服务`}>
+            <span className="clean-badge hide-lg">
+              <Check size={11} /> Agent SDK
+            </span>
+          </Tooltip>
         )}
 
-        <button
-          type="button"
-          className={cn('icon-btn', commandOpen && 'is-active')}
-          title="命令面板 (Ctrl K)"
-          onClick={() => setCommandOpen(true)}
-        >
-          <CommandIcon size={16} />
-        </button>
-        <button
-          type="button"
-          className={cn('icon-btn', inspectorOpen && 'is-active')}
-          title={inspectorOpen ? '关闭文件面板' : '打开 WSL 文件面板'}
-          onClick={() => setInspectorOpen(!inspectorOpen)}
-        >
-          <FolderTree size={16} />
-        </button>
-        <button
-          type="button"
-          className={cn('icon-btn', terminalOpen && 'is-active')}
-          title={terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}
-          onClick={() => setTerminalOpen(!terminalOpen)}
-        >
-          <TerminalSquare size={16} />
-        </button>
-        <button type="button" className="icon-btn" title="设置 (Ctrl ,)" onClick={() => setSettingsOpen(true)}>
-          <Settings2 size={16} />
-        </button>
+        <Tooltip content="命令面板 (Ctrl K)">
+          <button
+            type="button"
+            className={cn('icon-btn', commandOpen && 'is-active')}
+            onClick={() => setCommandOpen(true)}
+          >
+            <CommandIcon size={16} />
+          </button>
+        </Tooltip>
+        <Tooltip content={inspectorOpen ? '关闭文件面板' : '打开 WSL 文件面板'}>
+          <button
+            type="button"
+            className={cn('icon-btn', inspectorOpen && 'is-active')}
+            onClick={() => setInspectorOpen(!inspectorOpen)}
+          >
+            <FolderTree size={16} />
+          </button>
+        </Tooltip>
+        <Tooltip content={terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}>
+          <button
+            type="button"
+            className={cn('icon-btn', terminalOpen && 'is-active')}
+            onClick={() => setTerminalOpen(!terminalOpen)}
+          >
+            <TerminalSquare size={16} />
+          </button>
+        </Tooltip>
+        <Tooltip content="设置 (Ctrl ,)">
+          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(true)}>
+            <Settings2 size={16} />
+          </button>
+        </Tooltip>
       </div>
     </header>
   )

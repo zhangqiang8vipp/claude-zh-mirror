@@ -8,6 +8,7 @@ import '@xterm/xterm/css/xterm.css'
 import { useWorkbench } from '../store/useWorkbench'
 import { api } from '../lib/api'
 import { cn } from '../lib/utils'
+import { Tooltip } from './ui/Tooltip'
 
 type ConnState = 'connecting' | 'ready' | 'exited' | 'error'
 
@@ -225,7 +226,9 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
         <div className="terminal-title">
           <TerminalSquare size={14} className="text-[var(--accent)]" />
           <span>WSL 终端</span>
-          <code title={cwd}>{cwd}</code>
+          <Tooltip content={cwd}>
+            <code>{cwd}</code>
+          </Tooltip>
           <span className={cn('terminal-state', `is-${conn}`)}>
             {conn === 'connecting'
               ? '连接中…'
@@ -249,36 +252,46 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
                   if (event.key === 'Escape') setSearchOpen(false)
                 }}
               />
-              <button type="button" title="上一个" onClick={() => runSearch('prev')}>
-                <ChevronUp size={12} />
-              </button>
-              <button type="button" title="下一个" onClick={() => runSearch('next')}>
-                <ChevronDown size={12} />
-              </button>
+              <Tooltip content="上一个">
+                <button type="button" onClick={() => runSearch('prev')}>
+                  <ChevronUp size={12} />
+                </button>
+              </Tooltip>
+              <Tooltip content="下一个">
+                <button type="button" onClick={() => runSearch('next')}>
+                  <ChevronDown size={12} />
+                </button>
+              </Tooltip>
             </div>
           )}
-          <button
-            type="button"
-            className="mini-icon-btn"
-            title="在终端中查找"
-            onClick={() => setSearchOpen((open) => !open)}
-          >
-            <Search size={13} />
-          </button>
-          <button
-            type="button"
-            className="mini-icon-btn"
-            title="重启终端（当前工作目录）"
-            onClick={() => setGeneration((value) => value + 1)}
-          >
-            <RotateCw size={13} />
-          </button>
-          <button type="button" className="mini-icon-btn" title="在独立窗口中打开 WSL 终端" onClick={() => void openExternal()}>
-            <ExternalLink size={13} />
-          </button>
-          <button type="button" className="mini-icon-btn" title="关闭终端" onClick={onClose}>
-            <X size={14} />
-          </button>
+          <Tooltip content="在终端中查找">
+            <button
+              type="button"
+              className="mini-icon-btn"
+              onClick={() => setSearchOpen((open) => !open)}
+            >
+              <Search size={13} />
+            </button>
+          </Tooltip>
+          <Tooltip content="重启终端（当前工作目录）">
+            <button
+              type="button"
+              className="mini-icon-btn"
+              onClick={() => setGeneration((value) => value + 1)}
+            >
+              <RotateCw size={13} />
+            </button>
+          </Tooltip>
+          <Tooltip content="在独立窗口中打开 WSL 终端">
+            <button type="button" className="mini-icon-btn" onClick={() => void openExternal()}>
+              <ExternalLink size={13} />
+            </button>
+          </Tooltip>
+          <Tooltip content="关闭终端">
+            <button type="button" className="mini-icon-btn" onClick={onClose}>
+              <X size={14} />
+            </button>
+          </Tooltip>
         </div>
       </header>
       {errorText && <div className="terminal-error">{errorText}</div>}

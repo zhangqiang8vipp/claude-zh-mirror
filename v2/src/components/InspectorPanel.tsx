@@ -4,6 +4,7 @@ import { useWorkbench } from '../store/useWorkbench'
 import { cn, copyText, formatBytes } from '../lib/utils'
 import { WslFolderTree } from './WslFolderTree'
 import { GitDiffPanel } from './GitDiffPanel'
+import { Tooltip } from './ui/Tooltip'
 
 export function InspectorPanel() {
   const session = useWorkbench((state) => state.session)
@@ -58,12 +59,16 @@ export function InspectorPanel() {
           <span>{view === 'git' ? 'Git 改动' : filePreview ? '文件预览' : 'WSL 工作区'}</span>
         </div>
         <div className="inspector-actions">
-          <button type="button" className="mini-icon-btn" title="刷新" onClick={refresh}>
-            <RefreshCw size={13} className={fileLoading ? 'animate-spin' : ''} />
-          </button>
-          <button type="button" className="mini-icon-btn" title="关闭面板" onClick={() => setInspectorOpen(false)}>
-            <X size={14} />
-          </button>
+          <Tooltip content="刷新">
+            <button type="button" className="mini-icon-btn" onClick={refresh}>
+              <RefreshCw size={13} className={fileLoading ? 'animate-spin' : ''} />
+            </button>
+          </Tooltip>
+          <Tooltip content="关闭面板">
+            <button type="button" className="mini-icon-btn" onClick={() => setInspectorOpen(false)}>
+              <X size={14} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -98,9 +103,9 @@ export function InspectorPanel() {
           />
         </div>
         <div className="inspector-foot">
-          <span className="inspector-foot-path" title={selectedPath}>
-            {selectedPath}
-          </span>
+          <Tooltip content={selectedPath}>
+            <span className="inspector-foot-path">{selectedPath}</span>
+          </Tooltip>
           <span>只读 · Win → \\wsl.localhost</span>
         </div>
       </div>

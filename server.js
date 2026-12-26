@@ -3517,7 +3517,9 @@ const WSL_CHROME_PORT_ALT = 19333;
 // 统一 Chrome 资料目录：正常模式与 9333 调试模式共用同一 profile，避免同一账号在 Claude 侧出现两套设备指纹。
 // 启动参数：en-US + 明确 Accept-Language；禁 QUIC 防 UDP/443 绕过代理；ANGLE/GL + 忽略 GPU 黑名单让 WSLg/X11 下 WebGL 正常可用。
 const WSL_CHROME_PROFILE_DIR = "/home/claude/.config/chrome-cdp";
-const WSL_CHROME_FLAGS = `--user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --disable-gpu-rasterization --no-first-run --no-default-browser-check`;
+const WSL_CHROME_FLAGS = `--profile-directory="$PROFILE_DIR" --user-data-dir=${WSL_CHROME_PROFILE_DIR} --lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --disable-gpu-rasterization --no-first-run --no-default-browser-check`;
+// Reuse the last-used profile so Chrome opens the actual browser window instead of the "Who's using Chrome?" picker.
+const WSL_CHROME_PROFILE_PREFIX = `PROFILE_DIR=$(python3 -c "import json;print(json.load(open('${WSL_CHROME_PROFILE_DIR}/Local State')).get('profile',{}).get('last_used','Default'))" 2>/dev/null || echo Default); `;
 // 通过 WSLg /dev/dxg + Mesa D3D12 使用 Windows 真实 GPU，避免落到 llvmpipe 软件渲染。
 // 自动识别显卡厂商（NVIDIA / AMD / Intel，优先独显）；也可用 MIRROR_WSL_GPU_ADAPTER 覆盖，留空则由 Mesa 自选适配器。
 function detectWslGpuAdapterName() {
@@ -5193,7 +5195,7 @@ const server = http.createServer(async (req, res) => {
             return res.end(JSON.stringify({ ok: true, mode: "normal", reusedCdp: true, chromePort: ep.port, openChecks, url: openUrl || null }));
           }
           const launchTarget = openUrl ? `"$TARGET_URL"` : (openChecks ? checkUrls.join(" ") : "");
-          const launchScript = `export ${WSL_CHROME_ENV}; ${openUrlArg}exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${launchTarget}`.trim();
+          const launchScript = `export ${WSL_CHROME_ENV}; ${WSL_CHROME_PROFILE_PREFIX}${openUrlArg}exec /usr/bin/google-chrome ${WSL_CHROME_FLAGS} ${launchTarget}`.trim();
           wslNormalChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", wslBashCmd(launchScript)], {
             windowsHide: true,
             stdio: ["pipe", "ignore", "ignore"],
@@ -5248,7 +5250,7 @@ const server = http.createServer(async (req, res) => {
         const legacyCleanup = `pkill -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; sleep 0.8; pkill -9 -f "^/opt/google/chrome/chrome .*--remote-debugging-port=9222" 2>/dev/null || true; pkill -9 -f "^/opt/google/chrome/chrome .*--user-data-dir=${WSL_CHROME_PROFILE_DIR}" 2>/dev/null || true; `;
         const urlsArg = openChecks ? checkUrls.join(" ") : "about:blank";
         const launchTarget = openUrl ? `"$TARGET_URL"` : urlsArg;
-        const launchScript = `export ${WSL_CHROME_ENV}; ${legacyCleanup}${openUrlArg}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${launchTarget}`;
+        const launchScript = `export ${WSL_CHROME_ENV}; ${WSL_CHROME_PROFILE_PREFIX}${legacyCleanup}${openUrlArg}exec /usr/bin/google-chrome --remote-debugging-port=${ep.port} ${WSL_CHROME_FLAGS} ${launchTarget}`;
         wslCdpChromeProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-c", wslBashCmd(launchScript)], {
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],

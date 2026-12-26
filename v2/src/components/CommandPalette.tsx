@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Command } from 'cmdk'
 import {
-  FolderTree,
   MessageSquarePlus,
   Moon,
   PanelLeft,
   Search,
   Settings2,
   Sun,
-  TerminalSquare,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
@@ -25,13 +23,9 @@ export function CommandPalette() {
   const activeId = useWorkbench((state) => state.activeId)
   const settings = useWorkbench((state) => state.settings)
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
-  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
-  const terminalOpen = useWorkbench((state) => state.terminalOpen)
   const newSession = useWorkbench((state) => state.newSession)
   const openSession = useWorkbench((state) => state.openSession)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
-  const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
-  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const [query, setQuery] = useState('')
@@ -101,23 +95,6 @@ export function CommandPalette() {
                 <kbd>Ctrl B</kbd>
               </Command.Item>
               <Command.Item
-                value="wsl 文件面板 folder inspector"
-                className="cmdk-item"
-                onSelect={() => run(() => setInspectorOpen(!inspectorOpen))}
-              >
-                <FolderTree size={14} />
-                <span>{inspectorOpen ? '关闭 WSL 文件面板' : '打开 WSL 文件面板'}</span>
-              </Command.Item>
-              <Command.Item
-                value="wsl 终端 terminal"
-                className="cmdk-item"
-                onSelect={() => run(() => setTerminalOpen(!terminalOpen))}
-              >
-                <TerminalSquare size={14} />
-                <span>{terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}</span>
-                <kbd>Ctrl `</kbd>
-              </Command.Item>
-                            <Command.Item
                 value="设置 settings"
                 className="cmdk-item"
                 onSelect={() => run(() => setSettingsOpen(true))}

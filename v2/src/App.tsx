@@ -24,9 +24,6 @@ export default function App() {
   const loading = useWorkbench((state) => state.loading)
   const bootError = useWorkbench((state) => state.bootError)
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
-  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
-  const terminalOpen = useWorkbench((state) => state.terminalOpen)
-  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const theme = useWorkbench((state) => state.settings?.theme)
   const bootstrap = useWorkbench((state) => state.bootstrap)
   const newSession = useWorkbench((state) => state.newSession)
@@ -49,12 +46,6 @@ export default function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
-      if (mod && event.key === '`') {
-        if (channel !== 'cli') return
-        event.preventDefault()
-        setTerminalOpen(!useWorkbench.getState().terminalOpen)
-        return
-      }
       if (mod && event.key.toLowerCase() === 'k') {
         if (channel !== 'cli') return
         event.preventDefault()
@@ -76,7 +67,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [newSession, setSettingsOpen, setSidebarOpen, setTerminalOpen, setCommandOpen, channel])
+  }, [newSession, setSettingsOpen, setSidebarOpen, setCommandOpen, channel])
 
   if (loading || !booted) {
     return (
@@ -118,62 +109,51 @@ export default function App() {
         <Sidebar />
       </div>
       <div className={cn('sidebar-scrim', sidebarOpen && 'is-open')} onClick={() => setSidebarOpen(false)} />
-      <main className="app-main">
-        {channel === 'desktop' ? (
-          <>
-            <DesktopTopBar />
-            <DesktopWorkspace />
-          </>
-        ) : (
-          <>
-            <TopBar />
-            <Group
-              orientation="vertical"
-              className="app-main-body"
-              style={{ flex: 1, minHeight: 0, height: 'auto' }}
-            >
-              <Panel id="workspace" minSize="28%">
-                <Group orientation="horizontal" className="workspace-body">
-                  <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
-                    <ChatPane />
-                  </Panel>
-                  {inspectorOpen && (
-                    <>
-                      <Separator className="resize-sep resize-sep-vertical" />
-                      <Panel
-                        id="inspector"
-                        defaultSize="306px"
-                        minSize="220px"
-                        maxSize="560px"
-                        className="app-panel-inspector"
-                        style={{ overflow: 'hidden' }}
-                      >
-                        <InspectorPanel />
-                      </Panel>
-                    </>
-                  )}
-                </Group>
+      <main className={cn('app-main', channel === 'desktop' && 'is-desktop-channel')}>
+        {channel === 'desktop' ? <DesktopTopBar /> : <TopBar />}
+        <Group
+          orientation="vertical"
+          className="app-main-body"
+          style={{ flex: 1, minHeight: 0, height: 'auto' }}
+        >
+          <Panel id="workspace" minSize="28%">
+            <Group orientation="horizontal" className="workspace-body">
+              <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
+                {channel === 'desktop' ? (
+                  <div className="chat-pane">
+                    <DesktopWorkspace />
+                  </div>
+                ) : (
+                  <ChatPane />
+                )}
               </Panel>
-              {terminalOpen && (
-                <>
-                  <Separator className="resize-sep resize-sep-horizontal" />
-                  <Panel
-                    id="terminal"
-                    defaultSize="286px"
-                    minSize="150px"
-                    maxSize="70%"
-                    className="app-panel-terminal"
-                    style={{ overflow: 'hidden' }}
-                  >
-                    <Suspense fallback={null}>
-                      <TerminalPanel onClose={() => setTerminalOpen(false)} />
-                    </Suspense>
-                  </Panel>
-                </>
-              )}
+              <Separator className="resize-sep resize-sep-vertical" />
+              <Panel
+                id="inspector"
+                defaultSize="306px"
+                minSize="220px"
+                maxSize="560px"
+                className="app-panel-inspector"
+                style={{ overflow: 'hidden' }}
+              >
+                <InspectorPanel />
+              </Panel>
             </Group>
-          </>
-        )}
+          </Panel>
+          <Separator className="resize-sep resize-sep-horizontal" />
+          <Panel
+            id="terminal"
+            defaultSize="286px"
+            minSize="150px"
+            maxSize="70%"
+            className="app-panel-terminal"
+            style={{ overflow: 'hidden' }}
+          >
+            <Suspense fallback={null}>
+              <TerminalPanel />
+            </Suspense>
+          </Panel>
+        </Group>
       </main>
       <Suspense fallback={null}>
         <SettingsDialog />

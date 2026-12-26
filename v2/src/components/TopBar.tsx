@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react'
 import {
   Command as CommandIcon,
-  FolderTree,
   Languages,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Settings2,
-  TerminalSquare,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, STATUS_LABELS } from '../lib/utils'
@@ -18,12 +16,8 @@ export function TopBar() {
   const session = useWorkbench((state) => state.session)
   const settings = useWorkbench((state) => state.settings)
     const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
-  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
-  const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const terminalOpen = useWorkbench((state) => state.terminalOpen)
-  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const commandOpen = useWorkbench((state) => state.commandOpen)
   const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
@@ -117,24 +111,6 @@ export function TopBar() {
             onClick={() => setCommandOpen(true)}
           >
             <CommandIcon size={16} />
-          </button>
-        </Tooltip>
-        <Tooltip content={inspectorOpen ? '关闭文件面板' : '打开 WSL 文件面板'}>
-          <button
-            type="button"
-            className={cn('icon-btn', inspectorOpen && 'is-active')}
-            onClick={() => setInspectorOpen(!inspectorOpen)}
-          >
-            <FolderTree size={16} />
-          </button>
-        </Tooltip>
-        <Tooltip content={terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}>
-          <button
-            type="button"
-            className={cn('icon-btn', terminalOpen && 'is-active')}
-            onClick={() => setTerminalOpen(!terminalOpen)}
-          >
-            <TerminalSquare size={16} />
           </button>
         </Tooltip>
         <Tooltip content="设置 (Ctrl ,)">

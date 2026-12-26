@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, ExternalLink, RotateCw, Search, TerminalSquare, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, ExternalLink, RotateCw, Search, TerminalSquare } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
@@ -65,7 +65,7 @@ const LIGHT_THEME = {
  * The PTY runs inside the Windows shell process and launches `wsl.exe -d <distro> --cd <cwd>`;
  * nothing is installed or written inside WSL.
  */
-export function TerminalPanel({ onClose }: { onClose: () => void }) {
+export function TerminalPanel() {
   const session = useWorkbench((state) => state.session)
   const settings = useWorkbench((state) => state.settings)
   const toast = useWorkbench((state) => state.toast)
@@ -287,12 +287,7 @@ export function TerminalPanel({ onClose }: { onClose: () => void }) {
               <ExternalLink size={13} />
             </button>
           </Tooltip>
-          <Tooltip content="关闭终端">
-            <button type="button" className="mini-icon-btn" onClick={onClose}>
-              <X size={14} />
-            </button>
-          </Tooltip>
-        </div>
+          </div>
       </header>
       {errorText && <div className="terminal-error">{errorText}</div>}
       <div className="terminal-host-wrap">

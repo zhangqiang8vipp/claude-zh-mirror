@@ -7667,7 +7667,11 @@ button:disabled {
 /* ---------- Product polish: settings / environment / runtime switch ---------- */
 .settings-modal-v2 {
   width: min(760px, 100%);
-  max-height: min(760px, 88vh);
+  height: min(740px, 88vh);
+  max-height: min(740px, 88vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .settings-head-v2 {
   padding: 15px 18px 12px;
@@ -7678,7 +7682,7 @@ button:disabled {
   font-size: 18px;
 }
 .settings-layout {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
   overflow: hidden;
@@ -7719,11 +7723,16 @@ button:disabled {
   box-shadow: var(--shadow-sm);
 }
 .settings-pane {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
+  height: auto;
   padding: 16px 20px 20px;
   gap: 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
 .settings-health-row {
   display: flex;
@@ -7788,7 +7797,75 @@ button:disabled {
   background: var(--bg-elev);
 }
 .settings-foot {
+  flex: 0 0 auto;
   padding: 11px 18px;
+}
+.runtime-card-sidebar {
+  padding: 10px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.runtime-browser-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.runtime-browser-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.runtime-browser-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.runtime-browser-grid button {
+  min-width: 0;
+  padding: 5px 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: border-color 120ms, background 120ms, color 120ms;
+}
+.runtime-browser-grid button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--surface);
+  color: var(--text);
+}
+.runtime-browser-grid button.is-danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger, #c0533f) 45%, var(--border));
+  color: var(--danger, #c0533f);
+}
+.runtime-browser-grid button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.runtime-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+.runtime-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
 }
 .runtime-card {
   border-radius: 11px;

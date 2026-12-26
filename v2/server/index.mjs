@@ -763,6 +763,9 @@ export async function createWorkbenchServer({
         desktopImpl.stopWslServices?.()
         status = await waitStatus((s) => !s.vncOk && !s.sseOk && !s.controlOk, 6000)
       } else {
+        // Starting desktop services from CLI works without mounting DesktopWorkspace first:
+        // make sure the legacy bridge process is available before polling its readiness.
+        await desktopImpl.ensureCore?.()
         desktopImpl.startWslServices?.()
         status = await waitStatus((s) => s.vncOk && s.sseOk && s.controlOk, 20000)
       }

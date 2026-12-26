@@ -27,7 +27,7 @@ import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
 import { DesktopSessionList } from './DesktopSessionList'
-import { DesktopRuntimeCard } from './DesktopWorkspace'
+import { SidebarRuntimeCard } from './SidebarRuntimeCard'
 import { EnvironmentDialog } from './EnvironmentDialog'
 
 function folderName(cwd?: string | null) {
@@ -40,7 +40,6 @@ function folderName(cwd?: string | null) {
 export function Sidebar() {
   const sessions = useWorkbench((state) => state.sessions)
   const activeId = useWorkbench((state) => state.activeId)
-  const health = useWorkbench((state) => state.health)
   const settings = useWorkbench((state) => state.settings)
   const openSession = useWorkbench((state) => state.openSession)
   const newSession = useWorkbench((state) => state.newSession)
@@ -95,9 +94,6 @@ export function Sidebar() {
       return next
     })
   }
-
-  const claudeAvailable = health?.claude.available
-  const translationAvailable = health?.translation.available
 
   async function handleNew() {
     await newSession()
@@ -327,24 +323,7 @@ export function Sidebar() {
       </div>
 
       <div className="sidebar-bottom">
-        {channel === 'cli' ? (
-          <div className="runtime-card runtime-card-compact">
-            <div className="runtime-row">
-              <span className={cn('runtime-dot', claudeAvailable ? 'is-ok' : 'is-down')} />
-              <span className="runtime-label">Claude Code</span>
-              <span className="runtime-value">
-                {claudeAvailable ? health?.claude.version?.split(' ')[0] : health?.claude.error ? '不可用' : '检测中'}
-              </span>
-            </div>
-            <div className="runtime-row">
-              <span className={cn('runtime-dot', translationAvailable ? 'is-ok' : 'is-warn')} />
-              <span className="runtime-label">中文翻译</span>
-              <span className="runtime-value">{translationAvailable ? '已开启' : '未配置'}</span>
-            </div>
-          </div>
-        ) : (
-          <DesktopRuntimeCard />
-        )}
+        <SidebarRuntimeCard />
         <div className="sidebar-footer">
           <Tooltip content="环境体检与按需服务">
             <button type="button" className="footer-btn" onClick={() => setEnvOpen(true)}>

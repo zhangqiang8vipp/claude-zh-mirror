@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
@@ -7,15 +7,29 @@ import {
   CornerDownRight,
   Languages,
   LoaderCircle,
+  RotateCcw,
   Sparkles,
   Square,
   UserRound,
+  X,
 } from 'lucide-react'
-import type { AssistantMessage, DisplayMode, ToolCall, UserMessage } from '../types'
+import type { AssistantMessage, DisplayMode, RewindFilesResult, ToolCall, UserMessage } from '../types'
 import { cn, copyText, formatDuration } from '../lib/utils'
-import { MarkdownView } from './MarkdownView'
+import { useWorkbench } from '../store/useWorkbench'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
+
+// Markdown/Streamdown (with syntax highlighting and diagrams) is heavy; load it on demand so the
+// workbench shell, sidebar and session list paint quickly even for long conversations.
+const MarkdownView = lazy(() => import('./MarkdownView').then((module) => ({ default: module.MarkdownView })))
+
+function LazyMarkdownView({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  return (
+    <Suspense fallback={<div className={cn('markdown-body markdown-fallback', streaming && 'is-streaming')}>{text}</div>}>
+      <MarkdownView text={text} streaming={streaming} />
+    </Suspense>
+  )
+}
 
 interface MessageItemProps {
   message: UserMessage | AssistantMessage
@@ -79,6 +93,10 @@ function AssistantMessageView({
 }) {
   const [localMode, setLocalMode] = useState<DisplayMode | null>(null)
   const [copied, setCopied] = useState(false)
+  const [rewindPreview, setRewindPreview] = useState<RewindFilesResult | null>(null)
+  const [rewindBusy, setRewindBusy] = useState(false)
+  const [rewindError, setRewindError] = useState<string | null>(null)
+  const rewindTurn = useWorkbench((state) => state.rewindTurn)
   const mode = localMode ?? displayMode
   const streaming = message.status === 'streaming'
   const hasZh = Boolean(message.textZh)
@@ -88,6 +106,31 @@ function AssistantMessageView({
 
   const rawText = message.textEn || ''
   const zhText = message.textZh || ''
+  const streamingZh = streaming && mode !== 'en' && Boolean(zhText)
+
+  async function handleRewindPreview() {
+    setRewindBusy(true)
+    setRewindError(null)
+    const res = await rewindTurn(message.id, true)
+    setRewindBusy(false)
+    if (res.ok && res.result) {
+      setRewindPreview(res.result)
+    } else {
+      setRewindError(res.error || '无法回滚该消息')
+    }
+  }
+
+  async function handleRewindConfirm() {
+    setRewindBusy(true)
+    setRewindError(null)
+    const res = await rewindTurn(message.id, false)
+    setRewindBusy(false)
+    if (res.ok) {
+      setRewindPreview(null)
+    } else {
+      setRewindError(res.error || '回滚失败')
+    }
+  }
   const displayText = useMemo(() => {
     if (mode === 'en') return rawText
     if (mode === 'bilingual') return zhText && rawText ? `${zhText}\n\n---\n\n${rawText}` : zhText || rawText
@@ -103,7 +146,7 @@ function AssistantMessageView({
   }
 
   const translationLabel = (() => {
-    if (streaming) return null
+    if (streaming) return message.translationStatus === 'translating' ? '同步翻译中' : null
     if (message.translationStatus === 'translating') return '正在翻译为中文…'
     if (message.translationStatus === 'failed') return '中文翻译失败，显示原文'
     if (message.translationStatus === 'skipped' && rawText) return '未翻译'
@@ -182,8 +225,13 @@ function AssistantMessageView({
               {tools.map((tool) => (
                 <ToolCard key={tool.id} tool={tool} />
               ))}
-              {rawText ? (
-                <MarkdownView text={rawText} streaming={streaming} />
+              {streamingZh ? (
+                <LazyMarkdownView
+                  text={mode === 'bilingual' && rawText ? `${zhText}\n\n---\n\n${rawText}` : zhText}
+                  streaming={streaming}
+                />
+              ) : rawText ? (
+                <LazyMarkdownView text={rawText} streaming={streaming} />
               ) : message.error ? null : streaming ? (
                 <div className="thinking-skeleton" aria-label="Claude 正在思考">
                   <span />
@@ -213,6 +261,62 @@ function AssistantMessageView({
           </div>
         )}
 
+        {rewindPreview && (
+          <div className="rewind-panel" role="dialog" aria-label="确认回滚文件改动">
+            <div className="rewind-panel-head">
+              <div className="rewind-panel-title">
+                <RotateCcw size={13} />
+                <span>回滚此轮文件改动</span>
+              </div>
+              <button type="button" className="mini-icon-btn" title="取消" onClick={() => setRewindPreview(null)} disabled={rewindBusy}>
+                <X size={13} />
+              </button>
+            </div>
+            <div className="rewind-panel-stats">
+              <span>{(rewindPreview.filesChanged || []).length} 个文件</span>
+              {rewindPreview.insertions != null && <span className="rewind-add">+{rewindPreview.insertions}</span>}
+              {rewindPreview.deletions != null && <span className="rewind-del">-{rewindPreview.deletions}</span>}
+            </div>
+            {(rewindPreview.filesChanged || []).length > 0 && (
+              <div className="rewind-file-list">
+                {(rewindPreview.filesChanged || []).slice(0, 6).map((file) => (
+                  <code key={file} title={file}>
+                    {file}
+                  </code>
+                ))}
+                {(rewindPreview.filesChanged || []).length > 6 && (
+                  <span className="rewind-more">等 {(rewindPreview.filesChanged || []).length} 个文件</span>
+                )}
+              </div>
+            )}
+            {(rewindPreview.skippedLinks?.length || rewindPreview.skippedForFailedBackup?.length) ? (
+              <div className="rewind-panel-note">部分链接或备份失败项会被跳过。</div>
+            ) : null}
+            <div className="rewind-panel-note">文件将恢复到该消息发送前的状态，对话记录保留。</div>
+            {rewindError && <div className="rewind-panel-error">{rewindError}</div>}
+            <div className="rewind-panel-actions">
+              <button type="button" className="btn-ghost btn-compact" onClick={() => setRewindPreview(null)} disabled={rewindBusy}>
+                取消
+              </button>
+              <button type="button" className="btn-danger btn-compact" onClick={() => void handleRewindConfirm()} disabled={rewindBusy}>
+                {rewindBusy ? '正在回滚…' : '确认回滚'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {rewindError && !rewindPreview && (
+          <div className="rewind-inline-error">
+            <CircleAlert size={12} />
+            <span>{rewindError}</span>
+            {message.userMessageUuid && !message.rewind && (
+              <button type="button" className="mini-link" onClick={() => void handleRewindPreview()}>
+                重试
+              </button>
+            )}
+          </div>
+        )}
+
         {!streaming && message.status === 'completed' && (
           <div className="assistant-footer">
             <div className="assistant-footer-actions">
@@ -224,11 +328,31 @@ function AssistantMessageView({
                   原文
                 </button>
               )}
+              {message.userMessageUuid && !message.rewind && (
+                <button
+                  type="button"
+                  className="mini-link rewind-trigger"
+                  title="预览并回滚该消息产生的文件改动"
+                  onClick={() => void handleRewindPreview()}
+                  disabled={rewindBusy}
+                >
+                  <RotateCcw size={11} />
+                  {rewindBusy && !rewindPreview ? '检查中…' : '回滚改动'}
+                </button>
+              )}
               {message.translationStatus === 'failed' && (
                 <span className="text-[11px] text-[var(--warn)]">{message.translationError || '翻译服务暂不可用'}</span>
               )}
             </div>
             <div className="assistant-footer-meta">
+              {message.rewind?.status === 'rewound' && (
+                <span
+                  className="rewind-badge"
+                  title={`${new Date(message.rewind.at).toLocaleString('zh-CN')} · +${message.rewind.insertions} -${message.rewind.deletions}`}
+                >
+                  已回滚 {message.rewind.filesChanged?.length || 0} 个文件
+                </span>
+              )}
               {message.durationMs != null && <span>{formatDuration(message.durationMs)}</span>}
               {message.costUsd != null && <span>${message.costUsd.toFixed(4)}</span>}
             </div>
@@ -268,7 +392,7 @@ function BlockList({
             translatedTextRendered = true
             text = mode === 'bilingual' && rawText ? `${zhText}\n\n---\n\n${rawText}` : zhText
           }
-          return <MarkdownView key={`text-${index}`} text={text} streaming={streaming} />
+          return <LazyMarkdownView key={`text-${index}`} text={text} streaming={streaming} />
         }
         if (block.type === 'thinking' && typeof block.text === 'string') {
           return showThinking ? <ThinkingView key={`thinking-${index}`} text={block.text} defaultOpen={false} /> : null

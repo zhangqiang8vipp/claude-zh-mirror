@@ -84,6 +84,14 @@ export interface MessageBlock extends Record<string, unknown> {
   type: string
 }
 
+export interface ToolPatchHunk {
+  oldStart: number
+  oldLines: number
+  newStart: number
+  newLines: number
+  lines: string[]
+}
+
 export interface ToolCall {
   id: string
   name: string
@@ -91,6 +99,8 @@ export interface ToolCall {
   status: 'running' | 'done' | 'error'
   result: string | null
   isError: boolean
+  filePath?: string | null
+  structuredPatch?: ToolPatchHunk[] | null
   progress?: {
     elapsedSeconds?: number | null
     taskId?: string | null
@@ -149,6 +159,25 @@ export interface UserMessage {
   textZh: string
   textEn: string
   translationStatus: 'original' | 'translated' | 'failed' | string
+  uuid?: string
+}
+
+export interface MessageRewindState {
+  status: 'rewound' | string
+  at: number
+  filesChanged: string[]
+  insertions: number
+  deletions: number
+}
+
+export interface RewindFilesResult {
+  canRewind: boolean
+  error?: string
+  filesChanged?: string[]
+  insertions?: number
+  deletions?: number
+  skippedLinks?: string[]
+  skippedForFailedBackup?: string[]
 }
 
 export interface AssistantMessage {
@@ -170,6 +199,8 @@ export interface AssistantMessage {
   durationMs: number | null
   error: string | null
   claudeSessionId?: string | null
+  userMessageUuid?: string | null
+  rewind?: MessageRewindState | null
   thinkingText?: string
 }
 
@@ -224,6 +255,19 @@ export interface FileTree {
   truncated: boolean
 }
 
+export interface GitDiffResult {
+  ok: boolean
+  isRepo: boolean
+  cwd: string
+  toplevel: string | null
+  scope: 'all' | 'staged' | 'unstaged' | string
+  branch: string | null
+  diff: string
+  status: string[]
+  untracked: string[]
+  truncated: boolean
+}
+
 export interface FilePreview {
   path: string
   uncPath: string
@@ -231,6 +275,42 @@ export interface FilePreview {
   binary: boolean
   truncated: boolean
   text: string
+}
+
+export interface ClaudeSessionInfo {
+  sessionId: string
+  summary: string
+  lastModified: number
+  fileSize?: number
+  customTitle?: string
+  firstPrompt?: string
+  gitBranch?: string
+  cwd?: string
+  tag?: string
+  createdAt?: number
+  archived?: boolean
+  [key: string]: unknown
+}
+
+export interface ClaudeSessionMessage {
+  type?: string
+  uuid?: string
+  timestamp?: string | number
+  role?: string
+  content?: unknown
+  message?: { role?: string; content?: unknown }
+  [key: string]: unknown
+}
+
+export interface ClaudeUsageStats {
+  totalSessions?: number
+  totalMessages?: number
+  totalDays?: number
+  activeDays?: number
+  streaks?: Record<string, number> | number
+  longestSession?: unknown
+  modelUsage?: Record<string, unknown>
+  [key: string]: unknown
 }
 
 export interface ClaudeModelInfo {

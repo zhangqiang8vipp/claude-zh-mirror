@@ -11,6 +11,11 @@ export const CLAUDE_SDK_CHANNEL = 'claude-agent-sdk'
 export const CLAUDE_SDK_PROTOCOL = 'claude-agent-sdk+custom-wsl-spawn'
 
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isUuid(value) {
+  return typeof value === 'string' && UUID_RE.test(value.trim())
+}
 const VALID_SDK_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'])
 
 /** Read-only Query inspection methods exposed through the SDK console. */
@@ -131,11 +136,21 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     permissionMode = 'acceptEdits',
     resumeSessionId = '',
     sessionId = '',
+    userMessageUuid = '',
     sdk = {},
     onEvent = () => {},
     onStderr = () => {},
   }) {
     const parser = new ClaudeTurnParser({ messageId })
+    const promptUuid = isUuid(userMessageUuid) ? userMessageUuid : crypto.randomUUID()
+    const promptStream = (async function* () {
+      yield {
+        type: 'user',
+        message: { role: 'user', content: String(prompt ?? '') },
+        parent_tool_use_id: null,
+        uuid: promptUuid,
+      }
+    })()
     const abortController = new AbortController()
     const effectiveEffort = VALID_EFFORTS.has(effort) ? effort : 'high'
     const sdkPermissionMode = mapSdkPermissionMode(permissionMode)
@@ -284,6 +299,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       effort: effectiveEffort,
       permissionMode: sdkPermissionMode,
       includePartialMessages: true,
+      enableFileCheckpointing: extras.enableFileCheckpointing !== false,
       abortController,
       // The SDK expects a host cwd; our custom spawn below runs the process in the WSL cwd.
       cwd: this.hostCwd,
@@ -312,7 +328,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
 
     let iterable = null
     try {
-      iterable = this.sdkQueryImpl({ prompt: String(prompt ?? ''), options: sdkOptions })
+      iterable = this.sdkQueryImpl({ prompt: promptStream, options: sdkOptions })
       queryRef = iterable
     } catch (error) {
       failure = error
@@ -371,6 +387,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         message: finalMessage,
         cancelled,
         sessionId: parser.sessionId,
+        userMessageUuid: promptUuid,
       }
     })()
 
@@ -418,7 +435,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
    * Run a temporary Query with streaming input held open (no prompt is sent) for SDK introspection
    * or metadata controls when no turn is active.
    */
-  async _withQuery({ cwd = '/home/claude', sdk = {}, timeoutMs = 20_000 } = {}, callback) {
+  async _withQuery({ cwd = '/home/claude', sdk = {}, timeoutMs = 20_000, resumeSessionId = '', enableFileCheckpointing = false } = {}, callback) {
     const abortController = new AbortController()
     let child = null
     let release
@@ -434,7 +451,9 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       cwd: this.hostCwd,
       permissionMode: 'plan',
       includePartialMessages: false,
-      persistSession: extras.persistSession ?? false,
+      persistSession: extras.persistSession ?? Boolean(resumeSessionId),
+      ...(resumeSessionId ? { resume: resumeSessionId } : {}),
+      ...(enableFileCheckpointing ? { enableFileCheckpointing: true } : {}),
       abortController,
       stderr: () => {},
       spawnClaudeCodeProcess: this._spawnFor({
@@ -517,6 +536,37 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       if (method === 'setPermissionMode') return q.setPermissionMode(mapSdkPermissionMode(list[0]))
       return q[method](...list)
     })
+  }
+
+  /** Restore file checkpoints created for one streamed user message (requires resumed session). */
+  async rewindFiles({ cwd = '/home/claude', sdk = {}, sessionId, userMessageUuid, dryRun = false, timeoutMs = 30_000 } = {}) {
+    if (!isUuid(sessionId)) throw Object.assign(new Error('缺少有效的 Claude 会话 ID'), { statusCode: 400 })
+    if (!isUuid(userMessageUuid)) throw Object.assign(new Error('缺少有效的用户消息 UUID，无法回滚'), { statusCode: 400 })
+    if (sdk?.enableFileCheckpointing === false) {
+      throw Object.assign(new Error('SDK 设置已关闭 enableFileCheckpointing，无法回滚文件'), { statusCode: 400 })
+    }
+    return this._withQuery(
+      { cwd, sdk, timeoutMs, resumeSessionId: sessionId, enableFileCheckpointing: true },
+      async (q) => {
+        if (typeof q?.rewindFiles !== 'function') {
+          throw Object.assign(new Error('当前 SDK 不支持 rewindFiles'), { statusCode: 501 })
+        }
+        if (!dryRun) {
+          // Real SDK rewinds omit change statistics; preview first so callers can persist/display them.
+          const preview = await q.rewindFiles(userMessageUuid, { dryRun: true })
+          if (!preview?.canRewind) return preview
+          const applied = await q.rewindFiles(userMessageUuid, { dryRun: false })
+          return {
+            ...preview,
+            ...applied,
+            filesChanged: applied?.filesChanged ?? preview.filesChanged,
+            insertions: applied?.insertions ?? preview.insertions,
+            deletions: applied?.deletions ?? preview.deletions,
+          }
+        }
+        return q.rewindFiles(userMessageUuid, { dryRun: true })
+      },
+    )
   }
 }
 

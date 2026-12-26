@@ -36,9 +36,13 @@ test('official SDK bridge uses custom spawn to run the WSL CLI and streams SDK m
   const child = new FakeChild()
   const spawnCalls = []
   let capturedOptions = null
+  let promptMessagePromise = null
   const sdkQueryImpl = ({ prompt, options }) => {
     capturedOptions = options
-    assert.equal(prompt, 'Hello')
+    promptMessagePromise = (async () => {
+      for await (const message of prompt) return message
+      return null
+    })()
     return (async function* () {
       yield { type: 'system', subtype: 'init', session_id: 'sdk-session', model: 'claude-sonnet-5-6', cwd: '/tmp' }
       yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } }
@@ -72,6 +76,7 @@ test('official SDK bridge uses custom spawn to run the WSL CLI and streams SDK m
   assert.equal(capturedOptions.allowDangerouslySkipPermissions, true)
   assert.equal(capturedOptions.resume, 'sdk-session')
   assert.equal(capturedOptions.includePartialMessages, true)
+  assert.equal(capturedOptions.enableFileCheckpointing, true)
 
   const abort = new AbortController()
   const spawned = capturedOptions.spawnClaudeCodeProcess({
@@ -89,6 +94,9 @@ test('official SDK bridge uses custom spawn to run the WSL CLI and streams SDK m
   assert.ok(spawnCalls[0].args.includes('--model=claude-sonnet-5-6'))
 
   const result = await run.done
+  const promptMessage = await promptMessagePromise
+  assert.equal(promptMessage?.message?.content, 'Hello')
+  assert.match(promptMessage?.uuid || '', /^[0-9a-f-]{36}$/i)
   assert.equal(result.exitCode, 0)
   assert.equal(result.message.textEn, 'Hi')
   assert.equal(result.message.status, 'completed')

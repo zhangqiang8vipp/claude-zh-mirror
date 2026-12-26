@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Check, Copy, FolderOpen, RefreshCw, X } from 'lucide-react'
+import { ArrowLeft, Check, Copy, FolderOpen, GitBranch, RefreshCw, X } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, copyText, formatBytes } from '../lib/utils'
 import { WslFolderTree } from './WslFolderTree'
+import { GitDiffPanel } from './GitDiffPanel'
 
 export function InspectorPanel() {
   const session = useWorkbench((state) => state.session)
@@ -16,6 +17,7 @@ export function InspectorPanel() {
   const toast = useWorkbench((state) => state.toast)
   const [copied, setCopied] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [view, setView] = useState<'files' | 'git'>('files')
   const [selectedPath, setSelectedPath] = useState(() => session?.cwd || '/home/claude')
 
   const focusPath = useMemo(() => {
@@ -40,7 +42,7 @@ export function InspectorPanel() {
   }
 
   function refresh() {
-    void refreshWorkspaces()
+    if (view === 'files') void refreshWorkspaces()
     setRefreshKey((value) => value + 1)
   }
 
@@ -48,8 +50,12 @@ export function InspectorPanel() {
     <aside className="inspector">
       <div className="inspector-head">
         <div className="inspector-title">
-          <FolderOpen size={15} className="text-[var(--accent)]" />
-          <span>{filePreview ? '文件预览' : 'WSL 工作区'}</span>
+          {view === 'git' ? (
+            <GitBranch size={15} className="text-[var(--accent)]" />
+          ) : (
+            <FolderOpen size={15} className="text-[var(--accent)]" />
+          )}
+          <span>{view === 'git' ? 'Git 改动' : filePreview ? '文件预览' : 'WSL 工作区'}</span>
         </div>
         <div className="inspector-actions">
           <button type="button" className="mini-icon-btn" title="刷新" onClick={refresh}>
@@ -61,6 +67,21 @@ export function InspectorPanel() {
         </div>
       </div>
 
+      <div className="inspector-view-switch" role="group" aria-label="检查器视图">
+        <button type="button" className={cn('view-switch-btn', view === 'files' && 'is-active')} onClick={() => setView('files')}>
+          <FolderOpen size={11} /> 文件
+        </button>
+        <button type="button" className={cn('view-switch-btn', view === 'git' && 'is-active')} onClick={() => setView('git')}>
+          <GitBranch size={11} /> Git 改动
+        </button>
+      </div>
+
+      {view === 'git' ? (
+        <div className="inspector-git-pane">
+          <GitDiffPanel refreshKey={refreshKey} />
+        </div>
+      ) : (
+        <>
       <div className={cn('inspector-tree-pane', filePreview && 'is-hidden')}>
         <div className="inspector-body inspector-tree-body">
           <WslFolderTree
@@ -108,6 +129,8 @@ export function InspectorPanel() {
             <pre className="file-preview-code">{filePreview.text}</pre>
           )}
         </div>
+      )}
+        </>
       )}
     </aside>
   )

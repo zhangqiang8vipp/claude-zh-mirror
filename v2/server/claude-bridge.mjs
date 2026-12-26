@@ -4,6 +4,9 @@ import { DEFAULT_CLAUDE_BIN, DEFAULT_DISTRO, windowsSystemExe } from './paths.mj
 
 export const CLAUDE_BRIDGE_CHANNEL = 'wsl-claude-cli'
 
+const VALID_PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions']
+const VALID_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+
 export function buildWslArgs({ distro = DEFAULT_DISTRO, cwd = '/home/claude', claudeBin = DEFAULT_CLAUDE_BIN, args = [] } = {}) {
   return ['-d', distro, '--cd', cwd, '--exec', claudeBin, ...args]
 }
@@ -17,10 +20,15 @@ export function buildTurnArgs({
   cwd = '/home/claude',
   claudeBin = DEFAULT_CLAUDE_BIN,
   model = '',
+  effort = 'high',
   permissionMode = 'acceptEdits',
   resumeSessionId = '',
   sessionId = '',
 } = {}) {
+  const effectivePermission = permissionMode === 'default'
+    ? 'manual'
+    : VALID_PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'acceptEdits'
+  const effectiveEffort = VALID_EFFORT_LEVELS.includes(effort) ? effort : 'high'
   const cliArgs = [
     '--print',
     '--output-format',
@@ -28,7 +36,9 @@ export function buildTurnArgs({
     '--include-partial-messages',
     '--verbose',
     '--permission-mode',
-    permissionMode || 'acceptEdits',
+    effectivePermission,
+    '--effort',
+    effectiveEffort,
   ]
   if (model) cliArgs.push('--model', model)
   if (resumeSessionId) cliArgs.push('--resume', resumeSessionId)

@@ -2,7 +2,10 @@ import { useMemo, useState } from 'react'
 import {
   Activity,
   Check,
+  ChevronDown,
+  ChevronRight,
   Command,
+  Folder,
   Languages,
   MessageSquareText,
   Moon,
@@ -14,7 +17,15 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
-import { cn, formatTime, shortModel } from '../lib/utils'
+import { cn, formatTime } from '../lib/utils'
+import { effortLabel, modelLabel } from '../lib/agent-options'
+
+function folderName(cwd?: string | null) {
+  if (!cwd) return '未选择文件夹'
+  if (cwd === '/home/claude') return '主目录'
+  if (cwd === '/home/claude/projects') return 'projects'
+  return cwd.split('/').filter(Boolean).pop() || cwd
+}
 
 export function Sidebar() {
   const sessions = useWorkbench((state) => state.sessions)
@@ -27,12 +38,33 @@ export function Sidebar() {
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const [query, setQuery] = useState('')
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) return sessions
     return sessions.filter((session) => `${session.title} ${session.preview || ''} ${session.cwd}`.toLowerCase().includes(q))
   }, [sessions, query])
+
+  const groups = useMemo(() => {
+    const map = new Map<string, typeof filtered>()
+    for (const session of filtered) {
+      const key = session.cwd || '/home/claude'
+      const list = map.get(key) || []
+      list.push(session)
+      map.set(key, list)
+    }
+    return Array.from(map.entries())
+  }, [filtered])
+
+  function toggleProject(cwd: string) {
+    setCollapsedProjects((current) => {
+      const next = new Set(current)
+      if (next.has(cwd)) next.delete(cwd)
+      else next.add(cwd)
+      return next
+    })
+  }
 
   const claudeAvailable = health?.claude.available
   const translationAvailable = health?.translation.available
@@ -97,40 +129,64 @@ export function Sidebar() {
             {query ? '没有匹配的会话' : '还没有会话，点击上方新建。'}
           </div>
         ) : (
-          <div className="session-list">
-            {filtered.map((session) => {
-              const active = session.id === activeId
-              const running = ['running', 'translating_input', 'translating_output', 'cancelling'].includes(session.status)
+          <div className="project-list">
+            {groups.map(([cwd, items]) => {
+              const collapsed = collapsedProjects.has(cwd)
               return (
-                <div
-                  key={session.id}
-                  className={cn('session-item', active && 'is-active')}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => void openSession(session.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') void openSession(session.id)
-                  }}
-                >
-                  <span className={cn('session-dot', running && 'is-running', session.status === 'error' && 'is-error')} />
-                  <div className="session-main">
-                    <div className="session-title-row">
-                      <span className="session-title">{session.title || 'New session'}</span>
-                      <span className="session-time">{formatTime(session.updatedAt)}</span>
-                    </div>
-                    <div className="session-preview">{session.preview || shortModel(session.model) || '新的对话'}</div>
-                  </div>
+                <div key={cwd} className="sidebar-project">
                   <button
                     type="button"
-                    className="session-delete"
-                    title="删除会话"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      void handleDelete(session.id, session.title)
-                    }}
+                    className="sidebar-project-head"
+                    onClick={() => toggleProject(cwd)}
+                    title={cwd}
                   >
-                    <Trash2 size={13} />
+                    {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                    <Folder size={13} />
+                    <span className="sidebar-project-name">{folderName(cwd)}</span>
+                    <span className="sidebar-project-count">{items.length}</span>
                   </button>
+                  {!collapsed && (
+                    <div className="session-list">
+                      {items.map((session) => {
+                        const active = session.id === activeId
+                        const running = ['running', 'translating_input', 'translating_output', 'cancelling'].includes(session.status)
+                        return (
+                          <div
+                            key={session.id}
+                            className={cn('session-item', active && 'is-active')}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => void openSession(session.id)}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' || event.key === ' ') void openSession(session.id)
+                            }}
+                          >
+                            <span className={cn('session-dot', running && 'is-running', session.status === 'error' && 'is-error')} />
+                            <div className="session-main">
+                              <div className="session-title-row">
+                                <span className="session-title">{session.title || 'New session'}</span>
+                                <span className="session-time">{formatTime(session.updatedAt)}</span>
+                              </div>
+                              <div className="session-preview">
+                                {session.preview || `${modelLabel(session.model, session.modelActual)} · 思考${effortLabel(session.effort)}`}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="session-delete"
+                              title="删除会话"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                void handleDelete(session.id, session.title)
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               )
             })}

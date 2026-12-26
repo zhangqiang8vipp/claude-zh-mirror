@@ -4,12 +4,16 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { DATA_DIR, ALLOWED_HOME, DEFAULT_DISTRO, DEFAULT_CLAUDE_BIN } from './paths.mjs'
 
+export const PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions']
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+
 export const DEFAULT_SETTINGS = {
   theme: 'system',
   displayMode: 'zh', // zh | en | bilingual
   translateInput: true,
   translateOutput: true,
   model: '',
+  effort: 'high',
   permissionMode: 'acceptEdits',
   distro: DEFAULT_DISTRO,
   claudeBin: DEFAULT_CLAUDE_BIN,
@@ -41,8 +45,8 @@ export class WorkbenchStore {
       const raw = await fsp.readFile(this.statePath, 'utf8')
       const parsed = JSON.parse(raw)
       if (parsed && parsed.version === STATE_VERSION) {
-        this.state.settings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) }
-        this.state.sessions = Array.isArray(parsed.sessions) ? parsed.sessions : []
+        this.state.settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(parsed.settings || {}) })
+        this.state.sessions = Array.isArray(parsed.sessions) ? parsed.sessions.map(normalizeSession) : []
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('[store] failed to read state:', error.message)
@@ -61,7 +65,8 @@ export class WorkbenchStore {
       if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
         const value = patch[key]
         if (key === 'displayMode' && !['zh', 'en', 'bilingual'].includes(value)) continue
-        if (key === 'permissionMode' && !['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(value)) continue
+        if (key === 'permissionMode' && !PERMISSION_MODES.includes(value)) continue
+        if (key === 'effort' && !EFFORT_LEVELS.includes(value)) continue
         if (typeof DEFAULT_SETTINGS[key] === 'boolean' && typeof value !== 'boolean') continue
         if (typeof DEFAULT_SETTINGS[key] === 'string') {
           if (typeof value !== 'string' || value.length > 500) continue
@@ -83,7 +88,7 @@ export class WorkbenchStore {
     return this.state.sessions.find((session) => session.id === id) || null
   }
 
-  createSession({ title, cwd, model, permissionMode } = {}) {
+  createSession({ title, cwd, model, effort, permissionMode } = {}) {
     const now = this.now()
     const session = {
       id: createId('sess'),
@@ -92,7 +97,9 @@ export class WorkbenchStore {
       updatedAt: now,
       cwd: cwd || this.state.settings.defaultCwd || ALLOWED_HOME,
       model: model ?? this.state.settings.model ?? '',
-      permissionMode: permissionMode || this.state.settings.permissionMode || 'acceptEdits',
+      effort: normalizeEffort(effort ?? this.state.settings.effort),
+      permissionMode: normalizePermissionMode(permissionMode || this.state.settings.permissionMode),
+      modelActual: null,
       claudeSessionId: null,
       status: 'idle',
       messages: [],
@@ -108,9 +115,13 @@ export class WorkbenchStore {
   updateSession(id, patch) {
     const session = this.getSession(id)
     if (!session) return null
-    const allowed = ['title', 'cwd', 'model', 'permissionMode', 'status', 'claudeSessionId']
+    const allowed = ['title', 'cwd', 'model', 'effort', 'permissionMode', 'status', 'claudeSessionId', 'modelActual']
     for (const key of allowed) {
-      if (patch && Object.prototype.hasOwnProperty.call(patch, key)) session[key] = patch[key]
+      if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue
+      if (patch[key] === undefined) continue
+      if (key === 'permissionMode') session[key] = normalizePermissionMode(patch[key])
+      else if (key === 'effort') session[key] = normalizeEffort(patch[key])
+      else session[key] = patch[key]
     }
     session.updatedAt = this.now()
     this.persist()
@@ -152,8 +163,10 @@ export function summarizeSession(session) {
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     cwd: session.cwd,
-    model: session.model,
-    permissionMode: session.permissionMode,
+    model: session.model || '',
+    effort: normalizeEffort(session.effort),
+    modelActual: session.modelActual || null,
+    permissionMode: normalizePermissionMode(session.permissionMode),
     status: session.status,
     messageCount: session.messages?.length || 0,
     preview: previewOf(last),
@@ -164,6 +177,39 @@ function previewOf(message) {
   if (!message) return ''
   const text = message.textZh || message.textEn || message.text || ''
   return text.replace(/[#>*`\n\r]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90)
+}
+
+export function normalizePermissionMode(value) {
+  if (value === 'default') return 'manual'
+  return PERMISSION_MODES.includes(value) ? value : 'acceptEdits'
+}
+
+export function normalizeEffort(value) {
+  return EFFORT_LEVELS.includes(value) ? value : 'high'
+}
+
+function normalizeSettings(settings) {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...settings,
+    permissionMode: normalizePermissionMode(settings.permissionMode),
+    effort: normalizeEffort(settings.effort),
+  }
+}
+
+function normalizeSession(session) {
+  return {
+    ...session,
+    title: sanitizeTitle(session.title) || 'New session',
+    cwd: session.cwd || ALLOWED_HOME,
+    model: session.model || '',
+    effort: normalizeEffort(session.effort),
+    modelActual: session.modelActual || null,
+    permissionMode: normalizePermissionMode(session.permissionMode),
+    claudeSessionId: session.claudeSessionId || null,
+    status: session.status || 'idle',
+    messages: Array.isArray(session.messages) ? session.messages : [],
+  }
 }
 
 export function sanitizeTitle(value) {

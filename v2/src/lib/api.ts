@@ -1,6 +1,8 @@
 import type {
   FilePreview,
   FileTree,
+  FolderEntry,
+  FolderListing,
   Health,
   Session,
   SessionEvent,
@@ -53,7 +55,7 @@ export const api = {
   updateSettings: (patch: Partial<Settings>) =>
     request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
   sessions: () => request<{ ok: boolean; sessions: SessionSummary[] }>('/api/sessions'),
-  createSession: (input: { title?: string; cwd?: string; model?: string; permissionMode?: string } = {}) =>
+  createSession: (input: { title?: string; cwd?: string; model?: string; effort?: string; permissionMode?: string } = {}) =>
     request<{ ok: boolean; session: Session }>('/api/sessions', { method: 'POST', body: JSON.stringify(input) }),
   session: (id: string) => request<{ ok: boolean; session: Session }>(`/api/sessions/${encodeURIComponent(id)}`),
   updateSession: (id: string, patch: Record<string, unknown>) =>
@@ -71,6 +73,12 @@ export const api = {
   cancel: (id: string) =>
     request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   workspaces: () => request<{ ok: boolean; projects: WorkspaceProject[]; root: string; defaultCwd: string }>('/api/files/workspaces'),
+  folders: (path: string) => request<{ ok: boolean } & FolderListing>(`/api/files/folders?path=${encodeURIComponent(path)}`),
+  createFolder: (parent: string, name: string) =>
+    request<{ ok: boolean } & FolderEntry & { parent: string }>('/api/files/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ parent, name }),
+    }),
   fileTree: (path: string) => request<{ ok: boolean } & FileTree>(`/api/files/tree?path=${encodeURIComponent(path)}`),
   readFile: (path: string) => request<{ ok: boolean } & FilePreview>(`/api/files/read?path=${encodeURIComponent(path)}`),
   shutdown: () => request<{ ok: boolean }>('/api/shutdown', { method: 'POST' }),

@@ -52,7 +52,7 @@ interface WorkbenchState {
   sendMessage: (text: string) => Promise<void>
   cancelTurn: () => Promise<void>
   updateSettings: (patch: Partial<Settings>) => Promise<void>
-  updateActiveSession: (patch: { cwd?: string; model?: string; permissionMode?: string; title?: string }) => Promise<void>
+  updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; permissionMode?: string; title?: string }) => Promise<void>
   setComposerDraft: (text: string) => void
   setComposerError: (error: string | null) => void
   setInspectorOpen: (open: boolean) => void
@@ -204,8 +204,9 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       const targetCwd = cwd || current?.cwd || get().workspaces[0]?.posixPath || get().settings?.defaultCwd || '/home/claude'
       const res = await api.createSession({
         cwd: targetCwd,
-        model: get().settings?.model || '',
-        permissionMode: get().settings?.permissionMode || 'acceptEdits',
+        model: current?.model ?? get().settings?.model ?? '',
+        effort: current?.effort ?? get().settings?.effort ?? 'high',
+        permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'acceptEdits',
       })
       closeEvents?.()
       closeEvents = null
@@ -469,6 +470,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         })
         return
       }
+      case 'claude.init': {
+        const modelActual = event.modelActual || event.model
+        if (typeof modelActual === 'string' && modelActual) {
+          set({ session: { ...current, modelActual } })
+        }
+        return
+      }
       case 'session.status': {
         const status = String(event.status || 'idle')
         set({ session: { ...current, status } })
@@ -502,6 +510,8 @@ function summarize(session: Session): SessionSummary {
     updatedAt: session.updatedAt,
     cwd: session.cwd,
     model: session.model,
+    effort: session.effort,
+    modelActual: session.modelActual || null,
     permissionMode: session.permissionMode,
     status: session.status,
     messageCount: session.messages.length,

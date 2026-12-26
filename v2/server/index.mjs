@@ -5,7 +5,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { DIST_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
-import { WorkbenchStore, createId, sanitizeTitle } from './store.mjs'
+import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
 import { Translator, TranslationError, requiresOutgoingTranslation } from './translate.mjs'
 import { ClaudeBridge, CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
@@ -58,6 +58,7 @@ export async function createWorkbenchServer({
       version: V2_VERSION,
       arch: 'windows-shell + wsl.exe -> official Claude Code CLI',
       channel: CLAUDE_BRIDGE_CHANNEL,
+      protocol: 'claude-code-stream-json',
       wslClean: true,
       claude,
       translation,
@@ -73,6 +74,7 @@ export async function createWorkbenchServer({
       translateInput: value.translateInput,
       translateOutput: value.translateOutput,
       model: value.model,
+      effort: value.effort,
       permissionMode: value.permissionMode,
       distro: value.distro,
       claudeBin: value.claudeBin,
@@ -237,11 +239,21 @@ export async function createWorkbenchServer({
       messageId: assistantMessage.id,
       cwd: session.cwd,
       model: session.model || '',
+      effort: session.effort || settings.effort || 'high',
       permissionMode: session.permissionMode || 'acceptEdits',
       resumeSessionId: session.claudeSessionId || '',
       sessionId: cliSessionId,
       onEvent: (event) => {
         if (event.type === 'assistant.completed') return
+        if (event.type === 'claude.init') {
+          if (event.model && session.modelActual !== event.model) {
+            session.modelActual = event.model
+            session.updatedAt = Date.now()
+            store.persist()
+          }
+          emit(session.id, { ...event, sessionId: session.id, modelActual: session.modelActual || event.model || null })
+          return
+        }
         emit(session.id, { ...event, sessionId: session.id })
       },
       onStderr: (chunk) => {
@@ -445,6 +457,7 @@ export async function createWorkbenchServer({
         title: body.title,
         cwd,
         model: body.model !== undefined ? String(body.model) : settings.model,
+        effort: body.effort || settings.effort,
         permissionMode: body.permissionMode || settings.permissionMode,
       })
       emit(session.id, { type: 'session.created', session })
@@ -459,16 +472,22 @@ export async function createWorkbenchServer({
       if (method === 'PATCH') {
         const body = await readJsonBody(req)
         if (body.cwd !== undefined && !isSafeCwd(body.cwd)) throw Object.assign(new Error('Invalid workspace path'), { statusCode: 400 })
-        if (body.title !== undefined) body.title = sanitizeTitle(body.title) || session.title
-        if (body.permissionMode !== undefined && !['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(body.permissionMode)) {
+        if (body.permissionMode !== undefined && !PERMISSION_MODES.includes(body.permissionMode)) {
           throw Object.assign(new Error('Invalid permission mode'), { statusCode: 400 })
         }
-        const updated = store.updateSession(session.id, {
-          title: body.title,
-          cwd: body.cwd,
-          model: body.model !== undefined ? String(body.model) : undefined,
-          permissionMode: body.permissionMode,
-        })
+        if (body.effort !== undefined && !EFFORT_LEVELS.includes(body.effort)) {
+          throw Object.assign(new Error('Invalid effort level'), { statusCode: 400 })
+        }
+        const patch = {}
+        if (body.title !== undefined) patch.title = sanitizeTitle(body.title) || session.title
+        if (body.cwd !== undefined) {
+          patch.cwd = body.cwd
+          if (body.cwd !== session.cwd) patch.claudeSessionId = null
+        }
+        if (body.model !== undefined) patch.model = String(body.model)
+        if (body.effort !== undefined) patch.effort = body.effort
+        if (body.permissionMode !== undefined) patch.permissionMode = body.permissionMode
+        const updated = store.updateSession(session.id, patch)
         emit(session.id, { type: 'session.updated', session: updated })
         return sendJson(res, 200, { ok: true, session: updated })
       }
@@ -518,6 +537,16 @@ export async function createWorkbenchServer({
         defaultCwd: ALLOWED_PROJECTS,
         root: ALLOWED_PROJECTS,
       })
+    }
+    if (pathname === '/api/files/folders' && method === 'GET') {
+      const target = url.searchParams.get('path') || '/home/claude'
+      const listing = await filesImpl.listFolders(target)
+      return sendJson(res, 200, { ok: true, ...listing })
+    }
+    if (pathname === '/api/files/mkdir' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const created = await filesImpl.createFolder(body.parent || ALLOWED_PROJECTS, body.name)
+      return sendJson(res, 201, { ok: true, ...created })
     }
     if (pathname === '/api/files/tree' && method === 'GET') {
       const target = url.searchParams.get('path') || ALLOWED_PROJECTS

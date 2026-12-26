@@ -230,6 +230,32 @@ def find_sidebar_target(frame, title):
     return None
 
 
+
+def find_control_rect(kind, value=None):
+    """Return screen rect (and checked state) for live Claude Desktop controls."""
+    app = find_claude_app(1.5)
+    if not app:
+        return None
+    frame = find_main_frame(app) or app
+    if kind == "new":
+        for node in iter_nodes(frame, 2500):
+            if role_of(node) == "link" and normalize_text(name_of(node)).lower() == "new":
+                rect = _node_visible_rect(node)
+                if rect:
+                    return {"name": "New", "rect": rect}
+        return None
+    if kind == "mode":
+        want = "claude" if str(value).lower() in ("chat", "claude") else "code"
+        for node in iter_nodes(frame, 2000):
+            if role_of(node) == "radio button" and normalize_text(name_of(node)).lower() == want:
+                rect = _node_visible_rect(node)
+                if rect:
+                    checked = bool(_safe(lambda: node.get_state_set().contains(Atspi.StateType.CHECKED), False))
+                    return {"name": want, "mode": "chat" if want == "claude" else "code", "rect": rect, "checked": checked}
+        return None
+    return None
+
+
 def find_sidebar_target_by_title(title):
     """Find a visible Sidebar conversation link using the live Claude frame."""
     app = find_claude_app(1.5)
@@ -381,7 +407,7 @@ def extract_articles(frame):
     def walk(node):
         if role_of(node) == "article":
             nm = name_of(node)
-            if re.match(r"^Message\s+\d+\s+of\s+\d+", nm, re.I):
+            if re.match(r"^Message\s+\d+(?:\s+of\s+\d+)?\b", nm, re.I):
                 articles.append(node)
             return
         for i in range(kids_of(node)):
@@ -602,6 +628,139 @@ def article_is_user(article):
     return None
 
 
+def _collect_code_tab_sibling_blocks(art):
+    parent = None
+    try:
+        parent = art.get_parent()
+    except Exception:
+        return []
+    if not parent:
+        return []
+    total = kids_of(parent)
+    start = -1
+    for i in range(total):
+        c = child_at(parent, i)
+        if c == art:
+            start = i
+            break
+    if start < 0:
+        return []
+    extra = []
+    for i in range(start + 1, total):
+        sib = child_at(parent, i)
+        if not sib:
+            continue
+        if role_of(sib) == "article":
+            break
+        # Skip tool-call rows and timestamp footers that wrap status bars.
+        has_status = any(role_of(sub) == "status bar" for sub in iter_nodes(sib, 200))
+        if has_status:
+            continue
+        sib_blocks = extract_blocks_from_article(sib)
+        if sib_blocks:
+            extra.extend(sib_blocks)
+    return extra
+
+
+
+def extract_active_folder(frame):
+    if not frame:
+        return None
+    for node in iter_nodes(frame, 1800):
+        role = role_of(node)
+        nm = (name_of(node) or "").strip()
+        if role == "push button" and nm.startswith("Folder:"):
+            val = nm[7:].strip()
+            if val:
+                return val
+    for node in iter_nodes(frame, 1800):
+        role = role_of(node)
+        nm = (name_of(node) or "").strip()
+        if role == "static" and nm.startswith("Started in "):
+            val = nm[11:].strip()
+            if val:
+                return val
+    return None
+
+
+def extract_active_model(frame):
+    if not frame:
+        return None
+    for node in iter_nodes(frame, 1800):
+        role = role_of(node)
+        nm = (name_of(node) or "").strip()
+        if role == "push button" and nm.startswith("Model:"):
+            val = nm[6:].strip()
+            if val:
+                return val
+    return None
+
+
+
+def extract_permission_mode(frame):
+    if not frame:
+        return None
+    for node in iter_nodes(frame, 2000):
+        role = role_of(node)
+        nm = (name_of(node) or "").strip()
+        if role == "push button" and nm.startswith("Permission mode:"):
+            val = nm[len("Permission mode:"):].strip()
+            if val:
+                return val
+    return None
+
+
+def extract_account_label(frame):
+    if not frame:
+        return None
+    skip_prefixes = ("Folder:", "Model:", "Permission mode:", "More options", "Filter", "Search", "Menu", "Hide", "Back", "Forward", "Use ", "New ", "Close", "Minimize", "Maximize", "Restore", "Turn ", "Dictate", "Add ", "Pinned", "Recents", "Project")
+    for node in iter_nodes(frame, 4000):
+        role = role_of(node)
+        nm = normalize_text(name_of(node))
+        if role == "push button" and nm and not nm.startswith(skip_prefixes):
+            if nm.rsplit(" ", 1)[-1] in ("Pro", "Max", "Team", "Enterprise", "Free"):
+                return nm
+    return None
+
+
+def extract_sidebar_history(frame):
+    if not frame:
+        return {"pinned": [], "recents": []}
+    nav = None
+    for node in iter_nodes(frame, 2500):
+        r = role_of(node)
+        nm = (name_of(node) or "").strip()
+        if (r == "landmark" and nm in ("Sidebar", "Navigation")) or (r == "heading" and nm == "Navigation"):
+            nav = node.get_parent() if r == "heading" else node
+            if nav:
+                break
+    root = nav or frame
+    pinned, recents = [], []
+    section = None
+    nav_skip = {"new", "projects", "your library", "plugins", "view all", "get apps and extensions", "search", "claude"}
+    for node in iter_nodes(root, 2500):
+        r = role_of(node)
+        nm = normalize_text(name_of(node))
+        if not nm:
+            continue
+        if r == "heading":
+            low = nm.lower()
+            if low == "pinned":
+                section = "pinned"
+            elif low == "recents":
+                section = "recents"
+            elif low not in ("navigation", "claude"):
+                section = None
+            continue
+        if r == "link" and section in ("pinned", "recents"):
+            if nm.lower() in nav_skip:
+                continue
+            target = pinned if section == "pinned" else recents
+            if nm not in target and nm not in pinned and nm not in recents:
+                target.append(nm)
+    return {"pinned": pinned[:30], "recents": recents[:40]}
+
+
 def extract_messages(frame, conv_uuid):
     articles = extract_articles(frame)
     messages = []
@@ -609,6 +768,8 @@ def extract_messages(frame, conv_uuid):
     for idx, art in enumerate(articles):
         is_user = article_is_user(art)
         blocks = extract_blocks_from_article(art)
+        if is_user is False and not re.search(r"\bof\s+\d+", name_of(art), re.I):
+            blocks = blocks + _collect_code_tab_sibling_blocks(art)
         md = blocks_to_markdown(blocks)
         if is_user is None:
             is_user = idx % 2 == 0
@@ -646,6 +807,11 @@ def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
                                 "a11y": True,
                                 "uuid": conv_uuid,
                                 "name": actual_title,
+                                "folder": extract_active_folder(frame),
+                                "model": extract_active_model(frame),
+                                "permission_mode": extract_permission_mode(frame),
+                                "account": extract_account_label(frame),
+                                "sidebar": extract_sidebar_history(frame),
                                 "messages": msgs,
                                 "message_count": len(msgs),
                             }
@@ -661,6 +827,11 @@ def cmd_messages(conv_uuid=None, expected_title=None, wait_sec=8.0):
                             "a11y": True,
                             "uuid": conv_uuid,
                             "name": actual_title,
+                            "folder": extract_active_folder(frame),
+                            "model": extract_active_model(frame),
+                            "permission_mode": extract_permission_mode(frame),
+                            "account": extract_account_label(frame),
+                            "sidebar": extract_sidebar_history(frame),
                             "messages": [],
                             "message_count": 0,
                         }
@@ -694,7 +865,16 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0, baseline_c
             return None
         msgs = extract_messages(frame, conv_uuid)
         asst = tuple(m["text"] for m in msgs if m.get("role") == "assistant")
-        return {"name": actual_title, "messages": msgs, "assistant_sig": asst}
+        return {
+            "name": actual_title,
+            "folder": extract_active_folder(frame),
+            "model": extract_active_model(frame),
+            "permission_mode": extract_permission_mode(frame),
+            "account": extract_account_label(frame),
+            "sidebar": extract_sidebar_history(frame),
+            "messages": msgs,
+            "assistant_sig": asst,
+        }
 
     def last_assistant_info(msgs):
         for i in range(len(msgs) - 1, -1, -1):
@@ -767,6 +947,7 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0, baseline_c
                     emit({
                         "ok": True, "a11y": True, "partial": True, "changed": False,
                         "uuid": conv_uuid, "name": info["name"],
+                        "folder": info.get("folder"), "model": info.get("model"), "permission_mode": info.get("permission_mode"), "account": info.get("account"), "sidebar": info.get("sidebar"),
                         "message_count": len(info["messages"]),
                         "last_assistant_index": idx, "assistant_text": text,
                         "messages": info["messages"], "ts": now,
@@ -779,6 +960,7 @@ def cmd_watch(conv_uuid=None, expected_title=None, timeout_sec=180.0, baseline_c
                     finish({
                         "ok": True, "a11y": True, "changed": True, "final": True,
                         "uuid": conv_uuid, "name": info["name"],
+                        "folder": info.get("folder"), "model": info.get("model"), "permission_mode": info.get("permission_mode"), "account": info.get("account"), "sidebar": info.get("sidebar"),
                         "message_count": len(info["messages"]),
                         "last_assistant_index": idx, "assistant_text": text,
                         "messages": info["messages"], "ts": now,

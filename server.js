@@ -4441,7 +4441,7 @@ const server = http.createServer(async (req, res) => {
       const tmpPng = path.join(require("os").tmpdir(), "claude-zh-ocr-crop.png");
       const wslTmp = "/tmp/claude-zh-ocr-crop.png";
       await new Promise((resolve, reject) => {
-        execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 30000 }, (err, stdout, stderr) => {
+        execFile("wsl.exe", ["-d", "claude", "--", "/usr/local/bin/x99-grab-chat.py", wslTmp], { windowsHide: true, timeout: 90000 }, (err, stdout, stderr) => {
           const so = (stdout || "").trim();
           if (so) console.log(`[ocr-grab] ${so}`);
           if (err) return reject(new Error((stderr || err.message || "截屏失败").trim().slice(0, 200)));

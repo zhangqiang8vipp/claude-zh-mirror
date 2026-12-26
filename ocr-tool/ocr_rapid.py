@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""离线高精度 OCR：RapidOCR (PP-OCRv6 ONNX，CPU) + 段落/换行重建。
+"""离线高精度 OCR：RapidOCR (PP-OCRv6 ONNX，DirectML GPU / CPU 回退) + 段落/换行重建。
 
 用法:  python ocr_rapid.py <crop.png>
 输出:  stdout 为重建后的正文（段落间空行、段内折行已拼回），日志/报错全部走 stderr。
@@ -178,6 +178,34 @@ def recognize_items(engine, img):
     return items
 
 
+def _make_engine():
+    from rapidocr import ModelType, OCRVersion, RapidOCR
+
+    base = {
+        "Global.use_cls": False,
+        "Global.log_level": "error",
+        "Det.model_type": ModelType.SMALL,
+        "Det.ocr_version": OCRVersion.PPOCRV6,
+        "Rec.model_type": ModelType.SMALL,
+        "Rec.ocr_version": OCRVersion.PPOCRV6,
+    }
+    try:
+        import onnxruntime as ort
+
+        providers = ort.get_available_providers()
+    except Exception:
+        providers = []
+    if "DmlExecutionProvider" in providers:
+        try:
+            return RapidOCR(params=dict(base, **{"EngineConfig.onnxruntime.use_dml": True}))
+        except Exception as e:
+            sys.stderr.write("DirectML init failed, falling back to CPU: %s\n" % e)
+    try:
+        return RapidOCR(params=base)
+    except Exception:
+        return RapidOCR()
+
+
 def main():
     if len(sys.argv) < 2:
         sys.stderr.write("ERR:USAGE\n")
@@ -185,12 +213,11 @@ def main():
     path = sys.argv[1]
     try:
         from PIL import Image
-        from rapidocr import RapidOCR
     except Exception as e:  # pragma: no cover
         sys.stderr.write("ERR:IMPORT:%s\n" % e)
         return 2
     try:
-        engine = RapidOCR()
+        engine = _make_engine()
         img = Image.open(path)
         img.load()
         items = recognize_items(engine, img)

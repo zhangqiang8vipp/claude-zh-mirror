@@ -1327,28 +1327,28 @@ export async function createWorkbenchServer({
           resolve({ port, host })
         })
       }),
-    stop: () =>
-      new Promise((resolve) => {
-        for (const turn of activeTurns.values()) turn.run?.cancel?.()
-        for (const res of sseClients) {
-          try {
-            res.end()
-          } catch {
-            // ignore
-          }
-        }
+    stop: async () => {
+      for (const turn of activeTurns.values()) turn.run?.cancel?.()
+      for (const res of sseClients) {
         try {
-          terminalImpl.close?.()
+          res.end()
         } catch {
           // ignore
         }
-        try {
-          claudeSessionsImpl.close?.()
-        } catch {
-          // ignore
-        }
-        server.close(() => resolve())
-      }),
+      }
+      try {
+        terminalImpl.close?.()
+      } catch {
+        // ignore
+      }
+      try {
+        claudeSessionsImpl.close?.()
+      } catch {
+        // ignore
+      }
+      await new Promise((resolve) => server.close(() => resolve()))
+      await store.flush()
+    },
   }
 }
 

@@ -1259,6 +1259,47 @@ def status_payload():
     }
 
 
+def _find_control_rect(kind, value=None):
+    mod = _get_a11y_mod()
+    if not mod or not hasattr(mod, "find_control_rect"):
+        return None
+    try:
+        return mod.find_control_rect(kind, value)
+    except Exception:
+        return None
+
+
+def do_mode(mode):
+    want = "chat" if str(mode or "").strip().lower() in ("chat", "claude") else "code"
+    with _lock_ctx():
+        main, wins = find_main()
+        if not main:
+            return {"ok": False, "error": "Claude main window not found", "windows": wins}
+        activate(main["id"])
+        inp = X99Input()
+        inp.tap_code(inp.k_escape, hold_ms=rand_int(30, 42))
+        sleep_ms(rand_int(45, 75))
+        target = _find_control_rect("mode", want)
+        if not target or not target.get("rect"):
+            return {"ok": False, "error": f"AT-SPI could not find {want} mode button"}
+        if target.get("checked"):
+            return {"ok": True, "mode": want, "method": "already-active", "target": target}
+        x0, y0, tw, th = target["rect"]
+        x = int(round(x0 + float(tw) * random.uniform(0.32, 0.68)))
+        y = int(round(y0 + float(th) * random.uniform(0.32, 0.68)))
+        human_move_and_click(inp, x, y, target_width=max(24.0, float(tw)))
+        sleep_ms(rand_int(340, 460))
+        after = _find_control_rect("mode", want)
+        return {
+            "ok": True,
+            "mode": want,
+            "method": "a11y-click",
+            "x": x,
+            "y": y,
+            "checked": bool(after.get("checked")) if after else None,
+        }
+
+
 def do_new():
     main, wins = find_main()
     if not main:
@@ -1268,9 +1309,19 @@ def do_new():
     activate(main["id"])
     inp.tap_code(inp.k_escape, hold_ms=rand_int(38, 55))
     sleep_ms(rand_int(60, 100))
-    # Ctrl+N
-    n_code = inp.keycode_for_char("n")[0] if inp.keycode_for_char("n") else 0x39
-    inp.chord(inp.k_ctrl, n_code, hold_ms=rand_int(42, 60))
+    method = "ctrl-n"
+    clicked_xy = None
+    target = _find_control_rect("new")
+    if target and target.get("rect"):
+        x0, y0, tw, th = target["rect"]
+        x = int(round(x0 + float(tw) * random.uniform(0.18, 0.55)))
+        y = int(round(y0 + float(th) * random.uniform(0.32, 0.68)))
+        human_move_and_click(inp, x, y, target_width=max(40.0, min(160.0, float(tw) * 0.6)))
+        method = "a11y-click"
+        clicked_xy = [x, y]
+    else:
+        n_code = inp.keycode_for_char("n")[0] if inp.keycode_for_char("n") else 0x39
+        inp.chord(inp.k_ctrl, n_code, hold_ms=rand_int(42, 60))
     deadline = time.time() + 2.6
     now = old
     while time.time() < deadline:
@@ -1279,8 +1330,8 @@ def do_new():
         now = get_name(main2["id"]) if main2 else ""
         if now and now != old:
             sleep_ms(rand_int(220, 340))
-            return {"ok": True, "title": now, "conversation": strip_title(now), "old_title": old}
-    return {"ok": True, "title": now, "conversation": strip_title(now), "old_title": old, "note": "title unchanged"}
+            return {"ok": True, "method": method, "click": clicked_xy, "title": now, "conversation": strip_title(now), "old_title": old}
+    return {"ok": True, "method": method, "click": clicked_xy, "title": now, "conversation": strip_title(now), "old_title": old, "note": "title unchanged"}
 
 
 def do_select(title, index=None, uuid=None, visible=RECENTS_VISIBLE):

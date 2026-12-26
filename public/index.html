@@ -2524,8 +2524,9 @@
         </div>
         <div class="setting-row">
           <span>回复获取方式</span>
-          <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启；默认关闭走 SSE 会话同步）">
-            <option value="off" selected>🚫 关闭（仅用 SSE 自动同步）</option>
+          <select id="replyModeSelect" class="mini-select" title="获取 Claude 回复的方式（互斥单选，不能同时开启；关闭时不自动获取回复）">
+            <option value="off" selected>🚫 关闭（不自动获取回复）</option>
+            <option value="sse">🔄 SSE 自动同步（自动获取回复）</option>
             <option value="auto-copy">📋 自动复制回传</option>
             <option value="vision">👁️ 静默读屏·视觉</option>
             <option value="rapid+llm">🧩 OCR整理·本地</option>
@@ -2533,8 +2534,8 @@
           </select>
         </div>
         <div class="switch-row" id="replyFetchRow">
-          <span>手动执行当前获取方式（默认关闭，回复由 SSE 自动同步）</span>
-          <button id="replyFetchBtn" class="mini-toggle" type="button" title="回复获取已关闭；右侧会话由 SSE 自动同步">🚫 已关闭</button>
+          <span>手动执行当前获取方式（关闭/SSE 自动同步时无需手动获取）</span>
+          <button id="replyFetchBtn" class="mini-toggle" type="button" title="回复获取已关闭，不自动获取回复">🚫 已关闭</button>
         </div>
       </div>
 
@@ -3597,7 +3598,8 @@
     // Toggles & Settings Modal (All Persisted!)
     const isNativeShell = !!(window.chrome && window.chrome.webview);
     const REPLY_MODES = {
-      off: { label: "🚫 已关闭", busy: "⏳ 读取中...", path: null, title: "回复获取已关闭；右侧会话由 SSE 自动同步" },
+      off: { label: "🚫 已关闭", busy: "⏳ 读取中...", path: null, title: "回复获取已关闭，不自动获取回复" },
+      sse: { label: "🔄 SSE 自动同步", busy: "⏳ 同步中...", path: null, title: "通过 SSE 自动同步当前会话并自动获取回复" },
       "auto-copy": { label: "📋 立即复制", busy: "⏳ 复制中...", path: "/api/auto-copy-now", title: "立即滚到底并拟人点击复制最新回复（旧方式，可选）" },
       vision: { label: "👁️ 静默读屏", busy: "⏳ 读屏中...", path: "/api/ocr-read?engine=vision", title: "滚动截长图（只裁回复正文）→ 视觉模型还原 Markdown" },
       "rapid+llm": { label: "🧩 OCR整理", busy: "⏳ 整理中...", path: "/api/ocr-read?engine=rapid%2Bllm", title: "滚动截长图（只裁回复正文）→ RapidOCR + 语言模型整理 Markdown" },
@@ -3612,11 +3614,12 @@
     function updateReplyModeUi() {
       const mode = currentReplyMode();
       const m = REPLY_MODES[mode];
+      const manual = !!m.path;
       replyFetchBtn.textContent = m.label;
       replyFetchBtn.title = m.title;
-      replyFetchBtn.disabled = mode === "off" || x99UiBusy;
+      replyFetchBtn.disabled = !manual || x99UiBusy;
       const row = replyFetchBtn.closest(".switch-row");
-      if (row) row.hidden = mode === "off";
+      if (row) row.hidden = !manual;
     }
     function applyWatchMode(autoWatch, wslOnly) {
       watchModeSelect.value = !autoWatch ? "off" : (wslOnly ? "wsl-only" : "all");
@@ -3630,7 +3633,7 @@
       document.body.classList.toggle("x99-busy", x99UiBusy);
       for (const id of X99_ACTION_BTN_IDS) {
         const el = document.getElementById(id);
-        if (el) el.disabled = x99UiBusy || (id === "replyFetchBtn" && currentReplyMode() === "off");
+        if (el) el.disabled = x99UiBusy || (id === "replyFetchBtn" && !REPLY_MODES[currentReplyMode()].path);
       }
     }
     async function x99ActionFetch(url, options) {
@@ -4621,6 +4624,7 @@
     // 轮询兜底：不仅触发服务端刷新，还把拉回来的最新消息直接合并进当前视图。
     // 这样即使 SSE 断线/漏事件，回显翻译和新回复也不会一直卡住不显示。
     async function refreshCurrentConversationFromCache(opts = {}) {
+      if (currentReplyMode() === "off" && !opts.force) return false;
       const uuid = viewingUuid;
       if (!uuid || sessionSwitching || sessionLoadingUuid || sessionPollBusy) return false;
       sessionPollBusy = true;
@@ -4705,10 +4709,14 @@
           }
         }
         if (viewingUuid && currentConversationInfo && currentConversationInfo.uuid === viewingUuid) {
-          // 轮询同时拉一次当前会话并直接合并到界面（SSE 断线/漏事件时的兜底，防止回显翻译卡住）
-          refreshCurrentConversationFromCache().catch(() => {});
           const updated = currentConversationInfo.updated_at ? ` · 更新于 ${relTime(currentConversationInfo.updated_at)}` : "";
-          convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+          if (currentReplyMode() === "off") {
+            convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 回复自动获取已关闭`;
+          } else {
+            // 轮询同时拉一次当前会话并直接合并到界面（SSE 断线/漏事件时的兜底，防止回显翻译卡住）
+            refreshCurrentConversationFromCache().catch(() => {});
+            convMetaEl.textContent = `${currentConversationMessages.length} 条消息${updated} · 已与 :99 真实窗口同步`;
+          }
         }
       } catch {}
     }
@@ -5158,8 +5166,8 @@
     async function runReplyFetch() {
       if (replyFetchBtn.disabled || x99UiBusy) return;
       const mode = currentReplyMode();
-      if (mode === "off") return;
       const meta = REPLY_MODES[mode];
+      if (!meta || !meta.path) return;
       replyFetchBtn.disabled = true;
       replyFetchBtn.textContent = meta.busy;
       try {

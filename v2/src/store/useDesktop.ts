@@ -77,6 +77,8 @@ interface DesktopState {
   activeUuid: string | null
   activeTitle: string
   activeNameZh: string
+  newChatDraft: boolean
+  newChatKnownIds: string[]
   messages: DesktopMessage[]
   messagesLoading: boolean
   messagesError: string | null
@@ -273,6 +275,8 @@ export const useDesktop = create<DesktopState>((set, get) => {
     activeUuid: null,
     activeTitle: '',
     activeNameZh: '',
+    newChatDraft: false,
+    newChatKnownIds: [],
     messages: [],
     messagesLoading: false,
     messagesError: null,
@@ -578,7 +582,6 @@ export const useDesktop = create<DesktopState>((set, get) => {
         const qs = force ? '?refresh=1' : local ? '?local=1' : ''
         const data = await desktopRequest<DesktopSessionsPayload>(`/api/desktop/sessions${qs}`, undefined, 45_000)
         const conversations = Array.isArray(data?.conversations) ? data.conversations : []
-        const state = get()
         const activeUuid = data?.activeUuid || null
         set((current) => ({
           sessions: conversations,
@@ -590,11 +593,27 @@ export const useDesktop = create<DesktopState>((set, get) => {
           bridge: { ...current.bridge, ready: true, checked: true },
         }))
         // Auto-focus the real active :99 conversation when the user has not picked one yet.
-        if (!state.activeUuid && !state.messagesLoading) {
-          const preferred = activeUuid || conversations[0]?.uuid || null
-          if (preferred) {
-            const conv = conversations.find((item) => item.uuid === preferred)
-            void get().loadMessages(preferred, { title: conv?.name, nameZh: conv?.nameZh })
+        // While the user explicitly started a new chat, never fall back to conversations[0]:
+        // only adopt the active uuid (or a brand-new session) once the first message lands.
+        const latest = get()
+        if (!latest.activeUuid && !latest.messagesLoading) {
+          if (latest.newChatDraft) {
+            const known = new Set(latest.newChatKnownIds)
+            const adoptedUuid =
+              (activeUuid && !known.has(activeUuid) ? activeUuid : null) ||
+              conversations.find((item) => item?.uuid && !known.has(item.uuid))?.uuid ||
+              null
+            if (adoptedUuid) {
+              const conv = conversations.find((item) => item.uuid === adoptedUuid)
+              set({ newChatDraft: false, newChatKnownIds: [] })
+              void latest.loadMessages(adoptedUuid, { title: conv?.name, nameZh: conv?.nameZh })
+            }
+          } else {
+            const preferred = activeUuid || conversations[0]?.uuid || null
+            if (preferred) {
+              const conv = conversations.find((item) => item.uuid === preferred)
+              void latest.loadMessages(preferred, { title: conv?.name, nameZh: conv?.nameZh })
+            }
           }
         }
       } catch (error) {
@@ -616,6 +635,8 @@ export const useDesktop = create<DesktopState>((set, get) => {
         activeUuid: uuid,
         activeTitle: conv?.name || get().activeTitle,
         activeNameZh: conv?.nameZh || '',
+        newChatDraft: false,
+        newChatKnownIds: [],
         messagesLoading: true,
         messagesError: null,
       })
@@ -674,11 +695,22 @@ export const useDesktop = create<DesktopState>((set, get) => {
     newChat: async () => {
       if (get().newChatBusy) return
       stopDesktopReplyWatch()
+      const knownIds = get().sessions.map((item) => item.uuid).filter(Boolean)
       set({ newChatBusy: true, messagesError: null })
       try {
         const data = await desktopRequest<{ ok?: boolean; error?: string }>('/api/desktop/new-chat', { method: 'POST', body: '{}' }, 60_000)
         if (!data || data.ok === false) throw new Error(data?.error || '新建桌面对话失败')
-        set({ activeUuid: null, activeTitle: '', activeNameZh: '', messages: [], messagesLoading: false, messagesError: null, sendError: null })
+        set({
+          activeUuid: null,
+          activeTitle: '',
+          activeNameZh: '',
+          newChatDraft: true,
+          newChatKnownIds: knownIds,
+          messages: [],
+          messagesLoading: false,
+          messagesError: null,
+          sendError: null,
+        })
         toast.success('已在 :99 新建对话')
         setTimeout(() => {
           void get().refreshSessions({ local: true, silent: true })

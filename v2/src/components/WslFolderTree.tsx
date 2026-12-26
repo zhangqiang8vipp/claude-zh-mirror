@@ -77,6 +77,7 @@ export function WslFolderTree({
     return ancestors
   })
   const [selectedItems, setSelectedItems] = useState<string[]>(() => [initialFocus])
+  const [focusedItem, setFocusedItem] = useState<string | null>(() => initialFocus)
   const cacheRef = useRef<Map<string, WslTreeNode>>(new Map())
   const errorRef = useRef(onLoadError)
   errorRef.current = onLoadError
@@ -135,9 +136,10 @@ export function WslFolderTree({
     dataLoader,
     getItemName: (item) => (item.getId() === ROOT_ID ? 'WSL 根目录' : item.getItemData()?.name || item.getItemName()),
     isItemFolder: (item) => item.getItemData()?.isFolder ?? true,
-    state: { expandedItems, selectedItems },
+    state: { expandedItems, selectedItems, focusedItem },
     setExpandedItems,
     setSelectedItems,
+    setFocusedItem,
     onPrimaryAction: (item) => {
       const data = item.getItemData()
       if (!data) return
@@ -152,6 +154,7 @@ export function WslFolderTree({
     const ancestors = ancestorsOf(focusPath)
     setExpandedItems((current) => Array.from(new Set([...current, ...ancestors])))
     setSelectedItems([focusPath])
+    setFocusedItem(focusPath)
     let cancelled = false
     const timer = window.setTimeout(() => {
       if (cancelled) return

@@ -222,6 +222,9 @@ export function formatDesktopTime(value?: string | null) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-export function buildVncUrl(scaleMode: 'scale' | 'actual', nonce: number) {
-  return `http://127.0.0.1:6080/vnc_clean.html?scale=${scaleMode === 'scale' ? 'true' : 'false'}&compression=0&quality=9&v=hwcursor2&t=${nonce}`
+export function buildVncUrl(nonce: number) {
+  // Always use noVNC's internal adaptive scale: it maps pointer coordinates 1:1 to the
+  // visible canvas rect. The old 1:1 split view clipped the 1600x900 desktop and used
+  // edge auto-pan, which made targets drift under the cursor and clicks feel offset.
+  return `http://127.0.0.1:6080/vnc_clean.html?scale=true&compression=0&quality=9&v=hwcursor2&t=${nonce}`
 }

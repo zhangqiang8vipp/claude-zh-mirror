@@ -3098,3 +3098,30 @@ button:disabled {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* v2.0.26: full WSL model catalog + full directory picker */
+.model-picker-list {
+  max-height: 380px;
+}
+.picker-group-label {
+  padding: 7px 8px 3px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.picker-group-label:first-of-type {
+  padding-top: 3px;
+}
+.field-inline-hint {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.folder-quick {
+  flex-wrap: wrap;
+}
+.folder-quick-hint {
+  margin-left: auto;
+}

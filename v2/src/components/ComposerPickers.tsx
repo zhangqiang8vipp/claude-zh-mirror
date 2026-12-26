@@ -13,15 +13,17 @@ import {
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
 import {
-  EFFORT_OPTIONS,
-  MODEL_OPTIONS,
-  PERMISSION_OPTIONS,
+  buildModelChoices,
+  effortsForModel,
   effortLabel,
   modelLabel,
   permissionOption,
+  PERMISSION_OPTIONS,
+  resolveModelValue,
+  type ModelOption,
 } from '../lib/agent-options'
 import { cn } from '../lib/utils'
-import type { EffortLevel, PermissionMode } from '../types'
+import type { ClaudeModelInfo, EffortLevel, PermissionMode } from '../types'
 
 const PERMISSION_ICONS = {
   manual: Shield,
@@ -102,6 +104,8 @@ export function ModelPicker({
   model,
   effort,
   modelActual,
+  models,
+  modelsSource,
   disabled,
   onModelChange,
   onEffortChange,
@@ -109,12 +113,54 @@ export function ModelPicker({
   model: string
   effort: EffortLevel
   modelActual?: string | null
+  models: ClaudeModelInfo[]
+  modelsSource?: string
   disabled?: boolean
   onModelChange: (model: string) => void
   onEffortChange: (effort: EffortLevel) => void
 }) {
   const [open, setOpen] = useState(false)
-  const currentLabel = modelLabel(model, modelActual)
+  const choices = buildModelChoices(models)
+  const defaultChoice = choices[0]
+  const currentChoices = choices.filter((option) => option.value && option.section === 'main')
+  const legacyChoices = choices.filter((option) => option.value && option.section !== 'main')
+  const effortOptions = effortsForModel(models, model, modelActual)
+  const currentLabel = modelLabel(model, modelActual, models)
+  const selectedValue = model ? resolveModelValue(model, models) : ''
+
+  function chooseModel(option: ModelOption) {
+    onModelChange(option.value)
+    if (option.value && option.efforts?.length && !option.efforts.includes(effort)) {
+      const next = option.defaultEffort && option.efforts.includes(option.defaultEffort)
+        ? option.defaultEffort
+        : option.efforts[0]
+      if (next) onEffortChange(next)
+    }
+  }
+
+  function renderOption(option: ModelOption) {
+    const active = option.value ? option.value === selectedValue : !model
+    return (
+      <button
+        key={option.value || 'default'}
+        type="button"
+        className={cn('picker-item', active && 'is-selected')}
+        onClick={() => chooseModel(option)}
+      >
+        <span className="picker-icon picker-icon-model">
+          <Sparkles size={14} />
+        </span>
+        <span className="picker-copy">
+          <span className="picker-title">
+            {option.label}
+            {option.badge && <span className="model-badge">{option.badge}</span>}
+          </span>
+          <span className="picker-desc">{option.hint}</span>
+        </span>
+        {active && <Check size={14} className="picker-check" />}
+      </button>
+    )
+  }
 
   return (
     <PickerShell
@@ -127,7 +173,7 @@ export function ModelPicker({
           className={cn('tool-pill model-pill', open && 'is-open')}
           onClick={() => setOpen((next) => !next)}
           disabled={disabled}
-          title="选择模型与思考强度"
+          title="选择模型版本与思考强度"
         >
           <Asterisk size={14} strokeWidth={2.4} className="model-star" />
           <span className="tool-pill-label">{currentLabel}</span>
@@ -137,36 +183,17 @@ export function ModelPicker({
       }
     >
       <div className="picker-head">
-        <span>模型</span>
-        <span className="picker-head-hint">通过原版 CLI 传入</span>
+        <span>模型版本</span>
+        <span className="picker-head-hint">
+          {modelsSource === 'wsl-cli-catalog' ? 'WSL Claude Code 原生目录' : 'Claude Code 模型列表'}
+        </span>
       </div>
-      <div className="picker-list">
-        {MODEL_OPTIONS.map((option) => {
-          const active = option.value === model
-          const display = option.value && modelActual && modelActual.toLowerCase().includes(option.value)
-            ? modelLabel(option.value, modelActual)
-            : option.label
-          return (
-            <button
-              key={option.value || 'default'}
-              type="button"
-              className={cn('picker-item', active && 'is-selected')}
-              onClick={() => onModelChange(option.value)}
-            >
-              <span className="picker-icon picker-icon-model">
-                <Sparkles size={14} />
-              </span>
-              <span className="picker-copy">
-                <span className="picker-title">
-                  {display}
-                  {option.badge && <span className="model-badge">{option.badge}</span>}
-                </span>
-                <span className="picker-desc">{option.hint}</span>
-              </span>
-              {active && <Check size={14} className="picker-check" />}
-            </button>
-          )
-        })}
+      <div className="picker-list model-picker-list">
+        {renderOption(defaultChoice)}
+        {currentChoices.length > 0 && <div className="picker-group-label">当前版本</div>}
+        {currentChoices.map(renderOption)}
+        {legacyChoices.length > 0 && <div className="picker-group-label">更多版本（5.5 / 5.1 / 上一代）</div>}
+        {legacyChoices.map(renderOption)}
       </div>
       <div className="effort-panel">
         <div className="effort-head">
@@ -174,7 +201,7 @@ export function ModelPicker({
           <span className="picker-head-hint">Effort</span>
         </div>
         <div className="effort-grid">
-          {EFFORT_OPTIONS.map((option) => (
+          {effortOptions.map((option) => (
             <button
               key={option.value}
               type="button"
@@ -186,7 +213,9 @@ export function ModelPicker({
             </button>
           ))}
         </div>
-        <div className="picker-foot-note">模型与思考强度会随每一轮请求传给 WSL 里的原版 Claude Code。</div>
+        <div className="picker-foot-note">
+          模型目录只读自 WSL 内原版 Claude Code，与官方 SDK 同源；每轮经原生 stream-json 直连传入完整模型 ID。
+        </div>
       </div>
     </PickerShell>
   )

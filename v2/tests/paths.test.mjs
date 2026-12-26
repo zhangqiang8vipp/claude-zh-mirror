@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   fromWslUnc,
+  isBlockedPosix,
   isInsideProjects,
   isSafeCwd,
   normalizePosix,
@@ -24,13 +25,28 @@ test('rejects traversal, Windows drives, mounts and backslashes', () => {
   assert.equal(isInsideProjects('/mnt/c/Users'), false)
   assert.equal(normalizePosix('/home/claude/projects\\demo'), null)
   assert.equal(normalizePosix('/home/claude/projects/demo\0x'), null)
-  assert.throws(() => toUncFilePath('/mnt/c/Users'), /outside/)
+  assert.throws(() => toUncFilePath('/mnt/c/Users'), /accessible/)
 })
 
-test('only allows cwd at /home/claude or inside projects', () => {
+test('allows any real WSL directory as cwd but blocks Windows mounts and pseudo filesystems', () => {
+  assert.equal(isSafeCwd('/'), true)
   assert.equal(isSafeCwd('/home/claude'), true)
   assert.equal(isSafeCwd('/home/claude/projects/demo'), true)
-  assert.equal(isSafeCwd('/home/claude/.ssh'), false)
-  assert.equal(isSafeCwd('/tmp'), false)
+  assert.equal(isSafeCwd('/tmp'), true)
+  assert.equal(isSafeCwd('/opt/tools'), true)
+  assert.equal(isSafeCwd('/home/claude/.ssh'), true)
+  assert.equal(isSafeCwd('/mnt/c/Users'), false)
+  assert.equal(isSafeCwd('/proc'), false)
+  assert.equal(isSafeCwd('/proc/self'), false)
+  assert.equal(isSafeCwd('/sys/kernel'), false)
+  assert.equal(isSafeCwd('/dev/null'), false)
+  assert.equal(isSafeCwd('/media/usb'), false)
+  assert.equal(isBlockedPosix('/run/lock'), true)
+  assert.equal(isBlockedPosix('/runtime'), false)
   assert.equal(isSafeCwd('/home/claude/projects/../.ssh'), false)
+})
+
+test('root POSIX path maps to the distro UNC root', () => {
+  assert.equal(toWslUnc('/'), '\\\\wsl.localhost\\claude\\')
+  assert.equal(toWslUnc('/tmp'), '\\\\wsl.localhost\\claude\\tmp')
 })

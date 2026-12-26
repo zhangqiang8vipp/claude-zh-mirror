@@ -16,7 +16,7 @@ import {
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, copyText, formatBytes } from '../lib/utils'
 
-const PROJECT_ROOT = '/home/claude/projects'
+const FS_ROOT = '/'
 
 function fileIcon(name: string) {
   const ext = name.split('.').pop()?.toLowerCase() || ''
@@ -43,12 +43,12 @@ export function InspectorPanel() {
 
   useEffect(() => {
     const cwd = session?.cwd
-    if (cwd && (cwd === PROJECT_ROOT || cwd.startsWith(`${PROJECT_ROOT}/`))) {
+    if (cwd) {
       void loadFileTree(cwd)
     } else if (workspaces[0]) {
       void loadFileTree(workspaces[0].posixPath)
     } else {
-      void loadFileTree(PROJECT_ROOT)
+      void loadFileTree('/home/claude')
     }
     // Only react to context changes, not to every tree fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -58,10 +58,16 @@ export function InspectorPanel() {
     setCopied(false)
   }, [filePreview?.path])
 
-  const currentPath = files?.path || session?.cwd || PROJECT_ROOT
-  const canGoUp = currentPath !== PROJECT_ROOT && currentPath.startsWith(`${PROJECT_ROOT}/`)
-  const parentPath = canGoUp ? currentPath.split('/').slice(0, -1).join('/') || PROJECT_ROOT : null
-  const crumbs = currentPath.replace(`${PROJECT_ROOT}/`, '').split('/').filter(Boolean)
+  const currentPath = files?.path || session?.cwd || '/home/claude'
+  const canGoUp = currentPath !== FS_ROOT
+  const parentParts = currentPath.split('/').filter(Boolean)
+  parentParts.pop()
+  const parentPath = canGoUp ? (parentParts.length ? `/${parentParts.join('/')}` : FS_ROOT) : null
+  const pathParts = currentPath.split('/').filter(Boolean)
+  const crumbs = pathParts.map((part, index) => ({
+    label: part,
+    path: `/${pathParts.slice(0, index + 1).join('/')}`,
+  }))
 
   async function handleCopy(path: string) {
     if (await copyText(path)) {
@@ -128,20 +134,17 @@ export function InspectorPanel() {
                 <ArrowLeft size={13} />
               </button>
             )}
-            <button type="button" className="crumb-root" onClick={() => void loadFileTree(PROJECT_ROOT)}>
-              projects
+            <button type="button" className="crumb-root" onClick={() => void loadFileTree(FS_ROOT)}>
+              根目录
             </button>
-            {crumbs.map((crumb, index) => {
-              const target = `${PROJECT_ROOT}/${crumbs.slice(0, index + 1).join('/')}`
-              return (
-                <span key={target} className="crumb-wrap">
-                  <ChevronRight size={11} className="opacity-40" />
-                  <button type="button" className="crumb" onClick={() => void loadFileTree(target)}>
-                    {crumb}
-                  </button>
-                </span>
-              )
-            })}
+            {crumbs.map((crumb) => (
+              <span key={crumb.path} className="crumb-wrap">
+                <ChevronRight size={11} className="opacity-40" />
+                <button type="button" className="crumb" onClick={() => void loadFileTree(crumb.path)}>
+                  {crumb.label}
+                </button>
+              </span>
+            ))}
           </div>
           <div className="inspector-body">
             {fileLoading && !files ? (

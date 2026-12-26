@@ -15,6 +15,15 @@ export const ALLOWED_PROJECTS = '/home/claude/projects'
 export const DEFAULT_DISTRO = 'claude'
 export const DEFAULT_CLAUDE_BIN = '/home/claude/.local/bin/claude'
 
+// Pseudo filesystems and Windows/removable mounts are never valid working directories.
+const BLOCKED_PREFIXES = ['/proc', '/sys', '/dev', '/run', '/mnt', '/media']
+
+export function isBlockedPosix(posixPath) {
+  const normalized = normalizePosix(posixPath)
+  if (!normalized) return true
+  return BLOCKED_PREFIXES.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))
+}
+
 export function isWindows() {
   return process.platform === 'win32'
 }
@@ -24,13 +33,13 @@ export function windowsSystemExe(name) {
   return path.win32.join(systemRoot, 'System32', `${name}.exe`)
 }
 
-/** Convert a POSIX path inside the isolated WSL distribution to its read-only Windows UNC twin. */
+/** Convert any allowed POSIX path inside the isolated WSL distribution to its Windows UNC twin. */
 export function toWslUnc(posixPath, distro = DEFAULT_DISTRO) {
   const normalized = normalizePosix(posixPath)
-  if (!normalized || !(normalized === ALLOWED_HOME || normalized.startsWith(`${ALLOWED_HOME}/`))) {
-    throw new Error('path must stay inside /home/claude')
+  if (!normalized || isBlockedPosix(normalized)) {
+    throw new Error('path must be an accessible WSL directory')
   }
-  // \\wsl.localhost\<distro>\home\claude\...
+  // \\wsl.localhost\<distro>\home\claude\... ; root maps to \\wsl.localhost\<distro>\
   const suffix = normalized.replaceAll('/', '\\')
   return `\\\\wsl.localhost\\${distro}${suffix}`
 }
@@ -70,13 +79,12 @@ export function isInsideProjects(posixPath) {
 export function isSafeCwd(posixPath) {
   const normalized = normalizePosix(posixPath)
   if (!normalized) return false
-  if (normalized === ALLOWED_HOME || normalized.startsWith(`${ALLOWED_PROJECTS}/`)) return true
-  return normalized === ALLOWED_PROJECTS
+  return !isBlockedPosix(normalized)
 }
 
 export function toUncFilePath(posixPath, distro = DEFAULT_DISTRO) {
   const normalized = normalizePosix(posixPath)
-  if (!normalized || !isInsideProjects(normalized)) throw new Error('file path outside /home/claude/projects')
+  if (!normalized || isBlockedPosix(normalized)) throw new Error('path must be an accessible WSL directory')
   return toWslUnc(normalized, distro)
 }
 

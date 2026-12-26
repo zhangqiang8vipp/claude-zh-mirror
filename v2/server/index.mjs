@@ -432,6 +432,10 @@ export async function createWorkbenchServer({
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, await probeHealth({ force: url.searchParams.get('force') === '1' }))
     }
+    if (pathname === '/api/claude/models' && method === 'GET') {
+      const catalog = await filesImpl.readModelCatalog()
+      return sendJson(res, 200, { ok: true, ...catalog })
+    }
 
     if (pathname === '/api/settings' && method === 'GET') {
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings), translation: await translatorImpl.describe() })

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Folder,
   FolderPlus,
+  HardDrive,
   Home,
   LoaderCircle,
   X,
@@ -15,6 +16,7 @@ import type { FolderEntry } from '../types'
 
 const PROJECTS_ROOT = '/home/claude/projects'
 const HOME_ROOT = '/home/claude'
+const FS_ROOT = '/'
 
 interface FolderPickerDialogProps {
   open: boolean
@@ -22,6 +24,13 @@ interface FolderPickerDialogProps {
   hasMessages: boolean
   onClose: () => void
   onSelect: (posixPath: string) => void
+}
+
+function parentPosix(target: string) {
+  if (target === '/') return null
+  const parts = target.split('/').filter(Boolean)
+  parts.pop()
+  return parts.length ? `/${parts.join('/')}` : '/'
 }
 
 export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onSelect }: FolderPickerDialogProps) {
@@ -39,9 +48,7 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
     setError(null)
     setCreating(false)
     setNewName('')
-    const start = currentCwd === HOME_ROOT || currentCwd.startsWith(`${PROJECTS_ROOT}/`) || currentCwd === PROJECTS_ROOT
-      ? currentCwd
-      : PROJECTS_ROOT
+    const start = currentCwd && currentCwd.startsWith('/') ? currentCwd : PROJECTS_ROOT
     void load(start)
   }, [open, currentCwd])
 
@@ -63,6 +70,9 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
       setParent(res.parent)
       setEntries(res.entries)
     } catch (err) {
+      setPath(target)
+      setParent(parentPosix(target))
+      setEntries([])
       setError(err instanceof Error ? err.message : '读取文件夹失败')
     } finally {
       setLoading(false)
@@ -88,19 +98,14 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
 
   if (!open) return null
 
-  const canCreate = path === PROJECTS_ROOT || path.startsWith(`${PROJECTS_ROOT}/`)
-  const segments: Array<{ label: string; path: string; clickable: boolean }> = []
-  if (path.startsWith('/home/claude')) {
-    segments.push({ label: '主目录', path: HOME_ROOT, clickable: true })
-    if (path === PROJECTS_ROOT || path.startsWith(`${PROJECTS_ROOT}/`)) {
-      segments.push({ label: 'projects', path: PROJECTS_ROOT, clickable: true })
-      const rest = path.slice(PROJECTS_ROOT.length).split('/').filter(Boolean)
-      rest.forEach((part, index) => {
-        const target = `${PROJECTS_ROOT}/${rest.slice(0, index + 1).join('/')}`
-        segments.push({ label: part, path: target, clickable: true })
-      })
-    }
-  }
+  const canCreate = path !== FS_ROOT
+  const segments: Array<{ label: string; path: string }> = [{ label: '根目录', path: FS_ROOT }]
+  const parts = path.split('/').filter(Boolean)
+  parts.forEach((part, index) => {
+    segments.push({ label: part, path: `/${parts.slice(0, index + 1).join('/')}` })
+  })
+
+  const displayPath = path === HOME_ROOT ? '~' : path.startsWith(`${HOME_ROOT}/`) ? `~${path.slice(HOME_ROOT.length)}` : path
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
@@ -111,7 +116,7 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
           </div>
           <div className="folder-head-copy">
             <h2>选择工作文件夹</h2>
-            <p>浏览 WSL 内的 Claude 工作区；不在 WSL 安装任何服务，也不访问 Windows 磁盘。</p>
+            <p>浏览 WSL 内的任意目录；不会访问 Windows 磁盘，也不在 WSL 安装任何服务。</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
             <X size={16} />
@@ -125,7 +130,10 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
           <button type="button" className={cn('folder-quick-btn', path === PROJECTS_ROOT && 'is-active')} onClick={() => void load(PROJECTS_ROOT)}>
             <Folder size={13} /> projects
           </button>
-          <span className="folder-quick-hint">~/ = /home/claude</span>
+          <button type="button" className={cn('folder-quick-btn', path === FS_ROOT && 'is-active')} onClick={() => void load(FS_ROOT)}>
+            <HardDrive size={13} /> 根目录
+          </button>
+          <span className="folder-quick-hint">WSL 全部真实目录 · 已屏蔽 /mnt /proc /sys /dev /run</span>
         </div>
 
         <div className="folder-crumbs">
@@ -141,7 +149,7 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
                 <button
                   type="button"
                   className={cn('folder-crumb', index === segments.length - 1 && 'is-current')}
-                  onClick={() => segment.clickable && void load(segment.path)}
+                  onClick={() => void load(segment.path)}
                 >
                   {segment.label}
                 </button>
@@ -160,7 +168,7 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
           {!loading && !error && entries.length === 0 && (
             <div className="folder-empty">
               <Folder size={18} />
-              <span>{path === HOME_ROOT ? '这里没有可选择的工作目录，请进入 projects。' : '这个文件夹里还没有子文件夹。'}</span>
+              <span>这个文件夹里还没有子文件夹，可以直接选择当前目录。</span>
             </div>
           )}
           {!loading && !error && entries.map((entry) => (
@@ -210,18 +218,18 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
               type="button"
               className="btn-ghost folder-new-btn"
               disabled={!canCreate || busy}
-              title={canCreate ? '在当前位置新建文件夹' : '请先进入 projects 再新建文件夹'}
+              title={canCreate ? '在当前位置新建文件夹' : '不能在根目录新建文件夹'}
               onClick={() => setCreating(true)}
             >
               <FolderPlus size={14} /> 新建文件夹
             </button>
-            <span className="folder-selected-path" title={path}>{path.replace('/home/claude', '~')}</span>
+            <span className="folder-selected-path" title={path}>{displayPath}</span>
           </div>
           <div className="folder-foot-right">
             <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
               取消
             </button>
-            <button type="button" className="btn-primary" onClick={() => onSelect(path)} disabled={busy || loading}>
+            <button type="button" className="btn-primary" onClick={() => onSelect(path)} disabled={busy || loading || Boolean(error)}>
               <Check size={14} /> {hasMessages ? '在新文件夹中开会话' : '使用此文件夹'}
             </button>
           </div>

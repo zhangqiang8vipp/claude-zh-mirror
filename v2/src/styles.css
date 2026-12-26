@@ -2700,6 +2700,13 @@ button:disabled {
 .feature-row:hover {
   border-color: var(--border-strong);
 }
+.feature-row.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.feature-row.is-disabled:hover {
+  border-color: transparent;
+}
 .feature-row-icon {
   width: 27px;
   height: 27px;

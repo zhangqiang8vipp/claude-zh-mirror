@@ -548,7 +548,7 @@ export async function createWorkbenchServer({
       effort: session.effort || settings.effort || 'high',
       fastMode: session.fastMode ?? settings.fastMode ?? false,
       ultracode: session.ultracode ?? settings.ultracode ?? false,
-      permissionMode: session.permissionMode || 'acceptEdits',
+      permissionMode: session.permissionMode || 'manual',
       resumeSessionId: session.claudeSessionId || '',
       sessionId: cliSessionId,
       sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
@@ -672,12 +672,12 @@ export async function createWorkbenchServer({
     return { userMessage, assistantMessage, assistantMessageId: assistantMessage.id }
   }
 
-  async function readJsonBody(req) {
+  async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     const chunks = []
     let total = 0
     for await (const chunk of req) {
       total += chunk.length
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         const error = new Error('Request body too large')
         error.statusCode = 413
         throw error
@@ -850,16 +850,32 @@ export async function createWorkbenchServer({
       const target = desktopImpl.actionPath(name)
       if (!target) return sendJson(res, 404, { ok: false, error: 'Unknown desktop action' })
       const params = new URLSearchParams()
-      for (const key of ['engine', 't']) {
+      for (const key of ['engine', 't', 'mode', 'refresh']) {
         const value = url.searchParams.get(key)
         if (value) params.set(key, value)
       }
       const qs = params.toString()
-      const body = method === 'POST' ? await readJsonBody(req) : undefined
+      const body =
+        method === 'POST'
+          ? await readJsonBody(req, name === 'live-ocr' ? 20 * 1024 * 1024 : MAX_BODY_BYTES)
+          : undefined
+      const actionTimeouts = {
+        'ocr-read': 300_000,
+        'env-check': 120_000,
+        'env-init': 240_000,
+        'device-reset': 240_000,
+        'ai-topic': 60_000,
+        'open-wsl-chrome': 45_000,
+        'x99-meta': 20_000,
+        'x99-mode': 25_000,
+        'x99-rename': 35_000,
+        'x99-delete': 35_000,
+        'a11y-mode': 45_000,
+      }
       const result = await desktopImpl.proxy(`${target}${qs ? `?${qs}` : ''}`, {
         method,
         body,
-        timeoutMs: name === 'ocr-read' ? 300_000 : 120_000,
+        timeoutMs: actionTimeouts[name] || 120_000,
       })
       return sendJson(res, result.status, result.data)
     }

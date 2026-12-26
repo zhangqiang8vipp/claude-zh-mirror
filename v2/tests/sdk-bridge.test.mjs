@@ -29,7 +29,7 @@ test('maps workbench permission modes to the official SDK modes', () => {
   assert.equal(mapSdkPermissionMode('acceptEdits'), 'acceptEdits')
   assert.equal(mapSdkPermissionMode('plan'), 'plan')
   assert.equal(mapSdkPermissionMode('bypassPermissions'), 'bypassPermissions')
-  assert.equal(mapSdkPermissionMode('unknown'), 'acceptEdits')
+  assert.equal(mapSdkPermissionMode('unknown'), 'default')
 })
 
 test('official SDK bridge uses custom spawn to run the WSL CLI and streams SDK messages', async () => {

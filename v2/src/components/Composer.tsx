@@ -50,7 +50,7 @@ export function Composer() {
   const effort = (session?.effort ?? settings?.effort ?? 'high') as EffortLevel
   const fastMode = Boolean(session?.fastMode ?? settings?.fastMode ?? false)
   const ultracode = Boolean(session?.ultracode ?? settings?.ultracode ?? false)
-  const permissionMode = (session?.permissionMode ?? settings?.permissionMode ?? 'acceptEdits') as PermissionMode
+  const permissionMode = (session?.permissionMode ?? settings?.permissionMode ?? 'manual') as PermissionMode
   const hasMessages = (session?.messages.length || 0) > 0
   const slashMatch = /^\/([^\s]*)$/.exec(draft)
   const slashQuery = slashMatch?.[1] || ''

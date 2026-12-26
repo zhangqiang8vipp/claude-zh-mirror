@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  Stethoscope,
   Sun,
   TerminalSquare,
   Trash2,
@@ -31,6 +32,7 @@ import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
 import { DesktopSessionList } from './DesktopSessionList'
 import { DesktopRuntimeCard } from './DesktopWorkspace'
+import { EnvironmentDialog } from './EnvironmentDialog'
 
 function folderName(cwd?: string | null) {
   if (!cwd) return '未选择文件夹'
@@ -62,6 +64,7 @@ export function Sidebar() {
   const [desktopQuery, setDesktopQuery] = useState('')
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
+  const [envOpen, setEnvOpen] = useState(false)
 
   useEffect(() => {
     if (!pendingDelete) return
@@ -367,6 +370,12 @@ export function Sidebar() {
               </button>
             </Tooltip>
           )}
+          <Tooltip content="美区环境体检、WSL 美区浏览器与一键初始化修复">
+            <button type="button" className="footer-btn" onClick={() => setEnvOpen(true)}>
+              <Stethoscope size={14} />
+              <span>环境</span>
+            </button>
+          </Tooltip>
           <button type="button" className="footer-btn" onClick={() => void openSettings()}>
             <Settings2 size={14} />
             <span>设置</span>
@@ -404,6 +413,8 @@ export function Sidebar() {
           </Button>
         </div>
       </DialogShell>
+
+      <EnvironmentDialog open={envOpen} onClose={() => setEnvOpen(false)} />
     </aside>
   )
 

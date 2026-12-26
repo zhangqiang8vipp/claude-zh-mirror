@@ -79,7 +79,12 @@ while true; do
   # single-instance binary while it is alive steals focus back to Claude every
   # loop iteration and makes the :99 window switcher appear broken.
   if ! pgrep -u "$(id -u)" -f '^/usr/lib/claude-desktop/claude-desktop --disable-gpu' >/dev/null 2>&1; then
-    /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret --force-renderer-accessibility >>/tmp/claude-desktop99.log 2>&1 || true
+    CLAUDE_A11Y_FLAG="--force-renderer-accessibility"
+    if [ -f /home/claude/.config/claude-zh-a11y.disabled ]; then
+      CLAUDE_A11Y_FLAG=""
+    fi
+    # shellcheck disable=SC2086
+    /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret $CLAUDE_A11Y_FLAG >>/tmp/claude-desktop99.log 2>&1 || true
   fi
   sleep 1.2
 done

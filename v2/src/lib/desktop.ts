@@ -40,7 +40,71 @@ export interface DesktopMessage {
 }
 
 export type DesktopScreenScale = 'fit' | 'actual'
-export type DesktopGrabMode = 'off' | 'sse' | 'auto-copy' | 'vision' | 'rapid+llm' | 'rapid'
+export type DesktopClaudeMode = 'chat' | 'code'
+export type DesktopGrabMode = 'off' | 'hybrid' | 'a11y' | 'auto-copy' | 'ocr' | 'sse' | 'vision' | 'rapid+llm' | 'rapid'
+export type DesktopTypeSpeed = 'slow' | 'natural' | 'fast'
+export type DesktopSendMode = 'bg-x99' | 'wsl-type' | 'clipboard'
+export type DesktopLinkOpenMode = 'wsl' | 'wsl-cdp'
+
+export interface DesktopSidebarHistory {
+  pinned: string[]
+  recents: string[]
+}
+
+export interface DesktopX99Meta {
+  ok?: boolean
+  a11yEnabled?: boolean
+  a11yDisabled?: boolean
+  mode: DesktopClaudeMode | null
+  folder: string | null
+  model: string | null
+  permissionMode: string | null
+  account: string | null
+  sidebar: DesktopSidebarHistory
+  checkedAt?: number | null
+}
+
+export interface DesktopEnvItem {
+  id: string
+  name: string
+  ok: boolean
+  detail: string
+}
+
+export interface DesktopEnvReport {
+  ok: boolean
+  passed: number
+  total: number
+  items: DesktopEnvItem[]
+}
+
+export interface DesktopAiTopic {
+  ok?: boolean
+  zhPrompt?: string
+  source?: string
+  sourceTitle?: string
+  sourceUrl?: string
+  error?: string
+}
+
+export interface DesktopLiveOcrItem {
+  text: string
+  zh: string
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+export interface DesktopLiveOcrState {
+  width: number
+  height: number
+  engine: string
+  elapsedMs: number
+  pending: number
+  error: string | null
+  items: DesktopLiveOcrItem[]
+}
 
 export interface DesktopBridgeStatus {
   ready: boolean
@@ -62,6 +126,8 @@ export interface DesktopRuntimeStatus {
 export interface DesktopSessionsPayload {
   ok?: boolean
   online?: boolean
+  a11yEnabled?: boolean
+  a11yDisabled?: boolean
   activeUuid?: string | null
   activeTitle?: string | null
   error?: string | null
@@ -234,5 +300,89 @@ export function buildVncUrl(nonce: number, scale: DesktopScreenScale = 'fit') {
   // fit: noVNC scales the whole 1600x900 canvas into the pane.
   // actual: 1:1 pixels; the screen stays still and is panned only by wheel/scrollbar,
   // so pointer coordinates under the cursor never drift before a click.
-  return `http://127.0.0.1:6080/vnc_clean.html?scale=${scale === 'fit' ? 'true' : 'false'}&compression=0&quality=9&v=hwcursor2&t=${nonce}`
+  return `http://127.0.0.1:6080/vnc_clean.html?scale=${scale === 'fit' ? 'true' : 'false'}&compression=0&quality=9&v=hwcursor3&t=${nonce}`
+}
+
+const LINK_OPEN_MODE_KEY = 'claude-zh-link-open-mode'
+
+export function readLinkOpenMode(): DesktopLinkOpenMode {
+  try {
+    return localStorage.getItem(LINK_OPEN_MODE_KEY) === 'wsl-cdp' ? 'wsl-cdp' : 'wsl'
+  } catch {
+    return 'wsl'
+  }
+}
+
+export function saveLinkOpenMode(mode: DesktopLinkOpenMode) {
+  try {
+    localStorage.setItem(LINK_OPEN_MODE_KEY, mode)
+  } catch {
+    // ignore persistence failures
+  }
+}
+
+/** Ask the legacy bridge to open a URL in the WSL US Chrome profile (never the Windows host browser). */
+export async function openUrlInWslChrome(url: string, mode: DesktopLinkOpenMode = readLinkOpenMode()) {
+  const parsed = new URL(url)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('只支持打开 http/https 链接')
+  }
+  return openWslChromeWindow({ mode: mode === 'wsl-cdp' ? 'cdp' : 'normal', url: parsed.href, openChecks: false })
+}
+
+export async function openWslChromeWindow(options: { mode?: 'normal' | 'cdp'; openChecks?: boolean; url?: string }) {
+  const data = await desktopRequest<{ ok?: boolean; error?: string; chromePort?: number; alreadyRunning?: boolean }>(
+    '/api/desktop/action/open-wsl-chrome',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: options.mode || 'normal',
+        openChecks: Boolean(options.openChecks),
+        ...(options.url ? { url: options.url } : {}),
+      }),
+    },
+    45_000,
+  )
+  if (!data || data.ok === false) throw new Error(data?.error || 'WSL 美区浏览器打开失败')
+  return data
+}
+
+export async function fetchDesktopAiTopic(): Promise<Required<Pick<DesktopAiTopic, 'zhPrompt'>> & DesktopAiTopic> {
+  const data = await desktopRequest<DesktopAiTopic>('/api/desktop/action/ai-topic', { method: 'POST', body: '{}' }, 60_000)
+  if (!data || data.ok === false || !String(data.zhPrompt || '').trim()) {
+    throw new Error(data?.error || '抓取 AI 热点失败')
+  }
+  return { ...data, zhPrompt: String(data.zhPrompt).trim() }
+}
+
+export async function fetchDesktopEnvReport(): Promise<DesktopEnvReport> {
+  const data = await desktopRequest<DesktopEnvReport>('/api/desktop/action/env-check', undefined, 120_000)
+  if (!data || !Array.isArray(data.items)) throw new Error('环境体检返回格式异常')
+  return data
+}
+
+export async function runDesktopEnvInit(mode: 'sync' | 'full') {
+  const query = mode === 'sync' ? '?mode=sync' : ''
+  const data = await desktopRequest<{ ok?: boolean; mode?: string; out?: string; err?: string; error?: string }>(
+    `/api/desktop/action/env-init${query}`,
+    { method: 'POST', body: '{}' },
+    240_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(String(data?.err || data?.error || '').trim().slice(0, 240) || '环境初始化失败')
+  }
+  return data
+}
+
+export async function resetDesktopDeviceProfile() {
+  const data = await desktopRequest<{
+    ok?: boolean
+    error?: string
+    oldHostname?: string
+    newHostname?: string
+    newMachineId?: string
+    servicesReady?: boolean
+  }>('/api/desktop/action/device-reset', { method: 'POST', body: '{}' }, 240_000)
+  if (!data || data.ok === false) throw new Error(data?.error || '重置设备身份失败')
+  return data
 }

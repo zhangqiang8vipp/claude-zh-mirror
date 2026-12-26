@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import atexit
 import ctypes
 import hashlib
 import os
@@ -8,6 +9,44 @@ import sys
 import time
 import numpy as np
 from PIL import Image
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+for _cand in (_SCRIPT_DIR, "/usr/local/bin"):
+    if _cand and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+try:
+    import x99_human_core as _human_core
+except Exception:
+    _human_core = None
+
+_HUMAN_INP = None
+_HUMAN_INP_FAILED = False
+
+
+def _get_human_inp():
+    global _HUMAN_INP, _HUMAN_INP_FAILED
+    if _human_core is None or _HUMAN_INP_FAILED:
+        return None
+    if _HUMAN_INP is None:
+        try:
+            _HUMAN_INP = _human_core.X99Input()
+        except Exception:
+            _HUMAN_INP_FAILED = True
+            return None
+    return _HUMAN_INP
+
+
+def _close_human_inp():
+    global _HUMAN_INP
+    if _HUMAN_INP is not None:
+        try:
+            _HUMAN_INP.close()
+        except Exception:
+            pass
+        _HUMAN_INP = None
+
+
+atexit.register(_close_human_inp)
 
 TPL_PATH = "/usr/local/share/claude-copy-tpl.png"
 W, H = 1280, 960
@@ -218,6 +257,12 @@ def ensure_claude_focused():
 
 
 def get_mouse():
+    inp = _get_human_inp()
+    if inp is not None:
+        try:
+            return inp.pointer()
+        except Exception:
+            pass
     try:
         out = subprocess.check_output(
             ["xdotool", "getmouselocation", "--shell"], env=ENV99, text=True
@@ -226,10 +271,20 @@ def get_mouse():
         y = int([l.split("=")[1] for l in out.splitlines() if l.startswith("Y=")][0])
         return x, y
     except Exception:
-        return 640, 880
+        return 640, 820
 
 
-def bezier_move(tx, ty):
+def bezier_move(tx, ty, target_width=36.0):
+    inp = _get_human_inp()
+    if inp is not None and _human_core is not None:
+        sw = getattr(inp, "screen_w", W)
+        sh = getattr(inp, "screen_h", H)
+        clamped_x = max(0, min(sw - 1, int(round(tx))))
+        clamped_y = max(0, min(sh - 1, int(round(ty))))
+        _human_core.human_move_and_click(
+            inp, clamped_x, clamped_y, target_width=target_width, hover_ms=0, click=False
+        )
+        return
     sx, sy = get_mouse()
     c1x = sx + (tx - sx) * 0.35 + random.randint(-55, 55)
     c1y = sy + (ty - sy) * 0.20 + random.randint(-40, 40)
@@ -248,8 +303,22 @@ def bezier_move(tx, ty):
 
 def bezier_drag(x1, y1, x2, y2):
     # Smooth human drag selection across text (like reading while highlighting)
-    bezier_move(x1, y1)
+    inp = _get_human_inp()
+    bezier_move(x1, y1, target_width=24.0)
     time.sleep(random.uniform(0.05, 0.14))
+    if inp is not None and _human_core is not None:
+        inp.mouse_down()
+        time.sleep(random.uniform(0.04, 0.10))
+        try:
+            dist = max(1.0, ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5)
+            dur_ms = max(210.0, min(680.0, 150.0 + dist * random.uniform(1.1, 1.7)))
+            _human_core._move_submovement(
+                inp, x1, y1, x2, y2, dur_ms, random.uniform(-6.0, 6.0), random.uniform(0.25, 0.65)
+            )
+            time.sleep(random.uniform(0.05, 0.12))
+        finally:
+            inp.mouse_up()
+        return
     xdo("mousedown", "1")
     time.sleep(random.uniform(0.04, 0.10))
     steps = random.randint(12, 20)
@@ -263,6 +332,34 @@ def bezier_drag(x1, y1, x2, y2):
         time.sleep(random.uniform(0.010, 0.026))
     time.sleep(random.uniform(0.05, 0.12))
     xdo("mouseup", "1")
+
+
+def _park_cursor_after_copy(gray=None, spread="composer"):
+    inp = _get_human_inp()
+    if gray is not None:
+        gh, gw = gray.shape
+    elif inp is not None:
+        gw, gh = getattr(inp, "screen_w", W), getattr(inp, "screen_h", H)
+    else:
+        gw, gh = W, H
+    if spread == "composer" and _human_core is not None:
+        try:
+            info = _human_core._get_composer_info()
+            if info and info.get("entry"):
+                ex, ey, ew, eh = info["entry"]
+                tx = ex + random.uniform(0.20, 0.72) * ew
+                ty = ey + random.uniform(0.25, 0.75) * eh
+                bezier_move(tx, ty, target_width=max(48.0, min(180.0, ew * 0.6)))
+                return
+        except Exception:
+            pass
+    if spread == "reading":
+        tx = random.randint(int(gw * 0.34), int(gw * 0.62))
+        ty = random.randint(int(gh * 0.48), int(gh * 0.76))
+    else:
+        tx = random.randint(int(gw * 0.36), int(gw * 0.62))
+        ty = random.randint(max(60, gh - 84), max(80, gh - 36))
+    bezier_move(tx, ty, target_width=120.0)
 
 
 FORCE_HL_FLAG = "/tmp/force-highlight-once"
@@ -387,9 +484,23 @@ def wait_for_reply_stable(prev_frame, deadline, before_sig, min_stable_s=2.0, ma
 
 
 def click_and_verify(cx, cy, before_sig, expect_change):
-    bezier_move(cx + random.randint(-2, 2), cy + random.randint(-2, 2))
-    time.sleep(random.uniform(0.07, 0.15))
-    xdo("click", "1")
+    tx = cx + random.randint(-2, 2)
+    ty = cy + random.randint(-2, 2)
+    inp = _get_human_inp()
+    if inp is not None and _human_core is not None:
+        sw = getattr(inp, "screen_w", W)
+        sh = getattr(inp, "screen_h", H)
+        tx = max(0, min(sw - 1, int(round(tx))))
+        ty = max(0, min(sh - 1, int(round(ty))))
+        _human_core.human_move_and_click(
+            inp, tx, ty, target_width=26.0,
+            hover_ms=random.randint(55, 130),
+            button_dwell_ms=random.randint(46, 86),
+        )
+    else:
+        bezier_move(tx, ty)
+        time.sleep(random.uniform(0.07, 0.15))
+        xdo("click", "1")
     for _ in range(5):
         time.sleep(0.15)
         now_text = read_x99_clip()
@@ -420,7 +531,7 @@ def main():
         if os.path.exists(FORCE_HL_FLAG):
             human_maybe_highlight_while_reading(cx, cy)
         ok, _ = click_and_verify(cx, cy, before_sig, expect_change=False)
-        bezier_move(random.randint(520, 740), random.randint(876, 898))
+        _park_cursor_after_copy(gray, "composer")
         print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} verified={ok}")
         sys.exit(0 if ok else 3)
 
@@ -516,9 +627,9 @@ def main():
             time.sleep(random.uniform(0.25, 0.85))
             # Don't robotically snap cursor back to the exact same spot every single time
             if random.random() < 0.65:
-                bezier_move(random.randint(480, 790), random.randint(865, 905))
+                _park_cursor_after_copy(gray, "composer")
             else:
-                bezier_move(random.randint(520, 880), random.randint(460, 720))
+                _park_cursor_after_copy(gray, "reading")
             print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} round={round_num} len={len(new_text)}")
             sys.exit(0)
 
@@ -529,13 +640,13 @@ def main():
         ok2, new_text2 = click_and_verify(cx, cy, before_sig, expect_change=True)
         if ok2:
             time.sleep(random.uniform(0.25, 0.85))
-            bezier_move(random.randint(480, 790), random.randint(865, 905))
+            _park_cursor_after_copy(gray, "composer")
             print(f"AUTO_COPIED_OK x={cx} y={cy} score={score:.3f} round={round_num}b len={len(new_text2)}")
             sys.exit(0)
 
         # Likely clicked an OLD message's Copy button while new reply is still thinking/generating.
         # Park mouse off icon and wait a jittered interval for new output to arrive.
-        bezier_move(random.randint(500, 780), random.randint(860, 905))
+        _park_cursor_after_copy(gray, "composer")
         time.sleep(random.uniform(2.1, 3.8))
         prev_frame = grab_gray()
 

@@ -137,6 +137,28 @@ class Handler(BaseHTTPRequestHandler):
                 res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                 return self._send(200 if res.get("ok") else 404, res)
 
+            if self.path == "/rename":
+                title = str(data.get("title") or "")
+                new_title = str(data.get("newTitle") or data.get("new_title") or "")
+                with ACTION_LOCK:
+                    res = core.do_rename(title, new_title)
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 400, res)
+
+            if self.path == "/delete":
+                title = str(data.get("title") or "")
+                with ACTION_LOCK:
+                    res = core.do_delete(title)
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 400, res)
+
+            if self.path == "/a11y-restart":
+                if not isinstance(data.get("enabled"), bool):
+                    return self._send(400, {"ok": False, "error": "enabled must be boolean"})
+                res = core.set_a11y_flag_and_restart(data["enabled"])
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 500, res)
+
             if self.path == "/type":
                 text = str(data.get("text") or "")
                 if not text:

@@ -8,7 +8,6 @@ import {
   Languages,
   LoaderCircle,
   RotateCcw,
-  Sparkles,
   Square,
   UserRound,
   X,
@@ -16,6 +15,7 @@ import {
 import type { AssistantMessage, DisplayMode, RewindFilesResult, ToolCall, UserMessage } from '../types'
 import { cn, copyText, formatDuration } from '../lib/utils'
 import { useWorkbench } from '../store/useWorkbench'
+import { ClaudeCodeIcon } from './ClaudeCodeIcon'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
 import { Tooltip } from './ui/Tooltip'
@@ -160,7 +160,7 @@ function AssistantMessageView({
   return (
     <div className="message-row message-row-assistant group">
       <div className="assistant-avatar">
-        <Sparkles size={15} />
+        <ClaudeCodeIcon size={17} />
       </div>
       <div className="assistant-body">
         <div className="assistant-head">

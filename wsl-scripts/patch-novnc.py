@@ -283,6 +283,32 @@ def generate_vnc_clean():
     sc.scrollLeft = clamp(sc.scrollLeft + dx, maxL);
     sc.scrollTop = clamp(sc.scrollTop + dy, maxT);
   }, { passive: false });
+
+  // Read-only frame responder for the local loopback workbench parent (no X11/WSL screenshot).
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return;
+    if (!/^http:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?$/i.test(e.origin || '')) return;
+    var msg = e.data;
+    if (!msg || msg.type !== 'mirror-ui:grab-frame') return;
+    var id = msg.id;
+    try {
+      var cv = document.querySelector('#screen canvas');
+      if (!cv || !cv.width || !cv.height) {
+        e.source.postMessage({ type: 'mirror-ui:frame', id: id, ok: false, error: 'canvas not ready' }, e.origin);
+        return;
+      }
+      var dataUrl = cv.toDataURL('image/png');
+      e.source.postMessage(
+        { type: 'mirror-ui:frame', id: id, ok: true, width: cv.width, height: cv.height, dataUrl: dataUrl },
+        e.origin
+      );
+    } catch (err) {
+      e.source.postMessage(
+        { type: 'mirror-ui:frame', id: id, ok: false, error: String((err && err.message) || err) },
+        e.origin
+      );
+    }
+  });
 })();
 </script></head>"""
     assert "</head>" in out, "vnc_lite.html: </head> not found"

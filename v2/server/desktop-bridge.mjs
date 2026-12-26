@@ -12,15 +12,25 @@ const LEGACY_ACTIONS = new Map([
   ['ocr-read', '/api/ocr-read'],
   ['x99-zoom', '/api/x99-zoom'],
   ['reply-mode', '/api/reply-mode'],
+  ['a11y-mode', '/api/a11y-mode'],
   ['watch-mode', '/api/watch-mode'],
   ['toggle-watch', '/api/toggle-watch'],
   ['toggle-wsl-only', '/api/toggle-wsl-only'],
   ['x99-new-chat', '/api/x99-new-chat'],
+  ['x99-mode', '/api/x99-mode'],
+  ['x99-meta', '/api/x99-meta'],
+  ['x99-rename', '/api/x99-rename'],
+  ['x99-delete', '/api/x99-delete'],
   ['x99-activate', '/api/x99-activate'],
   ['x99-launch', '/api/x99-launch'],
   ['open-native-vnc-viewer', '/api/open-native-vnc-viewer'],
   ['open-wslg-viewer', '/api/open-wslg-viewer'],
   ['clear-history', '/api/clear-history'],
+  ['ai-topic', '/api/ai-topic'],
+  ['open-wsl-chrome', '/api/open-wsl-chrome'],
+  ['env-check', '/api/env-check'],
+  ['env-init', '/api/env-init'],
+  ['device-reset', '/api/device-reset'],
 ])
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -101,7 +111,7 @@ export function createDesktopBridge({
     try {
       const child = spawnImpl(
         'wsl.exe',
-        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'mihomo', 'claude-vnc', 'claude-clip-sse'],
+        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-clip-sse', 'claude-x99-control'],
         { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})

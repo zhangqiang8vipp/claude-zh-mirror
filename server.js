@@ -8,7 +8,7 @@ const readline = require("readline");
 const { execFile, execFileSync, spawn } = require("child_process");
 const { shouldSkipIncomingTranslation, smartPartialToEnglish } = require("./partial-translate");
 const { createAgentBridge } = require("./agent-bridge");
-const { controlHealth, controlSelect, controlNew, controlType, controlDesktop, controlActivate, controlLaunch, isControlUnavailable } = require("./x99-control-client");
+const { controlHealth, controlSelect, controlNew, controlMode, controlRename, controlDelete, controlA11yRestart, controlType, controlDesktop, controlActivate, controlLaunch, isControlUnavailable } = require("./x99-control-client");
 const MarkdownIt = require("./public/vendor/markdown-it.min.js");
 const mdParser = new MarkdownIt({ html: false, linkify: false, typographer: false, breaks: false });
 
@@ -289,7 +289,7 @@ let liveOcrFrameHash = "";
 let liveOcrFrameItems = [];
 let liveOcrFrameEngine = "windows-ocr";
 
-function buildLiveOcrPayload(items, engine, t0, frameCached) {
+function buildLiveOcrPayload(items, engine, t0, frameCached, frameW = 1600, frameH = 900) {
   const uniq = [...new Set(items.map((it) => it.text))];
   // 新出现的文本在后台并发翻译，不阻塞当前帧返回；下一帧轮询时缓存命中即可原位覆盖
   const missing = uniq.filter((t) => !liveOcrCache.has(t));
@@ -305,8 +305,8 @@ function buildLiveOcrPayload(items, engine, t0, frameCached) {
   }
   const payload = {
     ok: true,
-    width: 1600,
-    height: 900,
+    width: frameW > 0 ? frameW : 1600,
+    height: frameH > 0 ? frameH : 900,
     ts: Date.now(),
     elapsedMs: Date.now() - t0,
     frameCached: !!frameCached,
@@ -320,13 +320,23 @@ function buildLiveOcrPayload(items, engine, t0, frameCached) {
   return payload;
 }
 
-async function runLiveOcrOnce() {
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+let liveOcrFrameW = 1600;
+let liveOcrFrameH = 900;
+
+async function runLiveOcrFromBuffer(pngBuf, frameW = 1600, frameH = 900) {
   const t0 = Date.now();
-  await captureX99Root(LIVE_OCR_PNG);
-  const hash = crypto.createHash("md5").update(fs.readFileSync(LIVE_OCR_PNG)).digest("hex");
-  if (hash === liveOcrFrameHash && liveOcrFrameItems.length) {
-    return buildLiveOcrPayload(liveOcrFrameItems, liveOcrFrameEngine, t0, true);
+  if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 24 || !pngBuf.subarray(0, 8).equals(PNG_MAGIC)) {
+    throw new Error("无效的 PNG 图像帧");
   }
+  if (pngBuf.length > 16 * 1024 * 1024) {
+    throw new Error("图像帧过大（上限 16 MB）");
+  }
+  const hash = crypto.createHash("md5").update(pngBuf).digest("hex");
+  if (hash === liveOcrFrameHash && liveOcrFrameItems.length) {
+    return buildLiveOcrPayload(liveOcrFrameItems, liveOcrFrameEngine, t0, true, liveOcrFrameW, liveOcrFrameH);
+  }
+  fs.writeFileSync(LIVE_OCR_PNG, pngBuf);
   let ocr;
   let engine = "windows-ocr";
   if (rapidLiveAvailable()) {
@@ -340,11 +350,26 @@ async function runLiveOcrOnce() {
   } else {
     ocr = await runWinOcrBoxes(LIVE_OCR_PNG);
   }
+  const w = Number(ocr?.width) > 0 ? Number(ocr.width) : frameW > 0 ? frameW : 1600;
+  const h = Number(ocr?.height) > 0 ? Number(ocr.height) : frameH > 0 ? frameH : 900;
   const items = filterLiveOcrItems(ocr.items);
   liveOcrFrameHash = hash;
   liveOcrFrameItems = items;
   liveOcrFrameEngine = engine;
-  return buildLiveOcrPayload(items, engine, t0, false);
+  liveOcrFrameW = w;
+  liveOcrFrameH = h;
+  return buildLiveOcrPayload(items, engine, t0, false, w, h);
+}
+
+async function runLiveOcrOnce() {
+  const t0 = Date.now();
+  await captureX99Root(LIVE_OCR_PNG);
+  const pngBuf = fs.readFileSync(LIVE_OCR_PNG);
+  const hash = crypto.createHash("md5").update(pngBuf).digest("hex");
+  if (hash === liveOcrFrameHash && liveOcrFrameItems.length) {
+    return buildLiveOcrPayload(liveOcrFrameItems, liveOcrFrameEngine, t0, true, liveOcrFrameW, liveOcrFrameH);
+  }
+  return runLiveOcrFromBuffer(pngBuf, 1600, 900);
 }
 
 // ---------- 视觉大模型 OCR（输出 Markdown，能还原标题/加粗/列表/代码块/引用块） ----------
@@ -558,10 +583,11 @@ const DEFAULT_UI_STATE = {
   winW: 1480,
   winH: 860,
   winMax: false,
-  mode: "bg-x99",        // 后台 WSL :99 输入，不抢焦点、不碰 Windows 剪贴板
-  speed: "natural",      // 打字节奏自然，兼顾速度与稳定性
-  autoSend: true,
-  autoCopy: false,       // 默认关闭旧式剪贴板抓取，回复走 SSE 自动同步
+  mode: "clipboard",     // 默认安全模式：仅改写并复制英文，不自动输入、不自动发送
+  speed: "slow",         // 打字节奏默认慢速（仅开启自动输入后生效）
+  autoSend: false,       // 默认关闭自动发送
+  autoCopy: false,       // 默认关闭自动抓取/点拷
+  a11yEnabled: false,    // 默认关闭 AT-SPI 自动直读
   bilingual: false,
   vncScaleMode: "scale",
   vpPref: "auto",
@@ -569,7 +595,7 @@ const DEFAULT_UI_STATE = {
   splitH: 50,
   splitV: 44,
   zhFont: 16.5,
-  replyMode: "off",      // 默认纯 SSE，不启用任何 :99 回复抓取引擎
+  replyMode: "off",      // 默认关闭任何 :99 回复抓取引擎
   theme: "system",       // 跟随系统明暗主题
   linkOpenMode: "wsl",   // 回复中的链接：wsl=WSL 美区浏览器（默认，无调试口）；wsl-cdp=WSL 美区浏览器 9333 调试模式
   prefVersion: 2,
@@ -1246,6 +1272,25 @@ function persistSessionCache(uuid) {
     writeJsonAtomic(SESSION_CACHE_PATH, { version: 1, savedAt: Date.now(), entries });
   } catch {}
 }
+function removeSessionCacheEntry(uuid) {
+  if (!uuid) return;
+  sessionMessagesCache.delete(uuid);
+  if (sessionCacheDb) {
+    try {
+      sessionCacheDb.prepare("DELETE FROM session_history WHERE uuid = ?").run(uuid);
+      return;
+    } catch (e) {
+      console.warn(`[session-cache] SQLite delete failed: ${e.message}`);
+    }
+  }
+  try {
+    const entries = {};
+    for (const [id, v] of sessionMessagesCache) {
+      if (isValidSessionMessagesData(v?.data)) entries[id] = { at: v.at || 0, data: v.data };
+    }
+    writeJsonAtomic(SESSION_CACHE_PATH, { version: 1, savedAt: Date.now(), entries });
+  } catch {}
+}
 loadSessionCache();
 
 function runWslCapture(scriptPath, args = [], timeoutMs = 25000) {
@@ -1275,6 +1320,23 @@ function parseLastJsonLine(text) {
 }
 
 async function fetchClaudeSnapshot(force = false) {
+  if (!a11yEnabled) {
+    const prev = sessionSnapshotCache;
+    return {
+      ok: true,
+      online: false,
+      a11yDisabled: true,
+      a11yEnabled: false,
+      ts: Date.now(),
+      error: null,
+      desktop: prev?.desktop || { running: false, x99_ok: false, active_title: null, windows: [] },
+      services: prev?.services || {},
+      quota: prev?.quota || { limited: null, ends_at: null },
+      account: prev?.account || null,
+      org: prev?.org || null,
+      conversations: prev?.conversations || [],
+    };
+  }
   const TTL = 2500;
   if (!force && sessionSnapshotCache && Date.now() - sessionSnapshotAt < TTL) return sessionSnapshotCache;
   if (sessionSnapshotInflight) return sessionSnapshotInflight;
@@ -1351,6 +1413,8 @@ async function buildSessionsPayload(force = false) {
     ok: !!snap?.ok,
     online: !!snap?.online,
     apiOk: !!snap?.ok,
+    a11yEnabled,
+    a11yDisabled: !a11yEnabled,
     ts: Date.now(),
     snapshotTs: snap?.ts || null,
     error: snap?.error || null,
@@ -1391,6 +1455,8 @@ async function buildLocalSessionsPayload() {
     online: !!snap?.online,
     apiOk: !!snap?.ok,
     localOnly: true,
+    a11yEnabled,
+    a11yDisabled: !a11yEnabled,
     ts: Date.now(),
     snapshotTs: snap?.ts || null,
     apiCheckedAt: sessionSnapshotAt,
@@ -1487,6 +1553,100 @@ function buildMessagesFromA11y(uuid, rawMessages, now = Date.now()) {
   return messages;
 }
 
+function normalizeSidebarHistory(raw) {
+  if (!raw || typeof raw !== "object") return { pinned: [], recents: [] };
+  const cleanList = (arr, limit) => (Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()).slice(0, limit) : []);
+  return {
+    pinned: cleanList(raw.pinned, 30),
+    recents: cleanList(raw.recents, 40),
+  };
+}
+
+function normalizeX99MetaFields(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const strOrNull = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const out = {};
+  if (raw.mode === "chat" || raw.mode === "code") out.mode = raw.mode;
+  else if (raw.mode === null) out.mode = null;
+  if ("folder" in raw) out.folder = strOrNull(raw.folder);
+  if ("model" in raw) out.model = strOrNull(raw.model);
+  if ("permissionMode" in raw || "permission_mode" in raw) out.permissionMode = strOrNull(raw.permissionMode ?? raw.permission_mode);
+  if ("account" in raw) out.account = strOrNull(raw.account);
+  if ("sidebar" in raw && raw.sidebar && typeof raw.sidebar === "object") out.sidebar = normalizeSidebarHistory(raw.sidebar);
+  return out;
+}
+
+let x99MetaCache = {
+  mode: null,
+  folder: null,
+  model: null,
+  permissionMode: null,
+  account: null,
+  sidebar: { pinned: [], recents: [] },
+  checkedAt: null,
+};
+let x99MetaInflight = null;
+
+function mergeX99MetaCache(raw, { authoritative = false } = {}) {
+  const patch = normalizeX99MetaFields(raw);
+  const next = { ...x99MetaCache };
+  for (const key of ["mode", "folder", "model", "permissionMode", "account"]) {
+    if (key in patch && (authoritative || patch[key] !== null)) next[key] = patch[key];
+  }
+  if (patch.sidebar) {
+    const hasItems = patch.sidebar.pinned.length > 0 || patch.sidebar.recents.length > 0;
+    if (authoritative || hasItems) next.sidebar = patch.sidebar;
+  }
+  if (authoritative || Object.keys(patch).length > 0) next.checkedAt = Date.now();
+  x99MetaCache = next;
+  return x99MetaCache;
+}
+
+const X99_META_PROBE_PY = [
+  "import sys,json,importlib.util",
+  "sys.path.insert(0,'/usr/local/bin')",
+  "s=importlib.util.spec_from_file_location('a11y','/usr/local/bin/x99-a11y.py')",
+  "m=importlib.util.module_from_spec(s)",
+  "s.loader.exec_module(m)",
+  "a=m.find_claude_app(2.0)",
+  "f=m.find_main_frame(a) if a else None",
+  "cb=m.find_control_rect('mode','chat') if f else None",
+  "kb=m.find_control_rect('mode','code') if f else None",
+  "mode='code' if (kb and kb.get('checked')) else ('chat' if (cb and cb.get('checked')) else None)",
+  "print(json.dumps({'ok':bool(f),'mode':mode,'folder':m.extract_active_folder(f) if f else None,'model':m.extract_active_model(f) if f else None,'permissionMode':m.extract_permission_mode(f) if f else None,'account':m.extract_account_label(f) if f else None,'sidebar':m.extract_sidebar_history(f) if f else {'pinned':[],'recents':[]}},ensure_ascii=False))",
+].join(";");
+
+function fetchX99Meta(force = false) {
+  if (!a11yEnabled) {
+    return Promise.resolve({ ok: true, a11yEnabled: false, a11yDisabled: true, ...x99MetaCache });
+  }
+  const TTL = 2500;
+  if (!force && x99MetaCache.checkedAt && Date.now() - x99MetaCache.checkedAt < TTL) {
+    return Promise.resolve({ ok: true, a11yEnabled: true, ...x99MetaCache });
+  }
+  if (x99MetaInflight) return x99MetaInflight;
+  x99MetaInflight = new Promise((resolve) => {
+    execFile(
+      "wsl.exe",
+      ["-d", "claude", "--", "env", "DISPLAY=:99", "python3", "-c", X99_META_PROBE_PY],
+      { windowsHide: true, timeout: 10000, maxBuffer: 2 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        const parsed = parseLastJsonLine(stdout);
+        if (parsed && parsed.ok) {
+          const merged = mergeX99MetaCache(parsed, { authoritative: true });
+          resolve({ ok: true, a11yEnabled: true, ...merged });
+        } else {
+          const errMsg = (stderr || err?.message || "AT-SPI 无法读取 :99 窗口元数据").trim();
+          resolve({ ok: false, a11yEnabled: true, error: errMsg, ...x99MetaCache });
+        }
+      }
+    );
+  }).finally(() => {
+    x99MetaInflight = null;
+  });
+  return x99MetaInflight;
+}
+
 function broadcastHistoryDelta(uuid, data, delta) {
   if (!data || !delta) return;
   broadcast("session_history_updated", {
@@ -1496,7 +1656,11 @@ function broadcastHistoryDelta(uuid, data, delta) {
     nameZh: data.nameZh || "",
     updated_at: data.updated_at || null,
     created_at: data.created_at || null,
+    folder: data.folder || null,
     model: data.model || null,
+    permissionMode: data.permissionMode || null,
+    account: data.account || null,
+    sidebar: data.sidebar || { pinned: [], recents: [] },
     message_count: (data.messages || []).length,
     delta: true,
     op: delta.op,
@@ -1518,6 +1682,8 @@ function applyA11yMessagesSnapshot(uuid, raw, opts = {}) {
   const hadData = !!(entry.data && Array.isArray(entry.data.messages));
   const hadStreaming = prevMessages.some((m) => m && m.streaming);
   const merged = mergeMessagesPreservingLocal(entry.data?.messages, messages);
+  const metaPatch = normalizeX99MetaFields(raw);
+  if (Object.keys(metaPatch).length > 0) mergeX99MetaCache(metaPatch);
   const data = {
     ok: true,
     uuid: raw.uuid || uuid,
@@ -1525,7 +1691,11 @@ function applyA11yMessagesSnapshot(uuid, raw, opts = {}) {
     nameZh: getCachedTitleTranslation(raw.name || conv?.name || entry.data?.name || "") || undefined,
     updated_at: raw.updated_at || null,
     created_at: raw.created_at || null,
-    model: raw.model || null,
+    folder: metaPatch.folder ?? entry.data?.folder ?? null,
+    model: metaPatch.model ?? entry.data?.model ?? null,
+    permissionMode: metaPatch.permissionMode ?? entry.data?.permissionMode ?? null,
+    account: metaPatch.account ?? entry.data?.account ?? null,
+    sidebar: metaPatch.sidebar ?? entry.data?.sidebar ?? { pinned: [], recents: [] },
     message_count: merged.length,
     messages: merged,
     source: "a11y",
@@ -1546,6 +1716,7 @@ function applyA11yMessagesSnapshot(uuid, raw, opts = {}) {
 }
 
 async function readSessionMessagesFromA11y(uuid, conv) {
+  if (!a11yEnabled) throw new Error("AT-SPI 直读已关闭，请在翻译菜单重新开启");
   const args = ["messages", "--uuid", uuid, "--wait", "8"];
   if (conv?.name) args.push("--title", conv.name);
   const r = await runWslCapture(WSL_A11Y_SCRIPT, args, 15000);
@@ -1588,6 +1759,8 @@ function applyStreamingPartialToSession(uuid, ev) {
     streaming: true,
   };
   merged[lastIdx] = streamMsg;
+  const streamMeta = normalizeX99MetaFields(ev);
+  if (Object.keys(streamMeta).length > 0) mergeX99MetaCache(streamMeta);
   const data = {
     ok: true,
     uuid: ev.uuid || uuid,
@@ -1595,7 +1768,11 @@ function applyStreamingPartialToSession(uuid, ev) {
     nameZh: entry.data?.nameZh || getCachedTitleTranslation(ev.name || entry.data?.name || "") || undefined,
     updated_at: entry.data?.updated_at || null,
     created_at: entry.data?.created_at || null,
-    model: entry.data?.model || null,
+    folder: streamMeta.folder ?? entry.data?.folder ?? null,
+    model: streamMeta.model ?? entry.data?.model ?? null,
+    permissionMode: streamMeta.permissionMode ?? entry.data?.permissionMode ?? null,
+    account: streamMeta.account ?? entry.data?.account ?? null,
+    sidebar: streamMeta.sidebar ?? entry.data?.sidebar ?? { pinned: [], recents: [] },
     message_count: merged.length,
     messages: merged,
     source: "a11y-stream",
@@ -1675,7 +1852,7 @@ function finishReplyWatch(state) {
   if (replyWatchState === state) replyWatchState = null;
 }
 function startActiveReplyWatch(uuid) {
-  if (replyMode === "off") return;
+  if (!a11yEnabled || replyMode === "off") return;
   if (!uuid) return;
   const entry = getOrCreateSessionMessageCache(uuid);
   const baseline = lastAssistantComparable(entry?.data);
@@ -1782,6 +1959,10 @@ function scheduleMessagesRefresh(uuid) {
 
 async function fetchSessionMessagesEnriched(uuid, force = false) {
   const entry = getOrCreateSessionMessageCache(uuid);
+  if (!a11yEnabled) {
+    if (isValidSessionMessagesData(entry.data)) return entry.data;
+    throw new Error("AT-SPI 直读已关闭，请在翻译菜单重新开启");
+  }
   if (!force && isValidSessionMessagesData(entry.data)) {
     // 回复获取已关闭：直接返回缓存，不后台刷新、不自动翻译，也不通过 SSE 推送新回复
     if (replyMode === "off") return entry.data;
@@ -1908,13 +2089,17 @@ function enqueueBackgroundWindowSwitch(conv, index, opts = {}) {
         const out = await performWindowSwitch(job.conv, job.index, job.opts);
         broadcast("session_switch_result", { ...out, background: true, ts: Date.now() });
         if (out.ok) {
+          if (!pendingWindowSwitch) setStatus("connected", `已切换到会话：${out.title || job.conv.name || ""}`);
           const entry = sessionMessagesCache.get(job.conv.uuid);
           if (entry?.data && !entry.refreshing && Date.now() - (entry.at || 0) > 2000) {
             scheduleMessagesRefresh(job.conv.uuid).catch(() => {});
           }
+        } else if (!pendingWindowSwitch) {
+          setStatus("error", `切换会话失败：${out.error || job.conv.name || ""}`);
         }
       } catch (e) {
         broadcast("session_switch_result", { ok: false, uuid: job.conv.uuid, title: job.conv.name, error: e.message, background: true, ts: Date.now() });
+        if (!pendingWindowSwitch) setStatus("error", `切换会话失败：${e.message}`);
       } finally {
         if (!pendingWindowSwitch) {
           activeWindowSwitchTargetUuid = null;
@@ -2050,17 +2235,19 @@ function writeClipboard(text) {
 // ---------- State ----------
 let sseClients = new Set();
 let conversation = loadHistory();
-let currentStatus = { state: "connected", detail: "仅监听 WSL 复制（0% CPU）· 按 Alt+R 可强制翻译当前剪贴板" };
+let currentStatus = { state: "paused", detail: "已关闭自动监听 · 按 Alt+R 可手动强制翻译当前剪贴板" };
 let lastClipboard = "";
 let ignoreNextClipboard = "";
-let autoWatch = true;
+let autoWatch = false; // 默认关闭剪贴板自动监听
 let wslOnly = true;
-let replyMode = "off"; // 与 :99 回复获取方式互斥：off（关闭，不自动获取回复）| sse（仅 SSE 自动同步）| auto-copy | vision | rapid+llm | rapid
-const VALID_REPLY_MODES = ["off", "sse", "auto-copy", "vision", "rapid+llm", "rapid"];
+let a11yEnabled = false; // 默认关闭 AT-SPI 自动直读
+let replyMode = "off"; // off | hybrid | a11y | auto-copy | ocr | (legacy: sse | vision | rapid+llm | rapid)
+const VALID_REPLY_MODES = ["off", "hybrid", "a11y", "auto-copy", "ocr", "sse", "vision", "rapid+llm", "rapid"];
 {
   const cfg = loadConfig();
   const savedMode = cfg?.uiState?.replyMode;
   if (VALID_REPLY_MODES.includes(savedMode)) replyMode = savedMode;
+  if (typeof cfg?.uiState?.a11yEnabled === "boolean") a11yEnabled = cfg.uiState.a11yEnabled;
 }
 
 // ---------- Global :99 Action Lock (3s acquire timeout) ----------
@@ -2069,6 +2256,9 @@ const X99_LOCKED_ROUTES = new Set([
   "/api/send",
   "/api/ocr-read",
   "/api/x99-new-chat",
+  "/api/x99-mode",
+  "/api/x99-rename",
+  "/api/x99-delete",
   "/api/paste-to-x99",
   "/api/x99-zoom",
   "/api/auto-copy-now",
@@ -3063,7 +3253,7 @@ function markSelfX99Clip(text, ttlMs = 18000) {
 }
 
 // ---------- Background Xvnc :99 Human-Like Typing (100% Isolated, NEVER Steals Windows Focus!) ----------
-async function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
+async function typeIntoBgX99(enText, speedMode = "slow", autoSend = false) {
   // Whitelist code blocks & long pasted chunks so XFixes does not echo-translate them
   markSelfX99Clip(enText, 90000);
   const parts = (enText || "").replace(/\r\n/g, "\n").split(/(```[\s\S]*?```)/g);
@@ -3109,7 +3299,7 @@ async function typeIntoBgX99(enText, speedMode = "natural", autoSend = true) {
 }
 
 // ---------- Native C# Win32 Human-Like Typing (EnumWindows + SetForegroundWindow + Hardware keybd_event) ----------
-function typeIntoWslClaude(enText, speedMode = "natural", autoSend = true) {
+function typeIntoWslClaude(enText, speedMode = "slow", autoSend = false) {
   return new Promise((resolve, reject) => {
     const delayMap = { slow: 65, natural: 38, fast: 20 };
     const baseDelay = String(delayMap[speedMode] || 38);
@@ -4385,6 +4575,52 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Zero-WSL live OCR: accepts a PNG canvas snapshot directly from the loopback noVNC iframe.
+  if (req.method === "POST" && url.pathname === "/api/live-ocr") {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    const MAX_LIVE_BODY = 24 * 1024 * 1024;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > MAX_LIVE_BODY) {
+        aborted = true;
+        res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "图像帧请求过大", items: [] }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", async () => {
+      if (aborted) return;
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        const dataUrl = typeof parsed.dataUrl === "string" ? parsed.dataUrl : "";
+        const commaIdx = dataUrl.indexOf(",");
+        if (!/^data:image\/png;base64,/i.test(dataUrl) || commaIdx < 0) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "仅接受 PNG dataUrl 图像帧", items: [] }));
+        }
+        const pngBuf = Buffer.from(dataUrl.slice(commaIdx + 1), "base64");
+        const frameW = Number(parsed.width) > 0 ? Number(parsed.width) : 1600;
+        const frameH = Number(parsed.height) > 0 ? Number(parsed.height) : 900;
+        if (!liveOcrInFlight) {
+          liveOcrInFlight = runLiveOcrFromBuffer(pngBuf, frameW, frameH).finally(() => { liveOcrInFlight = null; });
+        }
+        const data = await liveOcrInFlight;
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        return res.end(JSON.stringify({ ...data, source: "canvas" }));
+      } catch (e) {
+        console.warn("[live-ocr:canvas]", e.message);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        return res.end(JSON.stringify({ ok: false, error: e.message, items: liveOcrLast.items || [], ts: Date.now() }));
+      }
+    });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/translate-blocks") {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -4525,6 +4761,179 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(500, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: false, error: e.message }));
     }
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/x99-meta") {
+    try {
+      const force = url.searchParams.get("refresh") === "1" || url.searchParams.get("force") === "1";
+      const meta = await fetchX99Meta(force);
+      res.writeHead(meta.ok ? 200 : 502, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(JSON.stringify(meta));
+    } catch (e) {
+      res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ ok: false, error: e.message, ...x99MetaCache }));
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-mode") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsedBody = {};
+        try { parsedBody = JSON.parse(body || "{}"); } catch {}
+        const mode = String(parsedBody.mode || url.searchParams.get("mode") || "").trim().toLowerCase();
+        if (mode !== "chat" && mode !== "code") {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 chat 或 code" }));
+        }
+        if (!a11yEnabled) {
+          res.writeHead(409, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "AT-SPI 已关闭，无法定位并切换 :99 模式" }));
+        }
+        await waitForWindowSwitchIdle();
+        const result = await controlMode(mode);
+        if (!result || !result.ok) {
+          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: result?.error || "切换 :99 模式失败" }));
+        }
+        mergeX99MetaCache({ mode: result.mode || mode });
+        const meta = await fetchX99Meta(true);
+        broadcast("x99_meta_updated", { ok: true, ...meta, ts: Date.now() });
+        setStatus("connected", `已将 :99 Claude 切到 ${mode === "code" ? "Code" : "Chat"} 模式`);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({
+          ok: true,
+          mode: result.mode || mode,
+          method: result.method || null,
+          checked: result.checked ?? null,
+          meta,
+        }));
+      } catch (e) {
+        res.writeHead(isControlUnavailable(e) ? 502 : 500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-rename") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsedBody = {};
+        try { parsedBody = JSON.parse(body || "{}"); } catch {}
+        const uuid = String(parsedBody.uuid || "").trim();
+        const rawNewTitle = String(parsedBody.newTitle || "").replace(/\s+/g, " ").trim();
+        if (!rawNewTitle) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "新标题不能为空" }));
+        }
+        if (rawNewTitle.length > 120) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "新标题过长（最多 120 字符）" }));
+        }
+        if (!a11yEnabled) {
+          res.writeHead(409, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "AT-SPI 已关闭，无法重命名 :99 会话" }));
+        }
+        const conv = uuid ? findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid) : null;
+        const oldTitle = String(parsedBody.title || conv?.name || "").trim();
+        if (!oldTitle) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "缺少原会话标题" }));
+        }
+        const hasNonAscii = /[^\x20-\x7e]/.test(rawNewTitle);
+        let enTitle = rawNewTitle;
+        if (hasNonAscii) {
+          const cfg = loadConfig();
+          const translated = await translateToEnglishWithGeoGuard(rawNewTitle, cfg);
+          enTitle = String(translated || "").replace(/["'`\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+        }
+        if (!enTitle || /[\u4e00-\u9fff]/.test(enTitle) || /[^\x20-\x7e]/.test(enTitle)) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "标题改写为纯英文失败，已拦截以避免中文发往 :99" }));
+        }
+        await waitForWindowSwitchIdle();
+        const result = await controlRename({ title: oldTitle, newTitle: enTitle });
+        if (!result || !result.ok) {
+          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: result?.error || "重命名 :99 会话失败" }));
+        }
+        const finalTitle = result.title || enTitle;
+        const nameZh = hasNonAscii ? rawNewTitle : (getCachedTitleTranslation(finalTitle) || "");
+        if (hasNonAscii) saveTitleTranslation(finalTitle, rawNewTitle);
+        if (sessionSnapshotCache && Array.isArray(sessionSnapshotCache.conversations)) {
+          sessionSnapshotCache.conversations = sessionSnapshotCache.conversations.map((item) => {
+            if ((uuid && item.uuid === uuid) || item.name === oldTitle) {
+              return { ...item, name: finalTitle };
+            }
+            return item;
+          });
+        }
+        const entry = uuid ? sessionMessagesCache.get(uuid) : null;
+        if (entry?.data) {
+          entry.data.name = finalTitle;
+          entry.data.nameZh = nameZh || undefined;
+          persistSessionCache(uuid);
+        }
+        broadcast("session_renamed", { ok: true, uuid: uuid || conv?.uuid || null, oldTitle, title: finalTitle, nameZh, ts: Date.now() });
+        setStatus("connected", `已重命名 :99 会话：${nameZh || finalTitle}`);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, uuid: uuid || conv?.uuid || null, oldTitle, title: finalTitle, nameZh, verified: Boolean(result.verified) }));
+      } catch (e) {
+        res.writeHead(isControlUnavailable(e) ? 502 : 500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/x99-delete") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        let parsedBody = {};
+        try { parsedBody = JSON.parse(body || "{}"); } catch {}
+        const uuid = String(parsedBody.uuid || "").trim();
+        if (!a11yEnabled) {
+          res.writeHead(409, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "AT-SPI 已关闭，无法删除 :99 会话" }));
+        }
+        const conv = uuid ? findConversationByQuery(sessionSnapshotCache?.conversations || [], uuid) : null;
+        const targetTitle = String(parsedBody.title || conv?.name || "").trim();
+        if (!targetTitle) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "缺少待删除会话标题" }));
+        }
+        await waitForWindowSwitchIdle();
+        const result = await controlDelete({ title: targetTitle });
+        if (!result || !result.ok) {
+          res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: result?.error || "删除 :99 会话失败" }));
+        }
+        if (sessionSnapshotCache && Array.isArray(sessionSnapshotCache.conversations)) {
+          sessionSnapshotCache.conversations = sessionSnapshotCache.conversations.filter(
+            (item) => !(uuid && item.uuid === uuid) && item.name !== targetTitle
+          );
+        }
+        if (uuid) removeSessionCacheEntry(uuid);
+        else if (conv?.uuid) removeSessionCacheEntry(conv.uuid);
+        if (activeSessionUuid && (activeSessionUuid === uuid || activeSessionUuid === conv?.uuid)) {
+          activeSessionUuid = null;
+        }
+        broadcast("session_deleted", { ok: true, uuid: uuid || conv?.uuid || null, title: targetTitle, ts: Date.now() });
+        setStatus("connected", `已删除 :99 会话：${targetTitle}`);
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, deleted: true, uuid: uuid || conv?.uuid || null, title: targetTitle, confirmed: Boolean(result.confirmed) }));
+      } catch (e) {
+        res.writeHead(isControlUnavailable(e) ? 502 : 500, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/x99-new-chat") {
@@ -5146,7 +5555,7 @@ const server = http.createServer(async (req, res) => {
       Connection: "keep-alive",
     });
     res.write("retry: 2000\n\n");
-    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {}, activeSessionUuid })}\n\n`);
+    res.write(`event: init\ndata: ${JSON.stringify({ status: currentStatus, conversation, autoWatch, wslOnly, a11yEnabled, globalHotkeys: getGlobalHotkeys(), uiState: loadConfig().uiState || {}, activeSessionUuid })}\n\n`);
     sseClients.add(res);
     req.on("close", () => sseClients.delete(res));
     return;
@@ -5206,6 +5615,73 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
+  if (req.method === "GET" && url.pathname === "/api/a11y-mode") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    return res.end(JSON.stringify({ ok: true, enabled: a11yEnabled }));
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/a11y-mode") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        const parsed = JSON.parse(body || "{}");
+        if (typeof parsed.enabled !== "boolean") {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ ok: false, error: "enabled 必须是布尔值" }));
+        }
+        a11yEnabled = parsed.enabled;
+        if (!a11yEnabled) {
+          if (replyWatchState) finishReplyWatch(replyWatchState);
+          x99MetaCache = { ...x99MetaCache, mode: null };
+        }
+        const cfg = loadConfig();
+        cfg.uiState = { ...(cfg.uiState || {}), a11yEnabled };
+        writeJsonAtomic(CONFIG_PATH, cfg);
+        let restartRes = null;
+        try {
+          restartRes = await controlA11yRestart(a11yEnabled);
+        } catch (restartErr) {
+          restartRes = { ok: false, error: restartErr.message };
+        }
+        broadcast("a11y_mode", {
+          ok: true,
+          enabled: a11yEnabled,
+          restarted: Boolean(restartRes?.restarted),
+          flagPresent: typeof restartRes?.flagPresent === "boolean" ? restartRes.flagPresent : null,
+          ts: Date.now(),
+        });
+        setStatus(
+          restartRes?.ok === false ? "error" : "connected",
+          a11yEnabled
+            ? restartRes?.ok === false
+              ? `已开启 AT-SPI 读取，但重启 :99 Claude 失败：${restartRes.error}`
+              : restartRes?.restarted
+                ? "已开启 AT-SPI 并恢复 --force-renderer-accessibility 重启 :99 Claude"
+                : "已开启 AT-SPI 无障碍直读"
+            : restartRes?.ok === false
+              ? `已关闭 AT-SPI 读取，但重启 :99 Claude 失败：${restartRes.error}`
+              : restartRes?.restarted
+                ? "已关闭 AT-SPI 并去掉 --force-renderer-accessibility 重启 :99 Claude"
+                : "已关闭 AT-SPI 无障碍直读（仅保留点拷与译屏）"
+        );
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({
+          ok: true,
+          enabled: a11yEnabled,
+          restarted: Boolean(restartRes?.restarted),
+          flagPresent: typeof restartRes?.flagPresent === "boolean" ? restartRes.flagPresent : null,
+          restartError: restartRes?.ok === false ? (restartRes.error || "restart failed") : null,
+          pid: restartRes?.pid ?? null,
+        }));
+      } catch (e) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/reply-mode") {
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     return res.end(JSON.stringify({ ok: true, mode: replyMode, replyMode }));
@@ -5219,11 +5695,11 @@ const server = http.createServer(async (req, res) => {
         const { mode } = JSON.parse(body || "{}");
         if (!VALID_REPLY_MODES.includes(mode)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 off / sse / auto-copy / vision / rapid+llm / rapid" }));
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 off / hybrid / a11y / auto-copy / ocr / sse / vision / rapid+llm / rapid" }));
         }
         replyMode = mode;
-        if (replyMode !== "auto-copy") stopActiveAutoCopy();
-        if (replyMode === "off" && replyWatchState) finishReplyWatch(replyWatchState);
+        if (replyMode !== "auto-copy" && replyMode !== "hybrid") stopActiveAutoCopy();
+        if ((replyMode === "off" || replyMode === "ocr") && replyWatchState) finishReplyWatch(replyWatchState);
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), replyMode };
         writeJsonAtomic(CONFIG_PATH, cfg);
@@ -5329,8 +5805,8 @@ const server = http.createServer(async (req, res) => {
         const patch = JSON.parse(body || "{}");
         if (patch && typeof patch.replyMode === "string" && VALID_REPLY_MODES.includes(patch.replyMode)) {
           replyMode = patch.replyMode;
-          if (replyMode !== "auto-copy") stopActiveAutoCopy();
-          if (replyMode === "off" && replyWatchState) finishReplyWatch(replyWatchState);
+          if (replyMode !== "auto-copy" && replyMode !== "hybrid") stopActiveAutoCopy();
+          if ((replyMode === "off" || replyMode === "ocr") && replyWatchState) finishReplyWatch(replyWatchState);
         }
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), ...patch };
@@ -5388,7 +5864,7 @@ const server = http.createServer(async (req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", async () => {
       try {
-        const { text, mode = "bg-x99", speed = "natural", autoSend = true, autoCopy = true } = JSON.parse(body || "{}");
+        const { text, mode = "clipboard", speed = "slow", autoSend = false, autoCopy = false } = JSON.parse(body || "{}");
         if (!text || !text.trim()) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ ok: false, error: "内容不能为空" }));
@@ -5413,26 +5889,34 @@ const server = http.createServer(async (req, res) => {
             if (mode === "bg-x99") {
               setStatus("typing", "后台 :99 虚拟屏拟人逐字输入中（不抢前台键鼠）...");
               await typeIntoBgX99(enText, speed, autoSend);
-              if (autoSend && autoCopy && replyMode === "auto-copy") {
+              const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
+              if (autoSend && replyMode === "hybrid") {
+                if (watchUuid) startActiveReplyWatch(watchUuid);
+                if (autoCopy) triggerBgX99AutoCopy("wait");
+                setStatus("generating", "已发送！混合模式监听 AT-SPI 事件流并拟人点拷兜底...");
+              } else if (autoSend && autoCopy && replyMode === "auto-copy") {
                 setStatus("generating", "已发送！等 Claude 输出完毕后将自动拟人点击复制并译回中文...");
                 triggerBgX99AutoCopy("wait");
               } else {
-                const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
-                if (autoSend && replyMode !== "off" && watchUuid) startActiveReplyWatch(watchUuid);
+                if (autoSend && replyMode !== "off" && replyMode !== "ocr" && watchUuid) startActiveReplyWatch(watchUuid);
                 const replyHint = replyMode === "off"
                   ? "回复获取已关闭，不自动获取回复"
-                  : (replyMode === "sse" ? "SSE 会自动同步并翻译回复" : "左上角按当前「回复获取方式」读取回复");
+                  : replyMode === "ocr"
+                    ? "实时译屏会覆盖画面翻译"
+                    : replyMode === "a11y"
+                      ? "AT-SPI 直读会同步并翻译回复"
+                      : (replyMode === "sse" ? "SSE 会自动同步并翻译回复" : "左上角按当前「桌面翻译」模式读取回复");
                 setStatus("connected", autoSend ? `已后台无感输入并发送！${replyHint}` : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
               setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
               await typeIntoWslClaude(enText, speed, autoSend);
-              if (autoSend && replyMode !== "off") {
+              if (autoSend && replyMode !== "off" && replyMode !== "ocr") {
                 const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
                 if (watchUuid) startActiveReplyWatch(watchUuid);
               }
               setStatus("connected", autoSend
-                ? (replyMode === "off" ? "已拟人输入并发送！回复获取已关闭，不自动获取回复" : "已拟人输入并发送！右侧 SSE 会自动同步并翻译回复")
+                ? (replyMode === "off" || replyMode === "ocr" ? "已拟人输入并发送！未开启自动回填" : "已拟人输入并发送！右侧会自动同步并翻译回复")
                 : "已拟人输入到 Claude 输入框（未自动发送）");
             } else {
               ignoreNextClipboard = enText;

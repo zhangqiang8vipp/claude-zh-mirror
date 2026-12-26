@@ -205,6 +205,7 @@ function ChatPane() {
   const settings = useWorkbench((state) => state.settings)
   const toast = useWorkbench((state) => state.toast)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollFrameRef = useRef(0)
   const [pinned, setPinned] = useState(true)
   const sessionId = session?.id
   const messages = session?.messages || []
@@ -235,12 +236,26 @@ function ChatPane() {
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el || !pinned) return
-    if (virtualized) {
-      requestAnimationFrame(() => virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }))
-    } else {
-      el.scrollTop = el.scrollHeight
+    if (scrollFrameRef.current) return
+    // Coalesce auto-scroll to one layout pass per frame while tokens stream in.
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = 0
+      const node = scrollRef.current
+      if (!node || !pinned) return
+      if (virtualized) {
+        virtualizer.scrollToIndex(messages.length - 1, { align: 'end' })
+      } else {
+        node.scrollTop = node.scrollHeight
+      }
+    })
+  }, [messages, pinned, sessionId, virtualized, virtualizer])
+
+  useEffect(() => () => {
+    if (scrollFrameRef.current) {
+      cancelAnimationFrame(scrollFrameRef.current)
+      scrollFrameRef.current = 0
     }
-  }, [messages, pinned, sessionId])
+  }, [])
 
   function handleScroll() {
     const el = scrollRef.current

@@ -10,6 +10,9 @@ import {
   shouldTranslateIncoming,
   cleanOutput,
   segmentMarkdown,
+  splitMarkdownSegments,
+  joinMarkdownSegments,
+  translateMarkdownSegments,
 } from '../server/translate.mjs'
 
 async function tempConfig(data) {
@@ -70,4 +73,68 @@ test('unwraps a single fenced output and segments long Markdown', () => {
   assert.equal(cleanOutput('```text\nHello\n```'), 'Hello')
   const chunks = segmentMarkdown('a'.repeat(10) + '\n\n' + 'b'.repeat(10), 12)
   assert.equal(chunks.length, 2)
+})
+
+test('translates completed markdown paragraphs sequentially and reassembles without losing code or table structure', async () => {
+  const source = [
+    'Intro paragraph.',
+    '',
+    '```js',
+    'const answer = 42',
+    '```',
+    '',
+    '| Name | Value |',
+    '| --- | --- |',
+    '| alpha | one |',
+    '',
+    'Outro paragraph.',
+  ].join('\n')
+  assert.equal(joinMarkdownSegments(splitMarkdownSegments(source)), source)
+
+  const calls = []
+  const progress = []
+  const result = await translateMarkdownSegments(
+    source,
+    {
+      async incoming(text) {
+        calls.push(text)
+        if (text.startsWith('|')) {
+          // Simulate a model dropping a column: must be rejected and keep the English table.
+          return { translated: true, text: '| Name |\n| --- |\n| alpha |' }
+        }
+        return { translated: true, text: `[zh] ${text}` }
+      },
+    },
+    { onProgress: (snapshot) => progress.push(snapshot) },
+  )
+
+  assert.deepEqual(calls, [
+    'Intro paragraph.',
+    '| Name | Value |\n| --- | --- |\n| alpha | one |',
+    'Outro paragraph.',
+  ])
+  assert.equal(result.attempted, 3)
+  assert.equal(result.succeeded, 2)
+  assert.equal(result.failed, 1)
+  assert.match(result.failures[0], /table structure/)
+  assert.equal(
+    result.text,
+    [
+      '[zh] Intro paragraph.',
+      '',
+      '```js',
+      'const answer = 42',
+      '```',
+      '',
+      '| Name | Value |',
+      '| --- | --- |',
+      '| alpha | one |',
+      '',
+      '[zh] Outro paragraph.',
+    ].join('\n'),
+  )
+  // Every progress snapshot is the full reassembled message in source order, never a truncated tail.
+  assert.equal(progress.length, 3)
+  assert.ok(progress.every((snapshot) => snapshot.includes('```js\nconst answer = 42\n```')))
+  assert.equal(progress[progress.length - 1], result.text)
 })

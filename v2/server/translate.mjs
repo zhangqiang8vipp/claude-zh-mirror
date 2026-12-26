@@ -215,6 +215,127 @@ export function cleanOutput(value) {
   return text
 }
 
+/**
+ * Split Markdown into ordered, lossless segments. Fenced code blocks and tables stay atomic so
+ * callers can preserve them verbatim (code) or validate Markdown structure after translation (tables).
+ * Joining the returned segments with "\n" always reproduces the original text exactly.
+ */
+export function splitMarkdownSegments(text) {
+  const source = typeof text === 'string' ? text : ''
+  if (!source) return []
+  const lines = source.split('\n')
+  const segments = []
+  let prose = []
+  const flushProse = () => {
+    if (!prose.length) return
+    segments.push({ kind: 'text', text: prose.join('\n') })
+    prose = []
+  }
+
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    const fence = line.match(/^\s*(`{3,}|~{3,})/)
+    if (fence) {
+      flushProse()
+      const marker = fence[1][0]
+      const minLength = fence[1].length
+      const start = i
+      i += 1
+      while (i < lines.length) {
+        const close = lines[i].match(/^\s*(`{3,}|~{3,})\s*$/)
+        if (close && close[1][0] === marker && close[1].length >= minLength) {
+          i += 1
+          break
+        }
+        i += 1
+      }
+      segments.push({ kind: 'code', text: lines.slice(start, i).join('\n') })
+      continue
+    }
+    if (/^\s*\|/.test(line)) {
+      flushProse()
+      const start = i
+      while (i < lines.length && /^\s*\|/.test(lines[i])) i += 1
+      segments.push({ kind: 'table', text: lines.slice(start, i).join('\n') })
+      continue
+    }
+    if (line.trim() === '') {
+      flushProse()
+      const start = i
+      while (i < lines.length && lines[i].trim() === '') i += 1
+      segments.push({ kind: 'space', text: lines.slice(start, i).join('\n') })
+      continue
+    }
+    prose.push(line)
+    i += 1
+  }
+  flushProse()
+  return segments
+}
+
+export function joinMarkdownSegments(segments) {
+  return (segments || []).map((segment) => (typeof segment === 'string' ? segment : segment.text)).join('\n')
+}
+
+function tableShape(text) {
+  return text
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => (line.match(/(?<!\\)\|/g) || []).length)
+}
+
+export function isCompatibleTranslatedTable(source, translated) {
+  const sourceShape = tableShape(source)
+  const translatedShape = tableShape(translated)
+  return sourceShape.length === translatedShape.length && sourceShape.every((count, index) => count === translatedShape[index])
+}
+
+/**
+ * Translate a completed assistant message paragraph by paragraph, in order.
+ * Code blocks are preserved verbatim. Untranslated/failed segments keep the original English so
+ * progress snapshots never lose content; the final snapshot is fully reassembled in source order.
+ */
+export async function translateMarkdownSegments(text, translator, { onProgress } = {}) {
+  const segments = splitMarkdownSegments(text).map((segment) => ({ ...segment, text: segment.text }))
+  let assembled = joinMarkdownSegments(segments)
+  let attempted = 0
+  let succeeded = 0
+  const failures = []
+  const report = () => {
+    if (typeof onProgress === 'function') onProgress(assembled)
+  }
+
+  for (const segment of segments) {
+    if (segment.kind !== 'text' && segment.kind !== 'table') continue
+    if (!shouldTranslateIncoming(segment.text)) continue
+    attempted += 1
+    try {
+      const result = await translator.incoming(segment.text)
+      if (!result?.translated || !result.text) {
+        failures.push('empty translation')
+      } else if (segment.kind === 'table' && !isCompatibleTranslatedTable(segment.text, result.text)) {
+        failures.push('table structure changed')
+      } else {
+        segment.text = result.text
+        succeeded += 1
+      }
+    } catch (error) {
+      failures.push(error instanceof TranslationError ? (error.details || []).slice(0, 1).join('; ') || error.message : error?.message || String(error))
+    }
+    assembled = joinMarkdownSegments(segments)
+    report()
+  }
+
+  return {
+    text: succeeded > 0 ? assembled : null,
+    attempted,
+    succeeded,
+    failed: failures.length,
+    failures,
+  }
+}
+
 export function segmentMarkdown(text, maxChunk = 3000) {
   if (!text) return []
   if (text.length <= maxChunk) return [text]

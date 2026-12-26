@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
@@ -41,12 +41,12 @@ interface MessageItemProps {
   onToast: (message: string, kind?: 'info' | 'success' | 'error') => void
 }
 
-export function MessageItem({ message, displayMode, showThinking, onToast }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, displayMode, showThinking, onToast }: MessageItemProps) {
   if (message.role === 'user') {
     return <UserMessageView message={message} onToast={onToast} />
   }
   return <AssistantMessageView message={message} displayMode={displayMode} showThinking={showThinking} onToast={onToast} />
-}
+})
 
 function UserMessageView({ message, onToast }: { message: UserMessage; onToast: MessageItemProps['onToast'] }) {
   const [showEnglish, setShowEnglish] = useState(false)

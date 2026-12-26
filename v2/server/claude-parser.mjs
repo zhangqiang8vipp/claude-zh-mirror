@@ -12,6 +12,7 @@ export class ClaudeTurnParser {
     this.tools = []
     this.indexMap = new Map()
     this.currentThinkingBlocks = []
+    this.currentTextBlocks = []
     this.currentMessageBlockStart = 0
     this.sawStreamEvents = false
     this.sawText = false
@@ -38,7 +39,21 @@ export class ClaudeTurnParser {
     block = { type: 'text', text: '' }
     this.blocks.push(block)
     this.indexMap.set(index, block)
+    this.currentTextBlocks.push(block)
     return block
+  }
+
+  hasOtherNonEmptyText(block) {
+    return this.blocks.some((item) => item !== block && item.type === 'text' && Boolean(item.text))
+  }
+
+  appendTextDelta(block, index, deltaText, events) {
+    if (!deltaText) return
+    const wasEmpty = !block.text
+    const prefix = wasEmpty && this.hasOtherNonEmptyText(block) ? '\n\n' : ''
+    block.text += deltaText
+    this.sawText = true
+    events.push({ type: 'assistant.delta', messageId: this.messageId, index, text: `${prefix}${deltaText}` })
   }
 
   ensureThinkingBlock(index) {
@@ -102,6 +117,7 @@ export class ClaudeTurnParser {
       if (ev.type === 'message_start') {
         this.indexMap = new Map()
         this.currentThinkingBlocks = []
+        this.currentTextBlocks = []
         this.currentMessageBlockStart = this.blocks.length
         if (ev.message?.model) this.model = ev.message.model
         return events
@@ -112,8 +128,7 @@ export class ClaudeTurnParser {
         if (block.type === 'text') {
           const created = this.ensureTextBlock(index)
           if (typeof block.text === 'string' && block.text) {
-            created.text += block.text
-            events.push({ type: 'assistant.delta', messageId: this.messageId, index, text: block.text })
+            this.appendTextDelta(created, index, block.text, events)
           }
         } else if (block.type === 'thinking') {
           this.ensureThinkingBlock(index)
@@ -128,13 +143,13 @@ export class ClaudeTurnParser {
         const delta = ev.delta || {}
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
           const block = this.ensureTextBlock(index)
-          block.text += delta.text
-          this.sawText = true
-          events.push({ type: 'assistant.delta', messageId: this.messageId, index, text: delta.text })
+          this.appendTextDelta(block, index, delta.text, events)
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           const block = this.ensureThinkingBlock(index)
-          block.text += delta.thinking
-          events.push({ type: 'assistant.thinking', messageId: this.messageId, index, text: delta.thinking })
+          if (delta.thinking) {
+            block.text += delta.thinking
+            events.push({ type: 'assistant.thinking', messageId: this.messageId, index, text: delta.thinking })
+          }
         } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
           const mapped = this.indexMap.get(index)
           if (mapped?.__tool) {
@@ -214,6 +229,25 @@ export class ClaudeTurnParser {
             }
           }
         }
+        const textParts = content.filter((part) => part?.type === 'text' && typeof part.text === 'string')
+        textParts.forEach((part, index) => {
+          const full = part.text
+          let block = this.currentTextBlocks[index]
+          if (!block) {
+            block = { type: 'text', text: '' }
+            this.blocks.push(block)
+            this.currentTextBlocks[index] = block
+          }
+          const previous = block.text || ''
+          if (full === previous) return
+          if (full.startsWith(previous)) {
+            this.appendTextDelta(block, this.blocks.indexOf(block), full.slice(previous.length), events)
+          } else {
+            block.text = full
+            this.sawText = true
+            events.push({ type: 'assistant.text', messageId: this.messageId, text: this.text() })
+          }
+        })
         const thinkingParts = content.filter((part) => part?.type === 'thinking' && typeof part.thinking === 'string' && part.thinking)
         thinkingParts.forEach((part, index) => {
           const full = part.thinking
@@ -426,7 +460,7 @@ export class ClaudeTurnParser {
       textEn,
       textZh: null,
       translationStatus: 'pending',
-      blocks: this.blocks,
+      blocks: this.blocks.filter((block) => block.type !== 'thinking' || Boolean(block.text?.trim())),
       tools: this.tools.map(publicTool),
       usage: this.usage,
       modelUsage: this.modelUsage,

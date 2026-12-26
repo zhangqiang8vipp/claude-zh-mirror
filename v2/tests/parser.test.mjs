@@ -117,6 +117,37 @@ test('splits arbitrary chunks into JSONL lines', () => {
   assert.equal(second.rest, '')
 })
 
+test('backfills missing text from full assistant messages and separates multiple text blocks', () => {
+  const parser = new ClaudeTurnParser({ messageId: 'm-backfill', now: () => 11 })
+  const events = feedAll(parser, [
+    { type: 'stream_event', event: { type: 'message_start', message: { model: 'claude-test' } } },
+    { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'First' } } },
+    { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+    { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_9', name: 'Read', input: {} } } },
+    { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'First' }, { type: 'tool_use', id: 'toolu_9', name: 'Read', input: { file_path: '/tmp/x' } }, { type: 'text', text: 'Second' }] } },
+  ])
+  const deltas = events.filter((event) => event.type === 'assistant.delta').map((event) => event.text).join('')
+  assert.equal(deltas, 'First\n\nSecond')
+  const final = parser.finish({ exitCode: 0 }).find((event) => event.type === 'assistant.completed').message
+  assert.equal(final.textEn, 'First\n\nSecond')
+  assert.equal(final.blocks.some((block) => block.type === 'thinking'), false)
+})
+
+test('emits a full text snapshot when streamed text diverges from the final assistant message', () => {
+  const parser = new ClaudeTurnParser({ messageId: 'm-replace', now: () => 12 })
+  const events = feedAll(parser, [
+    { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Wrong' } } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Correct' }] } },
+  ])
+  const snapshot = events.find((event) => event.type === 'assistant.text')
+  assert.equal(snapshot.text, 'Correct')
+  const final = parser.finish({ exitCode: 0 }).find((event) => event.type === 'assistant.completed').message
+  assert.equal(final.textEn, 'Correct')
+})
+
 test('maps extended official SDK messages into telemetry events without losing tool progress', () => {
   const parser = new ClaudeTurnParser({ messageId: 'm-ext', now: () => 42 })
   const events = feedAll(parser, [

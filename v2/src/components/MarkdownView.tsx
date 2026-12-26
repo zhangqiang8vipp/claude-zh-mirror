@@ -60,7 +60,7 @@ export const MarkdownView = memo(function MarkdownView({ text, streaming = false
       <Streamdown
         mode={streaming ? 'streaming' : 'static'}
         parseIncompleteMarkdown
-        isAnimating={streaming}
+        isAnimating={false}
         plugins={plugins}
         controls={{ code: true, table: true, mermaid: true }}
         codeBlockMaxHeight={520}

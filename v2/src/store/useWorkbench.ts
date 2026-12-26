@@ -25,7 +25,55 @@ import type {
 let closeEvents: (() => void) | null = null
 let subscribedSession: string | null = null
 
+type PendingDelta = { sessionId: string; messageId: string; text: string }
+let pendingDelta: PendingDelta | null = null
+let pendingDeltaTimer: ReturnType<typeof setTimeout> | null = null
+
+function cancelPendingDelta() {
+  if (pendingDeltaTimer) {
+    clearTimeout(pendingDeltaTimer)
+    pendingDeltaTimer = null
+  }
+  pendingDelta = null
+}
+
+function flushPendingDeltas() {
+  if (pendingDeltaTimer) {
+    clearTimeout(pendingDeltaTimer)
+    pendingDeltaTimer = null
+  }
+  const pending = pendingDelta
+  pendingDelta = null
+  if (!pending || !pending.text) return
+  const state = useWorkbench.getState()
+  if (state.activeId !== pending.sessionId) return
+  const current = state.session
+  if (!current || current.id !== pending.sessionId) return
+  useWorkbench.setState({
+    session: updateAssistant(current, pending.messageId, (message) => ({
+      ...message,
+      textEn: `${message.textEn || ''}${pending.text}`,
+      status: 'streaming',
+      updatedAt: Date.now(),
+    })),
+  })
+}
+
+function queuePendingDelta(sessionId: string, messageId: string, text: string) {
+  if (!text) return
+  if (pendingDelta && (pendingDelta.sessionId !== sessionId || pendingDelta.messageId !== messageId)) {
+    flushPendingDeltas()
+  }
+  if (!pendingDelta) pendingDelta = { sessionId, messageId, text }
+  else pendingDelta.text += text
+  if (!pendingDeltaTimer) {
+    // Batch token deltas before touching React state so long replies stay responsive.
+    pendingDeltaTimer = setTimeout(flushPendingDeltas, 55)
+  }
+}
+
 function detachSessionEvents() {
+  cancelPendingDelta()
   closeEvents?.()
   closeEvents = null
 }
@@ -595,10 +643,20 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     const activeId = get().activeId
     if (!activeId) return
     if (event.sessionId && event.sessionId !== activeId && event.type !== 'settings.updated') return
+    if (event.type === 'assistant.delta') {
+      queuePendingDelta(activeId, String(event.messageId || ''), String(event.text || ''))
+      return
+    }
+    flushPendingDeltas()
     const current = get().session
     if (!current || current.id !== activeId) return
 
     switch (event.type) {
+      case 'session.snapshot': {
+        const snapshot = event.session as Session | undefined
+        if (snapshot?.id === activeId) set({ session: snapshot })
+        return
+      }
       case 'message.created': {
         const message = event.message as UserMessage | AssistantMessage
         if (!message?.id) return
@@ -607,14 +665,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         if (message.role === 'user') void get().refreshSessions()
         return
       }
-      case 'assistant.delta': {
-        const messageId = event.messageId as string
-        const text = String(event.text || '')
-        if (!text) return
+      case 'assistant.text': {
+        const messageId = String(event.messageId || '')
+        if (!messageId) return
         set({
           session: updateAssistant(current, messageId, (message) => ({
             ...message,
-            textEn: `${message.textEn || ''}${text}`,
+            textEn: String(event.text || ''),
             status: 'streaming',
             updatedAt: Date.now(),
           })),

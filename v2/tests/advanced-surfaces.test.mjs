@@ -138,14 +138,10 @@ test('rewindFiles resumes the session with checkpointing and proxies the SDK cal
   ])
 })
 
-test('streams translation chunks while the assistant is still generating', async () => {
+test('translates completed paragraphs in order without translating the live stream', async () => {
   const dataDir = await tempDir()
   const incomingCalls = []
-  let releaseFirstChunk = null
-  const firstChunkTranslated = new Promise((resolve) => {
-    releaseFirstChunk = resolve
-  })
-  let reachedFinalDeltas = false
+  let waitsDuringStreaming = 0
   const bridge = new ClaudeSdkBridge({
     spawnImpl: () => new FakeChild(),
     platform: 'linux',
@@ -154,8 +150,8 @@ test('streams translation chunks while the assistant is still generating', async
         yield { type: 'system', subtype: 'init', session_id: '44444444-4444-4444-8444-444444444444', model: 'claude-sonnet-5-6', cwd: '/tmp' }
         yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } }
         yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'First paragraph.\n\n' } } }
-        await Promise.race([firstChunkTranslated, new Promise((resolve) => setTimeout(resolve, 2000))])
-        reachedFinalDeltas = incomingCalls.length > 0
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        waitsDuringStreaming = incomingCalls.length
         yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Second paragraph.' } } }
         yield { type: 'result', subtype: 'success', session_id: '44444444-4444-4444-8444-444444444444', result: 'First paragraph.\n\nSecond paragraph.' }
       })(),
@@ -169,7 +165,6 @@ test('streams translation chunks while the assistant is still generating', async
     },
     async incoming(text) {
       incomingCalls.push(text)
-      if (text.includes('First paragraph')) releaseFirstChunk?.()
       return { translated: true, text: `[zh] ${text}` }
     },
   }
@@ -190,7 +185,7 @@ test('streams translation chunks while the assistant is still generating', async
       const value = current.data.session
       return value.messages.length >= 2 && value.status === 'idle' ? value : null
     })
-    assert.equal(reachedFinalDeltas, true)
+    assert.equal(waitsDuringStreaming, 0)
     assert.deepEqual(incomingCalls, ['First paragraph.', 'Second paragraph.'])
     const assistant = session.messages.find((message) => message.role === 'assistant')
     assert.equal(assistant.translationStatus, 'translated')

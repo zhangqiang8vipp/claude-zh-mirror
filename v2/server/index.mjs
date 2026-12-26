@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { DIST_DIR, ROOT_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
 import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS, normalizePermissionMode } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
-import { Translator, TranslationError, requiresOutgoingTranslation, takeStableMarkdownChunk } from './translate.mjs'
+import { Translator, TranslationError, requiresOutgoingTranslation, translateMarkdownSegments } from './translate.mjs'
 import { CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
 import {
   createClaudeBridge,
@@ -235,214 +235,77 @@ export async function createWorkbenchServer({
   }
 
   /**
-   * Incremental Markdown-aware translation for one streaming assistant turn.
-   * Stable paragraphs (outside unclosed code fences) are translated while the response is still
-   * streaming via translation.delta events; remaining text is completed on finalization.
+   * Translate a completed assistant message only. Streaming output is never sent to the translator:
+   * after the reply finishes, paragraphs/tables are translated in order and reassembled losslessly.
+   * Code fences stay verbatim; failed paragraphs keep the original English so the UI never loses text.
    */
-  function createStreamTranslator(session, placeholder) {
-    const enabled = settings.translateOutput !== false
-    const state = {
-      rawText: '',
-      cursor: 0,
-      translated: '',
-      anyTranslated: false,
-      queue: [],
-      pumping: null,
-      failed: false,
-      error: null,
-      finalized: false,
-    }
-
-    function syncPlaceholder() {
-      placeholder.textZh = state.translated || null
-      placeholder.translationStatus = state.anyTranslated ? 'translating' : 'pending'
-      placeholder.updatedAt = Date.now()
-    }
-
-    function appendPiece(piece) {
-      if (!piece) return
-      state.translated = state.translated ? `${state.translated}\n\n${piece}` : piece
-    }
-
-    function pump() {
-      if (state.pumping) return state.pumping
-      state.pumping = (async () => {
-        while (state.queue.length && !state.failed) {
-          const chunk = state.queue.shift()
-          try {
-            const result = await translatorImpl.incoming(chunk)
-            if (result.translated) {
-              appendPiece(result.text)
-              state.anyTranslated = true
-            } else {
-              appendPiece(chunk.trim())
-            }
-            syncPlaceholder()
-            emit(session.id, {
-              type: 'translation.delta',
-              sessionId: session.id,
-              messageId: placeholder.id,
-              textZh: state.translated,
-              status: 'translating',
-            })
-          } catch (error) {
-            state.failed = true
-            state.error = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error?.message || String(error)
-            state.queue.length = 0
-            log.warn?.('[translate] streaming chunk failed:', error?.message || error)
-            break
-          }
-        }
-      })().finally(() => {
-        state.pumping = null
-      })
-      return state.pumping
-    }
-
-    function drainStable() {
-      if (!enabled || state.finalized || state.failed) return
-      while (true) {
-        const next = takeStableMarkdownChunk(state.rawText, state.cursor)
-        if (!next) break
-        state.cursor = next.nextCursor
-        const chunk = next.chunk.trim()
-        if (chunk) state.queue.push(chunk)
-      }
-      if (state.queue.length) void pump()
-    }
-
-    function push(delta) {
-      if (state.finalized) return
-      const text = String(delta ?? '')
-      if (!text) return
-      state.rawText += text
-      drainStable()
-    }
-
-    async function settle(finalMessage, status, errorMessage) {
-      finalMessage.textZh = status === 'translated' ? state.translated || null : null
-      finalMessage.translationStatus = status
-      if (errorMessage) finalMessage.translationError = errorMessage
-      emit(session.id, {
-        type: 'translation.completed',
-        sessionId: session.id,
-        messageId: finalMessage.id,
-        textZh: finalMessage.textZh,
-        status,
-        error: errorMessage || null,
-      })
-      session.updatedAt = Date.now()
-      if (session.status === 'completed' || session.status === 'translating_output') session.status = 'idle'
-      store.persist()
-      emit(session.id, { type: 'session.status', sessionId: session.id, status: session.status })
-      emit(session.id, { type: 'message.updated', sessionId: session.id, message: finalMessage })
-    }
-
-    return {
-      push,
-      async finalize(finalMessage) {
-        if (state.finalized) return
-        state.finalized = true
-        if (!enabled || finalMessage.status !== 'completed' || !finalMessage.textEn) {
-          await settle(finalMessage, 'skipped')
-          return
-        }
-
-        finalMessage.textZh = state.translated || null
-        finalMessage.translationStatus = 'translating'
-        emit(session.id, { type: 'translation.started', sessionId: session.id, messageId: finalMessage.id })
-
-        try {
-          while (state.queue.length && !state.failed) await pump()
-          if (state.pumping) await state.pumping
-
-          if (!state.failed) {
-            if (state.rawText !== finalMessage.textEn) {
-              // Block layout differed from the streamed delta concatenation; translate the final text as a whole.
-              const whole = await translatorImpl.incoming(finalMessage.textEn)
-              if (whole.translated) {
-                state.translated = whole.text
-                state.anyTranslated = true
-              } else {
-                state.translated = ''
-              }
-            } else {
-              const tail = finalMessage.textEn.slice(state.cursor).trim()
-              if (tail) {
-                const result = await translatorImpl.incoming(tail)
-                if (result.translated) {
-                  appendPiece(result.text)
-                  state.anyTranslated = true
-                } else {
-                  appendPiece(tail)
-                }
-              }
-            }
-          }
-
-          if (state.failed) {
-            await settle(finalMessage, 'failed', state.error || '翻译服务暂不可用')
-          } else if (state.anyTranslated && state.translated) {
-            await settle(finalMessage, 'translated')
-          } else {
-            await settle(finalMessage, 'skipped')
-          }
-        } catch (error) {
-          const message = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error?.message || String(error)
-          log.warn?.('[translate] assistant translation failed:', message)
-          await settle(finalMessage, 'failed', message)
-        }
-      },
-    }
-  }
-
-  async function translateAssistantMessage(session, message) {
+  async function translateCompletedMessage(session, message) {
     if (message.status !== 'completed' || !message.textEn) {
       message.translationStatus = 'skipped'
-      return
+      return { skipped: true, attempted: 0, succeeded: 0, failed: 0, failures: [] }
     }
     if (settings.translateOutput === false) {
       message.translationStatus = 'skipped'
-      return
+      return { skipped: true, attempted: 0, succeeded: 0, failed: 0, failures: [] }
     }
     message.translationStatus = 'translating'
+    message.translationError = undefined
     session.updatedAt = Date.now()
     emit(session.id, { type: 'translation.started', sessionId: session.id, messageId: message.id })
     store.persist()
+    let outcome = { attempted: 0, succeeded: 0, failed: 0, failures: [] }
     try {
-      const result = await translatorImpl.incoming(message.textEn)
-      if (result.translated) {
-        message.textZh = result.text
+      outcome = await translateMarkdownSegments(message.textEn, translatorImpl, {
+        onProgress: (assembled) => {
+          message.textZh = assembled
+          message.updatedAt = Date.now()
+          emit(session.id, {
+            type: 'translation.delta',
+            sessionId: session.id,
+            messageId: message.id,
+            textZh: assembled,
+            status: 'translating',
+          })
+        },
+      })
+      if (outcome.succeeded > 0 && outcome.text) {
+        message.textZh = outcome.text
         message.translationStatus = 'translated'
+        if (outcome.failed > 0) {
+          message.translationError = `${outcome.failed}/${outcome.attempted} 段未翻译，已保留英文原文`
+        }
+      } else if (outcome.attempted > 0) {
+        message.textZh = null
+        message.translationStatus = 'failed'
+        message.translationError = outcome.failures.slice(0, 2).join('; ') || '翻译服务暂不可用'
       } else {
         message.textZh = null
         message.translationStatus = 'skipped'
       }
-      emit(session.id, {
-        type: 'translation.completed',
-        sessionId: session.id,
-        messageId: message.id,
-        textZh: message.textZh,
-        status: message.translationStatus,
-      })
     } catch (error) {
+      message.textZh = null
       message.translationStatus = 'failed'
-      message.translationError = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error.message
-      emit(session.id, {
-        type: 'translation.completed',
-        sessionId: session.id,
-        messageId: message.id,
-        textZh: null,
-        status: 'failed',
-        error: message.translationError,
-      })
-      log.warn?.('[translate] assistant translation failed:', error.message)
+      message.translationError = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error?.message || String(error)
+      log.warn?.('[translate] assistant translation failed:', message.translationError)
     }
+    emit(session.id, {
+      type: 'translation.completed',
+      sessionId: session.id,
+      messageId: message.id,
+      textZh: message.textZh || null,
+      status: message.translationStatus,
+      error: message.translationError || null,
+    })
     session.updatedAt = Date.now()
     if (session.status === 'completed' || session.status === 'translating_output') session.status = 'idle'
     store.persist()
     emit(session.id, { type: 'session.status', sessionId: session.id, status: session.status })
     emit(session.id, { type: 'message.updated', sessionId: session.id, message })
+    return outcome
+  }
+
+  async function translateAssistantMessage(session, message) {
+    return translateCompletedMessage(session, message)
   }
 
   async function startTurn(session, rawText) {
@@ -536,7 +399,39 @@ export async function createWorkbenchServer({
     const isResume = Boolean(session.claudeSessionId)
     const cliSessionId = isResume ? '' : crypto.randomUUID()
     const turn = { cancelled: false, run: null, assistantMessageId: assistantMessage.id }
-    const streamTranslator = createStreamTranslator(session, assistantMessage)
+    const deltaState = { pending: '', liveText: '', timer: null, flushedAt: 0 }
+    const flushDelta = () => {
+      if (deltaState.timer) {
+        clearTimeout(deltaState.timer)
+        deltaState.timer = null
+      }
+      const text = deltaState.pending
+      deltaState.pending = ''
+      if (!text) return
+      deltaState.flushedAt = Date.now()
+      assistantMessage.textEn = deltaState.liveText
+      assistantMessage.updatedAt = Date.now()
+      emit(session.id, { type: 'assistant.delta', sessionId: session.id, messageId: assistantMessage.id, text })
+    }
+    const queueDelta = (text) => {
+      if (!text) return
+      deltaState.liveText += text
+      deltaState.pending += text
+      assistantMessage.textEn = deltaState.liveText
+      if (!deltaState.timer) {
+        // Coalesce tiny token deltas (~70ms) to keep SSE traffic and Markdown re-renders smooth.
+        deltaState.timer = setTimeout(() => {
+          deltaState.timer = null
+          flushDelta()
+        }, 70)
+      }
+    }
+    const upsertLiveTool = (tool) => {
+      if (!tool?.id) return
+      const index = assistantMessage.tools.findIndex((item) => item.id === tool.id)
+      if (index >= 0) assistantMessage.tools[index] = tool
+      else assistantMessage.tools.push(tool)
+    }
     activeTurns.set(session.id, turn)
 
     const runPromise = bridgeImpl.runTurn({
@@ -554,8 +449,43 @@ export async function createWorkbenchServer({
       sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
       onEvent: (event) => {
         if (event.type === 'assistant.completed') return
-        if (event.type === 'assistant.delta') streamTranslator.push(event.text)
+        if (event.type === 'assistant.delta') {
+          queueDelta(event.text)
+          return
+        }
+        if (event.type === 'assistant.text') {
+          flushDelta()
+          deltaState.liveText = String(event.text || '')
+          assistantMessage.textEn = deltaState.liveText
+          assistantMessage.updatedAt = Date.now()
+          emit(session.id, { type: 'assistant.text', sessionId: session.id, messageId: assistantMessage.id, text: deltaState.liveText })
+          return
+        }
+        if (event.type === 'assistant.thinking') {
+          if (!event.text) return
+          assistantMessage.thinkingText = event.replace ? event.text : `${assistantMessage.thinkingText || ''}${event.text}`
+          emit(session.id, { ...event, sessionId: session.id })
+          return
+        }
+        if (event.type === 'thinking.tokens') return
+        if (event.type === 'tool.started' || event.type === 'tool.updated' || event.type === 'tool.completed') {
+          flushDelta()
+          upsertLiveTool(event.tool)
+          emit(session.id, { ...event, sessionId: session.id })
+          return
+        }
+        if (event.type === 'tool.progress') {
+          upsertLiveTool(event.tool)
+          if (!Array.isArray(assistantMessage.telemetry)) assistantMessage.telemetry = []
+          assistantMessage.telemetry.push(event)
+          if (assistantMessage.telemetry.length > MAX_TELEMETRY_EVENTS) {
+            assistantMessage.telemetry.splice(0, assistantMessage.telemetry.length - MAX_TELEMETRY_EVENTS)
+          }
+          emit(session.id, { ...event, sessionId: session.id })
+          return
+        }
         if (event.type === 'permission.request') {
+          flushDelta()
           if (!Array.isArray(assistantMessage.permissions)) assistantMessage.permissions = []
           assistantMessage.permissions.push({
             id: event.requestId,
@@ -581,6 +511,7 @@ export async function createWorkbenchServer({
           return
         }
         if (event.type === 'permission.resolved') {
+          flushDelta()
           const permission = (assistantMessage.permissions || []).find((item) => item.requestId === event.requestId)
           if (permission) {
             permission.status = event.behavior === 'allow' ? 'allowed' : 'denied'
@@ -620,6 +551,11 @@ export async function createWorkbenchServer({
     ;(async () => {
       try {
         const result = await runPromise.done
+        flushDelta()
+        if (deltaState.timer) {
+          clearTimeout(deltaState.timer)
+          deltaState.timer = null
+        }
         const index = session.messages.findIndex((message) => message.id === assistantMessage.id)
         const previous = index >= 0 ? session.messages[index] : null
         const finalMessage = result.message
@@ -644,7 +580,7 @@ export async function createWorkbenchServer({
         if (finalMessage.status === 'completed') {
           session.status = 'translating_output'
           emit(session.id, { type: 'session.status', sessionId: session.id, status: session.status })
-          await streamTranslator.finalize(finalMessage)
+          await translateCompletedMessage(session, finalMessage)
         } else {
           session.status = 'idle'
           session.updatedAt = Date.now()
@@ -665,6 +601,10 @@ export async function createWorkbenchServer({
         emit(session.id, { type: 'assistant.completed', sessionId: session.id, messageId: failed.id, message: failed })
         emit(session.id, { type: 'session.status', sessionId: session.id, status: 'idle' })
       } finally {
+        if (deltaState.timer) {
+          clearTimeout(deltaState.timer)
+          deltaState.timer = null
+        }
         activeTurns.delete(session.id)
       }
     })()
@@ -720,13 +660,16 @@ export async function createWorkbenchServer({
       'x-accel-buffering': 'no',
     })
     res.write(': connected\n\n')
+    // Always start from an authoritative session snapshot so reconnecting mid-turn never misses
+    // deltas, tool cards or translation progress that fell out of the recent-event ring.
+    const snapshot = store.getSession(sessionId)
+    if (snapshot) {
+      res.write(`event: message\ndata: ${JSON.stringify({ type: 'session.snapshot', sessionId, session: snapshot })}\n\n`)
+    }
     const send = (event) => {
       res.write(`id: ${event.id}\n`)
       res.write(`event: message\n`)
       res.write(`data: ${JSON.stringify(event)}\n\n`)
-    }
-    if (lastId > 0) {
-      for (const event of bus.eventsAfter(sessionId, lastId)) send(event)
     }
     const unsubscribe = bus.subscribe(sessionId, send)
     const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000)

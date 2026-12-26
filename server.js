@@ -3492,7 +3492,7 @@ let wslCdpChromeProc = null;
 function startWslKeepAlive() {
   if (process.platform !== "win32") return;
   const boot = () => {
-    wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", "sudo systemctl start mihomo claude-vnc claude-clip-sse 2>/dev/null; exec sleep infinity"], {
+    wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", "sudo systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null; exec sleep infinity"], {
       windowsHide: true,
       stdio: ["pipe", "ignore", "ignore"],
     });
@@ -5292,7 +5292,8 @@ const server = http.createServer(async (req, res) => {
     }
     initSteps.push(
       "sudo systemctl daemon-reload",
-      "sudo systemctl enable --now us-timezone us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || sudo systemctl restart us-killswitch mihomo claude-vnc claude-clip-sse claude-x99-control",
+      "sudo systemctl enable --now us-timezone us-killswitch mihomo 2>/dev/null || sudo systemctl restart us-killswitch mihomo",
+      "sudo systemctl start claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || true",
       "echo INIT_DONE"
     );
     const initCmd = initSteps.join(" && ");
@@ -5393,13 +5394,14 @@ const server = http.createServer(async (req, res) => {
         if (!wipe.ok) throw new Error("清理 / 重置 WSL 身份失败: " + (wipe.err || wipe.out || "").slice(0, 160));
         const newMachineId = ((wipe.out || "").match(/NEW_MACHINE_ID=([0-9a-f]+)/i) || [])[1] || "";
 
-        // 3) 重启 WSL 让新 hostname / machine-id / 新 keyring 生效（keepalive 与 systemd 会自动拉起服务）
+        // 3) 重启 WSL 让新 hostname / machine-id / 新 keyring 生效；桌面服务已改为按需启动，重启后显式拉起
         try { wslCdpChromeProc?.kill(); } catch {}
         try { wslNormalChromeProc?.kill(); } catch {}
         wslCdpChromeProc = null;
         wslNormalChromeProc = null;
         await runExecFile("wsl.exe", ["--terminate", "claude"], { timeout: 20000 });
         await new Promise((r) => setTimeout(r, 2500));
+        await runWslScript("sudo systemctl start mihomo us-killswitch claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || true", 15000);
         let ready = false;
         const deadline = Date.now() + 45000;
         while (Date.now() < deadline) {

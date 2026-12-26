@@ -327,7 +327,7 @@ dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
 
 - `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
 - `wsl.exe -d claude -- bash -c <脚本>` 经 Windows `execFile` 传参时，脚本里的嵌套双引号/正则反斜杠容易被二次转义导致 `syntax error near unexpected token`；env-check 里的本地巡检、三域 trace、DNS 探测统一改用 `runWslScript()`：脚本在 Node 侧 base64 编码后以 `echo <b64> | base64 -d | bash` 传入，彻底避开 Windows 命令行引号规则。
-- 搬迁后验证：`/api/env-check` 应 12/12 通过（第 11 项 CDP 调试桥：统一 9333，NAT 模式自动补 portproxy；第 12 项 WSL Chrome 指纹与 WebRTC：语言 en-US、时区纽约、0 中文字体、无公网泄漏、WebGL 可用、语音列表非空；若 9333 被 Windows 本机 Chrome 占用会提示「已自动避让到 19333」）。
+- 搬迁后验证：`/api/env-check` 核心体检应 8/8 通过（WSL、指纹、mihomo、Claude 出口、DNS 防泄漏、keyring、脚本、Windows）；VNC/剪贴板/控制 daemon、WSL Chrome 9333 调试桥和浏览器指纹/WebRTC 已拆到返回值的 `optional` 列表，属于按需服务，不计入核心通过数，可在 v2「环境 → 按需服务」里随时开启或关闭（开启 9333 后若被 Windows 本机 Chrome 占用会自动避让到 19333）。
 - 清理同 profile 旧 Chrome 时 `pkill -f` 的模式必须以 `/opt/google/chrome/chrome` 开头（如 `^/opt/google/chrome/chrome .*--user-data-dir=/home/claude/.config/chrome-cdp`），不能只写 `user-data-dir=...`，否则会匹配到命令行里同样带该字样的当前 bash 自身，导致启动脚本被自己杀掉。
 
 ---

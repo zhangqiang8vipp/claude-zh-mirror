@@ -29,6 +29,7 @@ const LEGACY_ACTIONS = new Map([
   ['ai-topic', '/api/ai-topic'],
   ['open-wsl-chrome', '/api/open-wsl-chrome'],
   ['env-check', '/api/env-check'],
+  ['close-wsl-chrome', '/api/close-wsl-chrome'],
   ['env-init', '/api/env-init'],
   ['device-reset', '/api/device-reset'],
 ])
@@ -92,7 +93,9 @@ export function createDesktopBridge({
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
-        env: { ...process.env },
+        // v2 owns the on-demand lifecycle of VNC / clipboard / control and the CDP bridge.
+        // A legacy process spawned only for core checks must not wake the desktop stack by itself.
+        env: { ...process.env, CLAUDE_ZH_NO_DESKTOP_AUTOSTART: '1' },
       })
       child.on?.('error', (error) => {
         log.warn?.(`[desktop-bridge] legacy server spawn failed: ${error.message}`)
@@ -148,6 +151,25 @@ export function createDesktopBridge({
     }
     legacyChild = null
     if (stopDesktop) stopWslServices()
+  }
+
+  async function doEnsureCore() {
+    const current = await pingLegacy()
+    if (current.ready) return { ...current, attempted: false }
+    startLegacyProcess()
+    const deadline = Date.now() + ensureTimeoutMs
+    let last = current
+    while (Date.now() < deadline) {
+      await sleep(pollIntervalMs)
+      last = await pingLegacy(1200)
+      if (last.ready) break
+    }
+    return { ...last, attempted: true }
+  }
+
+  /** Start only the lightweight legacy Node process for core checks; do not wake VNC / clipboard / control. */
+  function ensureCore() {
+    return doEnsureCore()
   }
 
   async function doEnsure() {
@@ -229,6 +251,16 @@ export function createDesktopBridge({
     return result
   }
 
+  /** Proxy without waking WSL desktop units (env-check, browser open/close, core checks). */
+  async function coreProxy(legacyPath, options = {}) {
+    let result = await legacyFetch(legacyPath, options)
+    if (result.data?.code === 'LEGACY_UNREACHABLE') {
+      const status = await ensureCore()
+      if (status.ready) result = await legacyFetch(legacyPath, options)
+    }
+    return result
+  }
+
   /** Relay the legacy /api/events SSE stream verbatim to a v2 HTTP response. */
   function relayEvents(req, res) {
     res.writeHead(200, {
@@ -297,7 +329,9 @@ export function createDesktopBridge({
     legacyBase,
     pingLegacy,
     ensureLegacy,
+    ensureCore,
     proxy,
+    coreProxy,
     relayEvents,
     actionPath,
     startWslServices,

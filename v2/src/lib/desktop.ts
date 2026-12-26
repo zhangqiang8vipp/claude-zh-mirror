@@ -69,6 +69,9 @@ export interface DesktopEnvItem {
   name: string
   ok: boolean
   detail: string
+  /** Present on optional/on-demand items: off = not started by choice, warn = started with issue. */
+  active?: boolean
+  state?: 'ok' | 'warn' | 'off'
 }
 
 export interface DesktopEnvReport {
@@ -76,6 +79,7 @@ export interface DesktopEnvReport {
   passed: number
   total: number
   items: DesktopEnvItem[]
+  optional?: DesktopEnvItem[]
 }
 
 export interface DesktopAiTopic {
@@ -353,6 +357,33 @@ export async function fetchDesktopAiTopic(): Promise<Required<Pick<DesktopAiTopi
     throw new Error(data?.error || '抓取 AI 热点失败')
   }
   return { ...data, zhPrompt: String(data.zhPrompt).trim() }
+}
+
+export async function closeWslChromeWindow() {
+  const data = await desktopRequest<{ ok?: boolean; error?: string }>(
+    '/api/desktop/action/close-wsl-chrome',
+    { method: 'POST', body: '{}' },
+    30_000,
+  )
+  if (!data || data.ok === false) throw new Error(data?.error || '关闭 WSL Chrome 失败')
+  return data
+}
+
+export async function setDesktopServices(action: 'start' | 'stop') {
+  const data = await desktopRequest<{
+    ok?: boolean
+    action?: string
+    error?: string
+    status?: { ready?: boolean; vncOk?: boolean; sseOk?: boolean; controlOk?: boolean }
+  }>(
+    '/api/desktop/services',
+    { method: 'POST', body: JSON.stringify({ action }) },
+    action === 'start' ? 25_000 : 12_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || (action === 'stop' ? '停止桌面服务超时' : '启动桌面服务超时'))
+  }
+  return data
 }
 
 export async function fetchDesktopEnvReport(): Promise<DesktopEnvReport> {

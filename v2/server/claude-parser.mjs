@@ -1,0 +1,378 @@
+/**
+ * Pure parser for `claude --print --output-format stream-json --include-partial-messages`.
+ * It turns the JSONL event stream into incremental workbench events and a final message shape.
+ * Keeping this module free of child_process/fs makes every branch fixture-testable.
+ */
+
+export class ClaudeTurnParser {
+  constructor({ messageId, now = () => Date.now() } = {}) {
+    this.messageId = messageId || 'msg'
+    this.now = now
+    this.blocks = []
+    this.tools = []
+    this.indexMap = new Map()
+    this.sawStreamEvents = false
+    this.sawText = false
+    this.sessionId = null
+    this.model = null
+    this.usage = null
+    this.costUsd = null
+    this.durationMs = null
+    this.resultText = ''
+    this.isError = false
+    this.finished = false
+    this.createdAt = this.now()
+  }
+
+  toolById(id) {
+    return this.tools.find((tool) => tool.id === id) || null
+  }
+
+  ensureTextBlock(index) {
+    let block = this.indexMap.get(index)
+    if (block && block.type === 'text') return block
+    block = { type: 'text', text: '' }
+    this.blocks.push(block)
+    this.indexMap.set(index, block)
+    return block
+  }
+
+  ensureThinkingBlock(index) {
+    let block = this.indexMap.get(index)
+    if (block && block.type === 'thinking') return block
+    block = { type: 'thinking', text: '' }
+    this.blocks.push(block)
+    this.indexMap.set(index, block)
+    return block
+  }
+
+  ensureTool(index, contentBlock = {}) {
+    const existing = this.indexMap.get(index)
+    if (existing && existing.type === 'tool_use') return existing
+    const tool = {
+      id: contentBlock.id || `tool_${index}_${this.now()}`,
+      name: contentBlock.name || 'tool',
+      input: contentBlock.input && typeof contentBlock.input === 'object' ? contentBlock.input : {},
+      partialJson: '',
+      status: 'running',
+      result: null,
+      isError: false,
+    }
+    this.tools.push(tool)
+    const block = { type: 'tool_use', toolId: tool.id }
+    this.blocks.push(block)
+    this.indexMap.set(index, { ...contentBlock, type: 'tool_use', __tool: true, tool })
+    return { ...contentBlock, type: 'tool_use', __tool: true, tool }
+  }
+
+  feed(obj) {
+    if (!obj || typeof obj !== 'object' || this.finished) return []
+
+    const events = []
+    const topType = obj.type
+
+    if (topType === 'system') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      if (obj.model) this.model = obj.model
+      if (obj.subtype === 'init') {
+        events.push({
+          type: 'claude.init',
+          messageId: this.messageId,
+          sessionId: this.sessionId,
+          model: this.model,
+          cwd: obj.cwd || null,
+        })
+      }
+      return events
+    }
+
+    if (topType === 'stream_event') {
+      this.sawStreamEvents = true
+      const ev = obj.event || {}
+      const index = typeof ev.index === 'number' ? ev.index : 0
+
+      if (ev.type === 'message_start') {
+        this.indexMap = new Map()
+        if (ev.message?.model) this.model = ev.message.model
+        return events
+      }
+
+      if (ev.type === 'content_block_start') {
+        const block = ev.content_block || {}
+        if (block.type === 'text') {
+          const created = this.ensureTextBlock(index)
+          if (typeof block.text === 'string' && block.text) {
+            created.text += block.text
+            events.push({ type: 'assistant.delta', messageId: this.messageId, index, text: block.text })
+          }
+        } else if (block.type === 'thinking') {
+          this.ensureThinkingBlock(index)
+        } else if (block.type === 'tool_use') {
+          const mapped = this.ensureTool(index, block)
+          events.push({ type: 'tool.started', messageId: this.messageId, tool: publicTool(mapped.tool) })
+        }
+        return events
+      }
+
+      if (ev.type === 'content_block_delta') {
+        const delta = ev.delta || {}
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          const block = this.ensureTextBlock(index)
+          block.text += delta.text
+          this.sawText = true
+          events.push({ type: 'assistant.delta', messageId: this.messageId, index, text: delta.text })
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          const block = this.ensureThinkingBlock(index)
+          block.text += delta.thinking
+          events.push({ type: 'assistant.thinking', messageId: this.messageId, index, text: delta.thinking })
+        } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          const mapped = this.indexMap.get(index)
+          if (mapped?.__tool) {
+            mapped.tool.partialJson += delta.partial_json
+          }
+        }
+        return events
+      }
+
+      if (ev.type === 'content_block_stop') {
+        const mapped = this.indexMap.get(index)
+        if (mapped?.__tool) {
+          const tool = mapped.tool
+          if (tool.partialJson.trim()) {
+            try {
+              const parsed = JSON.parse(tool.partialJson)
+              if (parsed && typeof parsed === 'object') tool.input = parsed
+            } catch {
+              // Keep the partial input visible instead of losing it.
+              tool.input = { _raw: tool.partialJson }
+            }
+          }
+          events.push({ type: 'tool.updated', messageId: this.messageId, tool: publicTool(tool) })
+        }
+        return events
+      }
+
+      return events
+    }
+
+    if (topType === 'assistant') {
+      const message = obj.message || {}
+      if (obj.session_id) this.sessionId = obj.session_id
+      if (message.model) this.model = message.model
+      if (message.usage) this.usage = message.usage
+      if (obj.error) {
+        this.isError = true
+        this.resultText = typeof obj.error === 'string' ? obj.error : obj.error?.message || 'Assistant error'
+      }
+
+      const content = Array.isArray(message.content) ? message.content : []
+      if (!this.sawStreamEvents) {
+        // Fallback path for CLI versions that omit partial stream events.
+        for (const part of content) {
+          if (part?.type === 'text' && typeof part.text === 'string') {
+            const block = { type: 'text', text: part.text }
+            this.blocks.push(block)
+            this.sawText = true
+            events.push({ type: 'assistant.delta', messageId: this.messageId, index: this.blocks.length - 1, text: part.text })
+          } else if (part?.type === 'thinking' && typeof part.thinking === 'string') {
+            this.blocks.push({ type: 'thinking', text: part.thinking })
+          } else if (part?.type === 'tool_use') {
+            const tool = {
+              id: part.id || `tool_${this.tools.length}`,
+              name: part.name || 'tool',
+              input: part.input && typeof part.input === 'object' ? part.input : {},
+              partialJson: '',
+              status: 'running',
+              result: null,
+              isError: false,
+            }
+            this.tools.push(tool)
+            this.blocks.push({ type: 'tool_use', toolId: tool.id })
+            events.push({ type: 'tool.started', messageId: this.messageId, tool: publicTool(tool) })
+          }
+        }
+      } else {
+        // Full assistant messages carry authoritative tool inputs; use them to fill any gaps.
+        for (const part of content) {
+          if (part?.type === 'tool_use' && part.id) {
+            const tool = this.toolById(part.id)
+            if (tool && part.input && typeof part.input === 'object') {
+              tool.input = part.input
+              events.push({ type: 'tool.updated', messageId: this.messageId, tool: publicTool(tool) })
+            }
+          }
+        }
+      }
+      return events
+    }
+
+    if (topType === 'user') {
+      const content = Array.isArray(obj.message?.content) ? obj.message.content : []
+      for (const part of content) {
+        if (part?.type !== 'tool_result') continue
+        const tool = this.toolById(part.tool_use_id)
+        if (!tool) continue
+        tool.status = part.is_error ? 'error' : 'done'
+        tool.isError = Boolean(part.is_error)
+        tool.result = normalizeContent(part.content)
+        events.push({ type: 'tool.completed', messageId: this.messageId, tool: publicTool(tool) })
+      }
+      return events
+    }
+
+    if (topType === 'result') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      this.usage = obj.usage || this.usage
+      this.costUsd = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null
+      this.durationMs = typeof obj.duration_ms === 'number' ? obj.duration_ms : null
+      this.isError = Boolean(obj.is_error) || (obj.subtype && obj.subtype !== 'success')
+      if (typeof obj.result === 'string') this.resultText = obj.result
+      if (types(obj).includes('error_during_execution')) this.isError = true
+      events.push({
+        type: 'result',
+        messageId: this.messageId,
+        sessionId: this.sessionId,
+        subtype: obj.subtype || null,
+        isError: this.isError,
+        result: this.resultText,
+        usage: this.usage,
+        costUsd: this.costUsd,
+        durationMs: this.durationMs,
+      })
+      return events
+    }
+
+    // Unknown event types are intentionally left to callers that want raw telemetry.
+    return events
+  }
+
+  finish({ exitCode = 0, stderr = '' } = {}) {
+    if (this.finished) return []
+    this.finished = true
+    const events = []
+
+    // If the CLI only emitted a result without assistant text, expose the result as a text block.
+    if (!this.sawText && this.resultText) {
+      const textBlock = this.blocks.find((block) => block.type === 'text')
+      if (textBlock) {
+        textBlock.text = this.resultText
+      } else {
+        this.blocks.push({ type: 'text', text: this.resultText })
+      }
+      this.sawText = true
+      events.push({ type: 'assistant.delta', messageId: this.messageId, index: this.blocks.length - 1, text: this.resultText })
+    }
+
+    // Mark lingering tools as failed so the UI does not spin forever.
+    for (const tool of this.tools) {
+      if (tool.status === 'running') {
+        tool.status = 'error'
+        tool.isError = true
+        tool.result = tool.result || 'Tool did not return a result.'
+        events.push({ type: 'tool.completed', messageId: this.messageId, tool: publicTool(tool) })
+      }
+    }
+
+    const message = this.toMessage({ exitCode, stderr })
+    events.push({
+      type: 'assistant.completed',
+      messageId: this.messageId,
+      message,
+    })
+    return events
+  }
+
+  text() {
+    return this.blocks
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n\n')
+      .trim()
+  }
+
+  toMessage({ exitCode = 0, stderr = '' } = {}) {
+    const textEn = this.text()
+    const failed = this.isError || exitCode !== 0 || (!this.sawText && !this.resultText)
+    return {
+      id: this.messageId,
+      role: 'assistant',
+      createdAt: this.createdAt,
+      updatedAt: this.now(),
+      status: failed ? 'error' : 'completed',
+      textEn,
+      textZh: null,
+      translationStatus: 'pending',
+      blocks: this.blocks,
+      tools: this.tools.map(publicTool),
+      usage: this.usage,
+      costUsd: this.costUsd,
+      durationMs: this.durationMs,
+      error: failed
+        ? this.isError
+          ? this.resultText || stderrTail(stderr) || 'Claude Code reported an error.'
+          : exitCode !== 0
+            ? stderrTail(stderr) || `Claude Code exited with code ${exitCode}.`
+            : 'Claude Code returned an empty response.'
+        : null,
+      claudeSessionId: this.sessionId,
+    }
+  }
+}
+
+function types(value) {
+  return Array.isArray(value?.errors)
+    ? value.errors.map((item) => (typeof item === 'string' ? item : item?.type || '')).filter(Boolean)
+    : []
+}
+
+export function publicTool(tool) {
+  const { partialJson, ...rest } = tool
+  return rest
+}
+
+export function normalizeContent(content) {
+  if (content == null) return ''
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part
+        if (part?.type === 'text' && typeof part.text === 'string') return part.text
+        if (part?.type === 'image') return '[image]'
+        try {
+          return JSON.stringify(part)
+        } catch {
+          return ''
+        }
+      })
+      .join('\n')
+  }
+  if (typeof content === 'object' && typeof content.content === 'string') return content.content
+  try {
+    return JSON.stringify(content)
+  } catch {
+    return ''
+  }
+}
+
+export function stderrTail(stderr, max = 600) {
+  const text = String(stderr || '').trim()
+  if (!text) return ''
+  return text.length <= max ? text : `…${text.slice(-max)}`
+}
+
+export function parseJsonLine(line) {
+  const trimmed = String(line || '').trim()
+  if (!trimmed) return null
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+}
+
+export function splitJsonLines(buffer) {
+  const lines = buffer.split(/\r?\n/)
+  const rest = lines.pop() ?? ''
+  return { lines, rest }
+}

@@ -1,0 +1,176 @@
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import crypto from 'node:crypto'
+import { DATA_DIR, ALLOWED_HOME, DEFAULT_DISTRO, DEFAULT_CLAUDE_BIN } from './paths.mjs'
+
+export const DEFAULT_SETTINGS = {
+  theme: 'system',
+  displayMode: 'zh', // zh | en | bilingual
+  translateInput: true,
+  translateOutput: true,
+  model: '',
+  permissionMode: 'acceptEdits',
+  distro: DEFAULT_DISTRO,
+  claudeBin: DEFAULT_CLAUDE_BIN,
+  defaultCwd: ALLOWED_HOME,
+  showThinking: false,
+}
+
+const STATE_VERSION = 2
+const MAX_SESSIONS = 200
+
+export function createId(prefix = 's') {
+  return `${prefix}_${crypto.randomUUID()}`
+}
+
+export class WorkbenchStore {
+  constructor({ dataDir = DATA_DIR, now = () => Date.now() } = {}) {
+    this.dataDir = dataDir
+    this.statePath = path.join(dataDir, 'state.json')
+    this.now = now
+    this.state = { version: STATE_VERSION, settings: { ...DEFAULT_SETTINGS }, sessions: [] }
+    this.saveChain = Promise.resolve()
+    this.loaded = false
+  }
+
+  async load() {
+    if (this.loaded) return this
+    await fsp.mkdir(this.dataDir, { recursive: true })
+    try {
+      const raw = await fsp.readFile(this.statePath, 'utf8')
+      const parsed = JSON.parse(raw)
+      if (parsed && parsed.version === STATE_VERSION) {
+        this.state.settings = { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) }
+        this.state.sessions = Array.isArray(parsed.sessions) ? parsed.sessions : []
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('[store] failed to read state:', error.message)
+    }
+    this.loaded = true
+    return this
+  }
+
+  get settings() {
+    return this.state.settings
+  }
+
+  updateSettings(patch) {
+    const allowed = Object.keys(DEFAULT_SETTINGS)
+    for (const key of allowed) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
+        const value = patch[key]
+        if (key === 'displayMode' && !['zh', 'en', 'bilingual'].includes(value)) continue
+        if (key === 'permissionMode' && !['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'].includes(value)) continue
+        if (typeof DEFAULT_SETTINGS[key] === 'boolean' && typeof value !== 'boolean') continue
+        if (typeof DEFAULT_SETTINGS[key] === 'string') {
+          if (typeof value !== 'string' || value.length > 500) continue
+        }
+        this.state.settings[key] = value
+      }
+    }
+    this.persist()
+    return this.state.settings
+  }
+
+  listSessions() {
+    return [...this.state.sessions]
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .map((session) => summarizeSession(session))
+  }
+
+  getSession(id) {
+    return this.state.sessions.find((session) => session.id === id) || null
+  }
+
+  createSession({ title, cwd, model, permissionMode } = {}) {
+    const now = this.now()
+    const session = {
+      id: createId('sess'),
+      title: sanitizeTitle(title) || 'New session',
+      createdAt: now,
+      updatedAt: now,
+      cwd: cwd || this.state.settings.defaultCwd || ALLOWED_HOME,
+      model: model ?? this.state.settings.model ?? '',
+      permissionMode: permissionMode || this.state.settings.permissionMode || 'acceptEdits',
+      claudeSessionId: null,
+      status: 'idle',
+      messages: [],
+    }
+    this.state.sessions.unshift(session)
+    if (this.state.sessions.length > MAX_SESSIONS) {
+      this.state.sessions.splice(MAX_SESSIONS)
+    }
+    this.persist()
+    return session
+  }
+
+  updateSession(id, patch) {
+    const session = this.getSession(id)
+    if (!session) return null
+    const allowed = ['title', 'cwd', 'model', 'permissionMode', 'status', 'claudeSessionId']
+    for (const key of allowed) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, key)) session[key] = patch[key]
+    }
+    session.updatedAt = this.now()
+    this.persist()
+    return session
+  }
+
+  deleteSession(id) {
+    const index = this.state.sessions.findIndex((session) => session.id === id)
+    if (index < 0) return false
+    this.state.sessions.splice(index, 1)
+    this.persist()
+    return true
+  }
+
+  persist() {
+    const snapshot = JSON.stringify(this.state)
+    this.saveChain = this.saveChain
+      .then(async () => {
+        await fsp.mkdir(this.dataDir, { recursive: true })
+        const tmp = `${this.statePath}.${process.pid}.tmp`
+        await fsp.writeFile(tmp, snapshot, 'utf8')
+        await fsp.rename(tmp, this.statePath)
+      })
+      .catch((error) => console.error('[store] persist failed:', error.message))
+    return this.saveChain
+  }
+
+  async flush() {
+    await this.saveChain
+    return this
+  }
+}
+
+export function summarizeSession(session) {
+  const last = session.messages?.[session.messages.length - 1]
+  return {
+    id: session.id,
+    title: session.title,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    cwd: session.cwd,
+    model: session.model,
+    permissionMode: session.permissionMode,
+    status: session.status,
+    messageCount: session.messages?.length || 0,
+    preview: previewOf(last),
+  }
+}
+
+function previewOf(message) {
+  if (!message) return ''
+  const text = message.textZh || message.textEn || message.text || ''
+  return text.replace(/[#>*`\n\r]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90)
+}
+
+export function sanitizeTitle(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\s+/g, ' ').trim().slice(0, 80)
+}
+
+export function makeDataDirForTests(prefix = 'claude-zh-v2-test-') {
+  return fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || '/tmp', prefix))
+}

@@ -1,0 +1,188 @@
+import { useMemo, useState } from 'react'
+import {
+  Activity,
+  Check,
+  Command,
+  Languages,
+  MessageSquareText,
+  Moon,
+  Plus,
+  Search,
+  Settings2,
+  Sun,
+  Trash2,
+  WifiOff,
+} from 'lucide-react'
+import { useWorkbench } from '../store/useWorkbench'
+import { cn, formatTime, shortModel } from '../lib/utils'
+
+export function Sidebar() {
+  const sessions = useWorkbench((state) => state.sessions)
+  const activeId = useWorkbench((state) => state.activeId)
+  const health = useWorkbench((state) => state.health)
+  const settings = useWorkbench((state) => state.settings)
+  const openSession = useWorkbench((state) => state.openSession)
+  const newSession = useWorkbench((state) => state.newSession)
+  const deleteSession = useWorkbench((state) => state.deleteSession)
+  const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const updateSettings = useWorkbench((state) => state.updateSettings)
+  const [query, setQuery] = useState('')
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return sessions
+    return sessions.filter((session) => `${session.title} ${session.preview || ''} ${session.cwd}`.toLowerCase().includes(q))
+  }, [sessions, query])
+
+  const claudeAvailable = health?.claude.available
+  const translationAvailable = health?.translation.available
+
+  async function handleNew() {
+    await newSession()
+  }
+
+  async function handleDelete(id: string, title: string) {
+    if (window.confirm(`删除会话“${title || 'New session'}”？本地记录将被移除，WSL 中的 Claude 会话文件不会受影响。`)) {
+      await deleteSession(id)
+    }
+  }
+
+  function toggleTheme() {
+    const next = settings?.theme === 'dark' ? 'light' : 'dark'
+    void updateSettings({ theme: next })
+  }
+
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-top">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            <span className="brand-mark-core">
+              <Command size={15} strokeWidth={2.2} />
+            </span>
+          </div>
+          <div className="brand-text">
+            <div className="brand-name">Claude ZH</div>
+            <div className="brand-version">2.0 · native bridge</div>
+          </div>
+        </div>
+
+        <button type="button" className="new-session-btn" onClick={() => void handleNew()}>
+          <span className="new-session-icon">
+            <Plus size={15} />
+          </span>
+          <span>新会话</span>
+          <kbd>Ctrl N</kbd>
+        </button>
+
+        <div className="sidebar-search">
+          <Search size={13} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索会话"
+            spellCheck={false}
+            aria-label="搜索会话"
+          />
+        </div>
+      </div>
+
+      <div className="sidebar-scroll">
+        <div className="sidebar-section-label">
+          <span>最近会话</span>
+          <span className="sidebar-count">{filtered.length}</span>
+        </div>
+        {filtered.length === 0 ? (
+          <div className="sidebar-empty">
+            {query ? '没有匹配的会话' : '还没有会话，点击上方新建。'}
+          </div>
+        ) : (
+          <div className="session-list">
+            {filtered.map((session) => {
+              const active = session.id === activeId
+              const running = ['running', 'translating_input', 'translating_output', 'cancelling'].includes(session.status)
+              return (
+                <div
+                  key={session.id}
+                  className={cn('session-item', active && 'is-active')}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void openSession(session.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') void openSession(session.id)
+                  }}
+                >
+                  <span className={cn('session-dot', running && 'is-running', session.status === 'error' && 'is-error')} />
+                  <div className="session-main">
+                    <div className="session-title-row">
+                      <span className="session-title">{session.title || 'New session'}</span>
+                      <span className="session-time">{formatTime(session.updatedAt)}</span>
+                    </div>
+                    <div className="session-preview">{session.preview || shortModel(session.model) || '新的对话'}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="session-delete"
+                    title="删除会话"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void handleDelete(session.id, session.title)
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="sidebar-bottom">
+        <div className="runtime-card">
+          <div className="runtime-row">
+            <span className={cn('runtime-dot', claudeAvailable ? 'is-ok' : 'is-down')} />
+            <span className="runtime-label">WSL Claude Code</span>
+            <span className="runtime-value">
+              {claudeAvailable ? health?.claude.version?.split(' ')[0] : health?.claude.error ? '不可用' : '检测中'}
+            </span>
+          </div>
+          <div className="runtime-row">
+            <span className={cn('runtime-dot', translationAvailable ? 'is-ok' : 'is-warn')} />
+            <span className="runtime-label">中文翻译引擎</span>
+            <span className="runtime-value">{translationAvailable ? '就绪' : '未配置'}</span>
+          </div>
+          <div className="runtime-note">
+            {claudeAvailable ? (
+              <>
+                <Check size={11} /> 原版 CLI 直连 · WSL 无服务
+              </>
+            ) : (
+              <>
+                <WifiOff size={11} /> 无法连接 WSL 发行版
+              </>
+            )}
+          </div>
+        </div>
+        <div className="sidebar-footer">
+          <button type="button" className="footer-btn" onClick={() => void openSettings()}>
+            <Settings2 size={14} />
+            <span>设置</span>
+          </button>
+          <button type="button" className="footer-btn" onClick={toggleTheme} title="切换明暗主题">
+            {settings?.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            <span>{settings?.theme === 'dark' ? '浅色' : '深色'}</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+
+  function openSettings() {
+    setSettingsOpen(true)
+  }
+}
+
+export function SidebarRailButton() {
+  return <MessageSquareText size={14} />
+}

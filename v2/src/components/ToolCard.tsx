@@ -1,0 +1,83 @@
+import { useState } from 'react'
+import {
+  Braces,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  FilePenLine,
+  FileText,
+  Globe,
+  LoaderCircle,
+  Search,
+  Terminal,
+  Wrench,
+} from 'lucide-react'
+import type { ToolCall } from '../types'
+import { cn, summarizeToolInput } from '../lib/utils'
+
+function ToolIcon({ name }: { name: string }) {
+  const lower = name.toLowerCase()
+  if (lower.includes('bash') || lower.includes('terminal')) return <Terminal size={14} />
+  if (lower.includes('read') || lower.includes('write')) return <FileText size={14} />
+  if (lower.includes('edit') || lower.includes('patch')) return <FilePenLine size={14} />
+  if (lower.includes('glob') || lower.includes('grep') || lower.includes('search')) return <Search size={14} />
+  if (lower.includes('web') || lower.includes('fetch')) return <Globe size={14} />
+  if (lower.includes('json')) return <Braces size={14} />
+  return <Wrench size={14} />
+}
+
+export function ToolCard({ tool }: { tool: ToolCall }) {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const summary = summarizeToolInput(tool.input)
+  const running = tool.status === 'running'
+  const failed = tool.status === 'error' || tool.isError
+
+  async function copyResult() {
+    try {
+      await navigator.clipboard.writeText(tool.result || JSON.stringify(tool.input, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    } catch {
+      // ignore
+    }
+  }
+
+  return (
+    <div className={cn('tool-card', failed && 'tool-card-error', open && 'tool-card-open')}>
+      <button type="button" className="tool-card-head" onClick={() => setOpen((value) => !value)}>
+        <span className={cn('tool-card-icon', running && 'tool-card-icon-running', failed && 'tool-card-icon-error')}>
+          {running ? <LoaderCircle size={14} className="animate-spin" /> : failed ? <CircleAlert size={14} /> : <ToolIcon name={tool.name} />}
+        </span>
+        <span className="tool-card-name">{tool.name}</span>
+        <span className="tool-card-summary">{summary || '无参数'}</span>
+        <span className={cn('tool-card-status', running && 'is-running', failed && 'is-failed')}>
+          {running ? '运行中' : failed ? '失败' : <Check size={13} />}
+        </span>
+        <ChevronDown size={14} className={cn('tool-card-chevron', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="tool-card-body">
+          <div className="tool-card-section">
+            <div className="tool-card-label">
+              <span>参数</span>
+              <button type="button" className="mini-link" onClick={copyResult}>
+                {copied ? '已复制' : '复制'}
+              </button>
+            </div>
+            <pre>{JSON.stringify(tool.input ?? {}, null, 2)}</pre>
+          </div>
+          {tool.result != null && (
+            <div className="tool-card-section">
+              <div className="tool-card-label">
+                <span>结果</span>
+                <span className="text-[10px] opacity-60">{tool.result.length} 字符</span>
+              </div>
+              <pre className={cn(failed && 'text-[var(--danger)]')}>{tool.result || '（空）'}</pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

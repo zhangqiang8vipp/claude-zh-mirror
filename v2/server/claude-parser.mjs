@@ -211,6 +211,7 @@ export class ClaudeTurnParser {
 
     if (topType === 'user') {
       const content = Array.isArray(obj.message?.content) ? obj.message.content : []
+      const resultMeta = obj.tool_use_result && typeof obj.tool_use_result === 'object' ? obj.tool_use_result : null
       for (const part of content) {
         if (part?.type !== 'tool_result') continue
         const tool = this.toolById(part.tool_use_id)
@@ -218,6 +219,17 @@ export class ClaudeTurnParser {
         tool.status = part.is_error ? 'error' : 'done'
         tool.isError = Boolean(part.is_error)
         tool.result = normalizeContent(part.content)
+        const patchSource = Array.isArray(part.structuredPatch)
+          ? part.structuredPatch
+          : Array.isArray(resultMeta?.structuredPatch)
+            ? resultMeta.structuredPatch
+            : null
+        if (patchSource) {
+          const normalized = normalizeStructuredPatch(patchSource)
+          if (normalized.length) tool.structuredPatch = normalized
+        }
+        const filePath = resultMeta?.filePath || part.filePath || tool.input?.file_path || tool.input?.path || null
+        if (filePath && !tool.filePath) tool.filePath = String(filePath)
         events.push({ type: 'tool.completed', messageId: this.messageId, tool: publicTool(tool) })
       }
       return events
@@ -533,6 +545,24 @@ function mapSystemMessage(obj) {
         ? { type: 'sdk.event', rawType: 'system', subtype: obj.subtype, payload: obj }
         : null
   }
+}
+
+export function normalizeStructuredPatch(raw) {
+  if (!Array.isArray(raw)) return []
+  const hunks = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const lines = Array.isArray(item.lines) ? item.lines.filter((line) => typeof line === 'string') : []
+    if (!lines.length) continue
+    hunks.push({
+      oldStart: Number.isFinite(Number(item.oldStart)) ? Number(item.oldStart) : 0,
+      oldLines: Number.isFinite(Number(item.oldLines)) ? Number(item.oldLines) : 0,
+      newStart: Number.isFinite(Number(item.newStart)) ? Number(item.newStart) : 0,
+      newLines: Number.isFinite(Number(item.newLines)) ? Number(item.newLines) : 0,
+      lines,
+    })
+  }
+  return hunks
 }
 
 export function publicTool(tool) {

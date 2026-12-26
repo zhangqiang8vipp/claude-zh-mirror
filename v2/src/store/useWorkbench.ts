@@ -86,6 +86,7 @@ interface WorkbenchState {
   loadSdkCapabilities: () => Promise<void>
   sdkControl: (action: string, args?: unknown[]) => Promise<{ ok: boolean; result?: unknown; deferred?: boolean; error?: string }>
   resolvePermission: (requestId: string, decision: PermissionDecision) => Promise<boolean>
+  rewindTurn: (messageId: string, dryRun: boolean) => Promise<{ ok: boolean; result?: import('../types').RewindFilesResult; error?: string }>
   setSidebarOpen: (open: boolean) => void
   loadFileTree: (path: string) => Promise<void>
   openFile: (path: string) => Promise<void>
@@ -521,6 +522,27 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  async rewindTurn(messageId, dryRun) {
+    const sessionId = get().activeId
+    if (!sessionId) return { ok: false, error: '没有活动会话' }
+    try {
+      const res = await api.rewindSession(sessionId, { userMessageId: messageId, dryRun })
+      if (!dryRun && res.message) {
+        set((state) => {
+          const current = state.session
+          if (!current || current.id !== sessionId) return state
+          return { session: replaceMessage(current, res.message!.id, res.message!) }
+        })
+      }
+      if (!dryRun) get().toast('已回滚文件改动', 'success')
+      return { ok: true, result: res.result }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '回滚失败'
+      if (!dryRun) get().toast(message, 'error')
+      return { ok: false, error: message }
+    }
+  },
+
   setSidebarOpen(open) {
     set({ sidebarOpen: open })
   },
@@ -715,6 +737,17 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
           session: updateAssistant(current, event.messageId as string, (message) => ({
             ...message,
             translationStatus: 'translating',
+          })),
+        })
+        return
+      }
+      case 'translation.delta': {
+        set({
+          session: updateAssistant(current, event.messageId as string, (message) => ({
+            ...message,
+            textZh: (event.textZh as string | null) ?? message.textZh,
+            translationStatus: 'translating',
+            updatedAt: Date.now(),
           })),
         })
         return

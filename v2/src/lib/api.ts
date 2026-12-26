@@ -1,8 +1,12 @@
 import type {
+  ClaudeSessionInfo,
+  ClaudeSessionMessage,
+  ClaudeUsageStats,
   FilePreview,
   FileTree,
   FolderEntry,
   FolderListing,
+  GitDiffResult,
   Health,
   ModelCatalogResponse,
   PermissionDecision,
@@ -58,6 +62,45 @@ export const api = {
   claudeModels: () => request<ModelCatalogResponse>('/api/claude/models'),
   claudeCommands: (cwd: string, refresh = false) =>
     request<SlashCommandsResponse>(`/api/claude/commands?cwd=${encodeURIComponent(cwd)}${refresh ? '&refresh=1' : ''}`),
+  claudeSessions: (params: { dir?: string; limit?: number; offset?: number } = {}) => {
+    const search = new URLSearchParams()
+    if (params.dir) search.set('dir', params.dir)
+    if (params.limit != null) search.set('limit', String(params.limit))
+    if (params.offset != null) search.set('offset', String(params.offset))
+    const qs = search.toString()
+    return request<{ ok: boolean; sessions: ClaudeSessionInfo[] }>(`/api/claude/sessions${qs ? `?${qs}` : ''}`)
+  },
+  claudeUsageStats: (recent = false) =>
+    request<{ ok: boolean; usage: ClaudeUsageStats }>(`/api/claude/sessions/usage${recent ? '?recent=1' : ''}`),
+  claudeSessionInfo: (sessionId: string, dir?: string) =>
+    request<{ ok: boolean; session: ClaudeSessionInfo | null }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}/info${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`,
+    ),
+  claudeSessionMessages: (sessionId: string, params: { dir?: string; limit?: number; offset?: number; includeSystemMessages?: boolean } = {}) => {
+    const search = new URLSearchParams()
+    if (params.dir) search.set('dir', params.dir)
+    if (params.limit != null) search.set('limit', String(params.limit))
+    if (params.offset != null) search.set('offset', String(params.offset))
+    if (params.includeSystemMessages) search.set('includeSystemMessages', '1')
+    const qs = search.toString()
+    return request<{ ok: boolean; messages: ClaudeSessionMessage[] }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ''}`,
+    )
+  },
+  claudeSessionAction: (
+    sessionId: string,
+    action: 'fork' | 'rename' | 'tag' | 'archive' | 'unarchive',
+    body: Record<string, unknown> = {},
+  ) =>
+    request<{ ok: boolean; sessionId?: string | null }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}/${action}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  deleteClaudeSession: (sessionId: string, dir?: string) =>
+    request<{ ok: boolean; deleted: boolean }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`,
+      { method: 'DELETE' },
+    ),
   settings: () => request<{ ok: boolean; settings: Settings; translation: Health['translation'] }>('/api/settings'),
   updateSettings: (patch: Partial<Settings>) =>
     request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
@@ -79,6 +122,11 @@ export const api = {
     ),
   cancel: (id: string) =>
     request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  rewindSession: (sessionId: string, input: { userMessageId?: string; userMessageUuid?: string; dryRun?: boolean }) =>
+    request<{ ok: boolean; dryRun: boolean; result: import('../types').RewindFilesResult; message?: import('../types').AssistantMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
   resolvePermission: (sessionId: string, requestId: string, decision: PermissionDecision) =>
     request<{ ok: boolean; result: unknown }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
@@ -109,6 +157,14 @@ export const api = {
     }),
   fileTree: (path: string) => request<{ ok: boolean } & FileTree>(`/api/files/tree?path=${encodeURIComponent(path)}`),
   readFile: (path: string) => request<{ ok: boolean } & FilePreview>(`/api/files/read?path=${encodeURIComponent(path)}`),
+  gitDiff: (params: { path?: string; sessionId?: string; scope?: string } = {}) => {
+    const search = new URLSearchParams()
+    if (params.path) search.set('path', params.path)
+    if (params.sessionId) search.set('sessionId', params.sessionId)
+    if (params.scope) search.set('scope', params.scope)
+    const qs = search.toString()
+    return request<GitDiffResult>(`/api/files/git-diff${qs ? `?${qs}` : ''}`)
+  },
   openExternalTerminal: (input: { sessionId?: string; cwd?: string }) =>
     request<{ ok: boolean; cwd: string; distro: string }>('/api/terminal/open', {
       method: 'POST',

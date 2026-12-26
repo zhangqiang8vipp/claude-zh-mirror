@@ -67,7 +67,7 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
   let controlQuery = null
 
   const sdkQueryImpl = ({ prompt, options }) => {
-    if (typeof prompt !== 'string') {
+    if (options.permissionMode === 'plan' && options.includePartialMessages === false) {
       controlQuery = makeControlQuery()
       capturedOptions = options
       return controlQuery
@@ -301,7 +301,12 @@ test('server protects leading slash commands and translates only their arguments
     spawnImpl: () => new FakeChild(),
     platform: 'linux',
     sdkQueryImpl: ({ prompt }) => {
-      prompts.push(prompt)
+      prompts.push(
+        (async () => {
+          for await (const message of prompt) return String(message?.message?.content ?? '')
+          return ''
+        })(),
+      )
       return (async function* () {
         yield { type: 'result', subtype: 'success', session_id: 'sdk-slash-1', result: 'OK' }
       })()
@@ -332,13 +337,13 @@ test('server protects leading slash commands and translates only their arguments
     assert.equal(sent.status, 202)
     await waitFor(() => prompts.length > 0)
     assert.deepEqual(translatedInputs, ['检查这个文件'])
-    assert.equal(prompts[0], '/code-review check this file')
+    assert.equal(await prompts[0], '/code-review check this file')
 
     const second = await post('/api/sessions', { cwd: '/tmp' })
     const plain = await post(`/api/sessions/${second.data.session.id}/messages`, { text: '/compact' })
     assert.equal(plain.status, 202)
     await waitFor(() => prompts.length > 1)
-    assert.equal(prompts[1], '/compact')
+    assert.equal(await prompts[1], '/compact')
     assert.deepEqual(translatedInputs, ['检查这个文件'])
   } finally {
     await app.stop()
@@ -352,7 +357,7 @@ test('server enriches models with SDK Fast mode support and forwards fastMode pe
     spawnImpl: () => new FakeChild(),
     platform: 'linux',
     sdkQueryImpl: ({ prompt, options }) => {
-      if (typeof prompt !== 'string') {
+      if (options.permissionMode === 'plan' && options.includePartialMessages === false) {
         return {
           async supportedModels() {
             return [

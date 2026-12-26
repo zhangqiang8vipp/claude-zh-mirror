@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, CircleAlert, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { Toaster } from 'sonner'
 import { useWorkbench } from './store/useWorkbench'
 import { Sidebar } from './components/Sidebar'
@@ -9,11 +10,12 @@ import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
 import { Composer } from './components/Composer'
 import { InspectorPanel } from './components/InspectorPanel'
-import { SettingsDialog } from './components/SettingsDialog'
-import { SdkDialog } from './components/SdkDialog'
-import { TerminalPanel } from './components/TerminalPanel'
-import { CommandPalette } from './components/CommandPalette'
 import { cn } from './lib/utils'
+
+const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
+const SdkDialog = lazy(() => import('./components/SdkDialog').then((module) => ({ default: module.SdkDialog })))
+const TerminalPanel = lazy(() => import('./components/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })))
 
 export default function App() {
   const booted = useWorkbench((state) => state.booted)
@@ -145,15 +147,19 @@ export default function App() {
                 className="app-panel-terminal"
                 style={{ overflow: 'hidden' }}
               >
-                <TerminalPanel onClose={() => setTerminalOpen(false)} />
+                <Suspense fallback={null}>
+                  <TerminalPanel onClose={() => setTerminalOpen(false)} />
+                </Suspense>
               </Panel>
             </>
           )}
         </Group>
       </main>
-      <SettingsDialog />
-      <SdkDialog />
-      <CommandPalette />
+      <Suspense fallback={null}>
+        <SettingsDialog />
+        <SdkDialog />
+        <CommandPalette />
+      </Suspense>
       <Toaster
         position="bottom-right"
         theme={theme === 'dark' ? 'dark' : 'light'}
@@ -182,18 +188,39 @@ function ChatPane() {
   const [pinned, setPinned] = useState(true)
   const sessionId = session?.id
   const messages = session?.messages || []
+  const virtualized = messages.length > 40
+  const virtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => {
+      const message = messages[index]
+      if (!message) return 160
+      if (message.role === 'user') return 92
+      return 180 + Math.min(8, Math.floor((message.textEn?.length || 0) / 600)) * 60
+    },
+    overscan: 5,
+    enabled: virtualized,
+  })
+  const virtualItems = virtualizer.getVirtualItems()
 
   useLayoutEffect(() => {
     setPinned(true)
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
+    if (virtualized && messages.length) {
+      requestAnimationFrame(() => virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }))
+    }
   }, [sessionId, messages.length === 0])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
     if (!el || !pinned) return
-    el.scrollTop = el.scrollHeight
-  }, [messages, pinned])
+    if (virtualized) {
+      requestAnimationFrame(() => virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }))
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [messages, pinned, sessionId])
 
   function handleScroll() {
     const el = scrollRef.current
@@ -206,7 +233,11 @@ function ChatPane() {
     const el = scrollRef.current
     if (!el) return
     setPinned(true)
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    if (virtualized && messages.length) {
+      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' })
+    } else {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
   }
 
   const isEmpty = messages.length === 0
@@ -220,16 +251,37 @@ function ChatPane() {
           {isEmpty ? (
             <EmptyState />
           ) : (
-            <div className="message-list">
-              {messages.map((message) => (
-                <MessageItem
-                  key={message.id}
-                  message={message}
-                  displayMode={settings?.displayMode || 'zh'}
-                  showThinking={settings?.showThinking || false}
-                  onToast={toast}
-                />
-              ))}
+            <div className={cn('message-list', virtualized && 'message-list-virtual')} style={virtualized ? { height: `${virtualizer.getTotalSize()}px` } : undefined}>
+              {virtualized
+                ? virtualItems.map((virtualRow) => {
+                    const message = messages[virtualRow.index]
+                    if (!message) return null
+                    return (
+                      <div
+                        key={message.id}
+                        data-index={virtualRow.index}
+                        ref={virtualizer.measureElement}
+                        className="virtual-message-row"
+                        style={{ transform: `translateY(${virtualRow.start}px)` }}
+                      >
+                        <MessageItem
+                          message={message}
+                          displayMode={settings?.displayMode || 'zh'}
+                          showThinking={settings?.showThinking || false}
+                          onToast={toast}
+                        />
+                      </div>
+                    )
+                  })
+                : messages.map((message) => (
+                    <MessageItem
+                      key={message.id}
+                      message={message}
+                      displayMode={settings?.displayMode || 'zh'}
+                      showThinking={settings?.showThinking || false}
+                      onToast={toast}
+                    />
+                  ))}
             </div>
           )}
         </div>

@@ -12,7 +12,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
-import type { ToolCall } from '../types'
+import type { ToolCall, ToolPatchHunk } from '../types'
 import { cn, summarizeToolInput } from '../lib/utils'
 import { extractToolDiffs } from '../lib/tool-diffs'
 import { DiffView } from './DiffView'
@@ -32,7 +32,10 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const summary = summarizeToolInput(tool.input)
-  const diffs = extractToolDiffs(tool.name, tool.input)
+  const structuredPatch = Array.isArray(tool.structuredPatch) && tool.structuredPatch.length ? tool.structuredPatch : null
+  const diffs = structuredPatch ? [] : extractToolDiffs(tool.name, tool.input)
+  const patchFile = tool.filePath || String(tool.input?.file_path || tool.input?.path || tool.input?.filePath || '文件改动')
+  const diffCount = structuredPatch ? structuredPatch.length : diffs.length
   const running = tool.status === 'running'
   const failed = tool.status === 'error' || tool.isError
   const elapsed = tool.progress?.elapsedSeconds != null ? `${Math.max(0, Math.floor(tool.progress.elapsedSeconds))}s` : ''
@@ -55,25 +58,42 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
         </span>
         <span className="tool-card-name">{tool.name}</span>
         <span className="tool-card-summary">{summary || '无参数'}</span>
-        {diffs.length > 0 && <span className="tool-card-diff-badge">{diffs.length > 1 ? `${diffs.length} 处 diff` : 'diff'}</span>}
+        {diffCount > 0 && (
+          <span className="tool-card-diff-badge">
+            {structuredPatch ? `patch · ${diffCount} 段` : diffCount > 1 ? `${diffCount} 处 diff` : 'diff'}
+          </span>
+        )}
         <span className={cn('tool-card-status', running && 'is-running', failed && 'is-failed')}>
           {running ? (elapsed ? `运行中 ${elapsed}` : '运行中') : failed ? '失败' : <Check size={13} />}
         </span>
         <ChevronDown size={14} className={cn('tool-card-chevron', open && 'rotate-180')} />
       </button>
-      {diffs.length > 0 && (
+      {structuredPatch ? (
         <div className="tool-diff-list">
-          {diffs.map((block) => (
-            <div key={block.key} className="tool-diff-block">
-              <div className="tool-diff-head">
-                <FilePenLine size={12} />
-                <span className="tool-diff-label">{block.label}</span>
-                <code title={block.filePath}>{block.filePath}</code>
-              </div>
-              <DiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
+          <div className="tool-diff-block">
+            <div className="tool-diff-head">
+              <FilePenLine size={12} />
+              <span className="tool-diff-label">官方 structuredPatch</span>
+              <code title={patchFile}>{patchFile}</code>
             </div>
-          ))}
+            <StructuredPatchView hunks={structuredPatch} />
+          </div>
         </div>
+      ) : (
+        diffs.length > 0 && (
+          <div className="tool-diff-list">
+            {diffs.map((block) => (
+              <div key={block.key} className="tool-diff-block">
+                <div className="tool-diff-head">
+                  <FilePenLine size={12} />
+                  <span className="tool-diff-label">{block.label}</span>
+                  <code title={block.filePath}>{block.filePath}</code>
+                </div>
+                <DiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
+              </div>
+            ))}
+          </div>
+        )
       )}
       {open && (
         <div className="tool-card-body">
@@ -97,6 +117,30 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+function StructuredPatchView({ hunks }: { hunks: ToolPatchHunk[] }) {
+  return (
+    <div className="patch-view">
+      {hunks.map((hunk, hunkIndex) => (
+        <div key={`${hunk.oldStart}-${hunk.newStart}-${hunkIndex}`} className="patch-hunk">
+          <div className="patch-hunk-head">
+            @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+          </div>
+          {hunk.lines.map((line, lineIndex) => {
+            const prefix = line[0]
+            const kind = prefix === '+' ? 'add' : prefix === '-' ? 'del' : prefix === '\\' ? 'meta' : 'ctx'
+            return (
+              <div key={lineIndex} className={`patch-line is-${kind}`}>
+                <span className="patch-prefix">{prefix === ' ' ? ' ' : prefix}</span>
+                <span className="patch-text">{line.slice(1) || ' '}</span>
+              </div>
+            )
+          })}
+        </div>
+      ))}
     </div>
   )
 }

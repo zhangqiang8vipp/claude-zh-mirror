@@ -233,3 +233,28 @@ export function segmentMarkdown(text, maxChunk = 3000) {
   if (current) chunks.push(current)
   return chunks
 }
+
+/**
+ * Return the next stable Markdown slice for incremental streaming translation.
+ * A slice ends at a paragraph boundary outside any unclosed fenced code block so translated
+ * Markdown stays balanced; incomplete trailing text is left for the next delta or finalization.
+ */
+export function takeStableMarkdownChunk(text, cursor = 0) {
+  const source = typeof text === 'string' ? text : ''
+  const start = Math.max(0, Math.min(Number(cursor) || 0, source.length))
+  const pending = source.slice(start)
+  if (!pending) return null
+  let searchFrom = 0
+  let safeEnd = -1
+  while (true) {
+    const pos = pending.indexOf('\n\n', searchFrom)
+    if (pos < 0) break
+    const end = pos + 2
+    const prefix = pending.slice(0, end)
+    const fences = (prefix.match(/^[ \t]*```/gm) || []).length
+    if (fences % 2 === 0) safeEnd = end
+    searchFrom = end
+  }
+  if (safeEnd <= 0) return null
+  return { chunk: pending.slice(0, safeEnd), nextCursor: start + safeEnd }
+}

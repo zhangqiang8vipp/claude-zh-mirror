@@ -1,5 +1,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import {
   ALLOWED_HOME,
   ALLOWED_PROJECTS,
@@ -11,6 +13,8 @@ import {
   toWslUnc,
 } from './paths.mjs'
 
+const execFileAsync = promisify(execFile)
+const MAX_GIT_DIFF_BYTES = 200_000
 const SKIP_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', 'dist', 'build'])
 const SKIP_SEARCH_NAMES = new Set([...SKIP_NAMES, 'colab-cli-venv', 'site-packages', 'include', 'snap'])
 const MAX_ENTRIES = 500
@@ -245,6 +249,85 @@ export class WorkspaceFiles {
    * Read Claude Code's own cached model catalog (the same catalog the CLI/SDK uses for /model).
    * Read-only from WSL: nothing is installed or modified in the distro.
    */
+  async _git(cwd, args, { timeout = 8000 } = {}) {
+    const { stdout } = await execFileAsync(
+      'wsl.exe',
+      ['-d', this.distro, '--', 'git', '-C', cwd, '--no-pager', ...args],
+      {
+        timeout,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat' },
+      },
+    )
+    return stdout
+  }
+
+  /** Read-only working tree summary + unified diff via WSL git (never writes to the workspace). */
+  async gitDiff(rawCwd, { scope = 'all' } = {}) {
+    const cwd = normalizePosix(rawCwd)
+    if (!cwd || !isSafeCwd(cwd)) {
+      throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
+    }
+    const mode = ['all', 'staged', 'unstaged'].includes(scope) ? scope : 'all'
+    try {
+      const toplevel = (await this._git(cwd, ['rev-parse', '--show-toplevel'])).trim()
+      if (!toplevel || !isSafeCwd(toplevel)) {
+        return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }
+      }
+      const [branchRaw, statusRaw] = await Promise.all([
+        this._git(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => ''),
+        this._git(toplevel, ['status', '--short', '--untracked-files=all']),
+      ])
+      const statusLines = statusRaw.split(/\r?\n/).filter(Boolean).slice(0, 400)
+      const untracked = statusLines.filter((line) => line.startsWith('??')).map((line) => line.slice(3)).slice(0, 100)
+      let diffArgs
+      if (mode === 'staged') diffArgs = ['diff', '--no-color', '--cached', '--']
+      else if (mode === 'unstaged') diffArgs = ['diff', '--no-color', '--']
+      else diffArgs = ['diff', '--no-color', 'HEAD', '--']
+      let diff = ''
+      try {
+        diff = await this._git(toplevel, diffArgs)
+      } catch (error) {
+        if (mode === 'all') {
+          // Unborn HEAD (repo without commits): compare index + worktree against the empty tree.
+          diff = await this._git(toplevel, ['diff', '--no-color', '--']).catch(() => '')
+        } else {
+          throw error
+        }
+      }
+      let truncated = false
+      if (Buffer.byteLength(diff, 'utf8') > MAX_GIT_DIFF_BYTES) {
+        diff = Buffer.from(diff, 'utf8').subarray(0, MAX_GIT_DIFF_BYTES).toString('utf8')
+        truncated = true
+      }
+      return {
+        isRepo: true,
+        cwd,
+        toplevel,
+        scope: mode,
+        branch: branchRaw.trim() || null,
+        diff,
+        status: statusLines,
+        untracked,
+        truncated,
+      }
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT' || error.killed) {
+        throw Object.assign(new Error('读取 git diff 超时'), { statusCode: 504 })
+      }
+      const stderr = String(error.stderr || error.message || '')
+      if (/not a git repository/i.test(stderr)) {
+        return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }
+      }
+      if (/ENOENT|not recognized|not found/i.test(stderr) && /wsl|git/i.test(stderr)) {
+        throw Object.assign(new Error(`WSL 中无法执行 git：${stderr.slice(0, 160)}`), { statusCode: 502 })
+      }
+      throw Object.assign(new Error(`读取 git 信息失败：${stderr.trim().slice(0, 240) || 'unknown error'}`), { statusCode: 502 })
+    }
+  }
+
   async readModelCatalog() {
     const dirUnc = toWslUnc(MODEL_CATALOG_DIR, this.distro)
     try {

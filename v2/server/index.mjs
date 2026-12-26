@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { DIST_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
 import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS, normalizePermissionMode } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
-import { Translator, TranslationError, requiresOutgoingTranslation } from './translate.mjs'
+import { Translator, TranslationError, requiresOutgoingTranslation, takeStableMarkdownChunk } from './translate.mjs'
 import { CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
 import {
   createClaudeBridge,
@@ -17,6 +17,7 @@ import {
 } from './claude-sdk-bridge.mjs'
 import { normalizeSdkOptions } from './sdk-options.mjs'
 import { WorkspaceFiles } from './files.mjs'
+import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -46,6 +47,7 @@ export async function createWorkbenchServer({
   translator,
   bridge,
   files,
+  claudeSessions,
   openTerminal = defaultOpenWslTerminal,
   terminal,
   distDir = DIST_DIR,
@@ -57,6 +59,7 @@ export async function createWorkbenchServer({
   let settings = store.settings
   const bridgeImpl = bridge || createClaudeBridge({ distro: settings.distro || DEFAULT_DISTRO, claudeBin: settings.claudeBin })
   const filesImpl = files || new WorkspaceFiles({ distro: settings.distro || DEFAULT_DISTRO })
+  const claudeSessionsImpl = claudeSessions || new ClaudeSessionManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const terminalImpl = terminal || createTerminalManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const activeTurns = new Map()
   const sseClients = new Set()
@@ -228,6 +231,168 @@ export async function createWorkbenchServer({
     if (title) session.title = title.length > 32 ? `${title.slice(0, 32)}…` : title
   }
 
+  /**
+   * Incremental Markdown-aware translation for one streaming assistant turn.
+   * Stable paragraphs (outside unclosed code fences) are translated while the response is still
+   * streaming via translation.delta events; remaining text is completed on finalization.
+   */
+  function createStreamTranslator(session, placeholder) {
+    const enabled = settings.translateOutput !== false
+    const state = {
+      rawText: '',
+      cursor: 0,
+      translated: '',
+      anyTranslated: false,
+      queue: [],
+      pumping: null,
+      failed: false,
+      error: null,
+      finalized: false,
+    }
+
+    function syncPlaceholder() {
+      placeholder.textZh = state.translated || null
+      placeholder.translationStatus = state.anyTranslated ? 'translating' : 'pending'
+      placeholder.updatedAt = Date.now()
+    }
+
+    function appendPiece(piece) {
+      if (!piece) return
+      state.translated = state.translated ? `${state.translated}\n\n${piece}` : piece
+    }
+
+    function pump() {
+      if (state.pumping) return state.pumping
+      state.pumping = (async () => {
+        while (state.queue.length && !state.failed) {
+          const chunk = state.queue.shift()
+          try {
+            const result = await translatorImpl.incoming(chunk)
+            if (result.translated) {
+              appendPiece(result.text)
+              state.anyTranslated = true
+            } else {
+              appendPiece(chunk.trim())
+            }
+            syncPlaceholder()
+            emit(session.id, {
+              type: 'translation.delta',
+              sessionId: session.id,
+              messageId: placeholder.id,
+              textZh: state.translated,
+              status: 'translating',
+            })
+          } catch (error) {
+            state.failed = true
+            state.error = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error?.message || String(error)
+            state.queue.length = 0
+            log.warn?.('[translate] streaming chunk failed:', error?.message || error)
+            break
+          }
+        }
+      })().finally(() => {
+        state.pumping = null
+      })
+      return state.pumping
+    }
+
+    function drainStable() {
+      if (!enabled || state.finalized || state.failed) return
+      while (true) {
+        const next = takeStableMarkdownChunk(state.rawText, state.cursor)
+        if (!next) break
+        state.cursor = next.nextCursor
+        const chunk = next.chunk.trim()
+        if (chunk) state.queue.push(chunk)
+      }
+      if (state.queue.length) void pump()
+    }
+
+    function push(delta) {
+      if (state.finalized) return
+      const text = String(delta ?? '')
+      if (!text) return
+      state.rawText += text
+      drainStable()
+    }
+
+    async function settle(finalMessage, status, errorMessage) {
+      finalMessage.textZh = status === 'translated' ? state.translated || null : null
+      finalMessage.translationStatus = status
+      if (errorMessage) finalMessage.translationError = errorMessage
+      emit(session.id, {
+        type: 'translation.completed',
+        sessionId: session.id,
+        messageId: finalMessage.id,
+        textZh: finalMessage.textZh,
+        status,
+        error: errorMessage || null,
+      })
+      session.updatedAt = Date.now()
+      if (session.status === 'completed' || session.status === 'translating_output') session.status = 'idle'
+      store.persist()
+      emit(session.id, { type: 'session.status', sessionId: session.id, status: session.status })
+      emit(session.id, { type: 'message.updated', sessionId: session.id, message: finalMessage })
+    }
+
+    return {
+      push,
+      async finalize(finalMessage) {
+        if (state.finalized) return
+        state.finalized = true
+        if (!enabled || finalMessage.status !== 'completed' || !finalMessage.textEn) {
+          await settle(finalMessage, 'skipped')
+          return
+        }
+
+        finalMessage.textZh = state.translated || null
+        finalMessage.translationStatus = 'translating'
+        emit(session.id, { type: 'translation.started', sessionId: session.id, messageId: finalMessage.id })
+
+        try {
+          while (state.queue.length && !state.failed) await pump()
+          if (state.pumping) await state.pumping
+
+          if (!state.failed) {
+            if (state.rawText !== finalMessage.textEn) {
+              // Block layout differed from the streamed delta concatenation; translate the final text as a whole.
+              const whole = await translatorImpl.incoming(finalMessage.textEn)
+              if (whole.translated) {
+                state.translated = whole.text
+                state.anyTranslated = true
+              } else {
+                state.translated = ''
+              }
+            } else {
+              const tail = finalMessage.textEn.slice(state.cursor).trim()
+              if (tail) {
+                const result = await translatorImpl.incoming(tail)
+                if (result.translated) {
+                  appendPiece(result.text)
+                  state.anyTranslated = true
+                } else {
+                  appendPiece(tail)
+                }
+              }
+            }
+          }
+
+          if (state.failed) {
+            await settle(finalMessage, 'failed', state.error || '翻译服务暂不可用')
+          } else if (state.anyTranslated && state.translated) {
+            await settle(finalMessage, 'translated')
+          } else {
+            await settle(finalMessage, 'skipped')
+          }
+        } catch (error) {
+          const message = error instanceof TranslationError ? (error.details || []).slice(0, 2).join('; ') : error?.message || String(error)
+          log.warn?.('[translate] assistant translation failed:', message)
+          await settle(finalMessage, 'failed', message)
+        }
+      },
+    }
+  }
+
   async function translateAssistantMessage(session, message) {
     if (message.status !== 'completed' || !message.textEn) {
       message.translationStatus = 'skipped'
@@ -327,6 +492,7 @@ export async function createWorkbenchServer({
     }
 
     const now = Date.now()
+    const userMessageUuid = crypto.randomUUID()
     const userMessage = {
       id: createId('msg'),
       role: 'user',
@@ -334,6 +500,7 @@ export async function createWorkbenchServer({
       textZh: text,
       textEn,
       translationStatus,
+      uuid: userMessageUuid,
     }
     const assistantMessage = {
       id: createId('msg'),
@@ -352,6 +519,7 @@ export async function createWorkbenchServer({
       costUsd: null,
       durationMs: null,
       error: null,
+      userMessageUuid,
     }
     session.messages.push(userMessage, assistantMessage)
     autoTitle(session, userMessage)
@@ -365,11 +533,13 @@ export async function createWorkbenchServer({
     const isResume = Boolean(session.claudeSessionId)
     const cliSessionId = isResume ? '' : crypto.randomUUID()
     const turn = { cancelled: false, run: null, assistantMessageId: assistantMessage.id }
+    const streamTranslator = createStreamTranslator(session, assistantMessage)
     activeTurns.set(session.id, turn)
 
     const runPromise = bridgeImpl.runTurn({
       prompt: textEn,
       messageId: assistantMessage.id,
+      userMessageUuid,
       cwd: session.cwd,
       model: session.model || '',
       effort: session.effort || settings.effort || 'high',
@@ -381,6 +551,7 @@ export async function createWorkbenchServer({
       sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
       onEvent: (event) => {
         if (event.type === 'assistant.completed') return
+        if (event.type === 'assistant.delta') streamTranslator.push(event.text)
         if (event.type === 'permission.request') {
           if (!Array.isArray(assistantMessage.permissions)) assistantMessage.permissions = []
           assistantMessage.permissions.push({
@@ -452,6 +623,9 @@ export async function createWorkbenchServer({
         if (previous) {
           finalMessage.permissions = previous.permissions || []
           finalMessage.telemetry = previous.telemetry || []
+          finalMessage.userMessageUuid = previous.userMessageUuid || userMessageUuid
+          finalMessage.textZh = previous.textZh || null
+          finalMessage.translationStatus = previous.translationStatus || 'pending'
         }
         if (index >= 0) session.messages[index] = finalMessage
         if (finalMessage.claudeSessionId) session.claudeSessionId = finalMessage.claudeSessionId
@@ -467,7 +641,7 @@ export async function createWorkbenchServer({
         if (finalMessage.status === 'completed') {
           session.status = 'translating_output'
           emit(session.id, { type: 'session.status', sessionId: session.id, status: session.status })
-          await translateAssistantMessage(session, finalMessage)
+          await streamTranslator.finalize(finalMessage)
         } else {
           session.status = 'idle'
           session.updatedAt = Date.now()
@@ -639,6 +813,82 @@ export async function createWorkbenchServer({
       }
     }
 
+    if (pathname === '/api/claude/sessions' && method === 'GET') {
+      const sessions = await claudeSessionsImpl.listSessions({
+        dir: url.searchParams.get('dir') || undefined,
+        limit: url.searchParams.get('limit') || 60,
+        offset: url.searchParams.get('offset') || 0,
+        includeWorktrees: url.searchParams.get('includeWorktrees') !== '0',
+        includeProgrammatic: url.searchParams.get('includeProgrammatic') !== '0',
+      })
+      return sendJson(res, 200, { ok: true, sessions })
+    }
+    if (pathname === '/api/claude/sessions/usage' && method === 'GET') {
+      const usage = await claudeSessionsImpl.readUsageStats({
+        recent: url.searchParams.get('recent') === '1',
+        entrypoint: url.searchParams.get('entrypoint') || undefined,
+        excludeInternal: url.searchParams.has('excludeInternal') ? url.searchParams.get('excludeInternal') === '1' : undefined,
+      })
+      return sendJson(res, 200, { ok: true, usage })
+    }
+    const claudeSessionActionMatch = pathname.match(/^\/api\/claude\/sessions\/([^/]+)\/(messages|fork|rename|tag|archive|unarchive|info)$/)
+    if (claudeSessionActionMatch) {
+      const cliSessionId = decodeURIComponent(claudeSessionActionMatch[1])
+      const action = claudeSessionActionMatch[2]
+      if (action === 'info' && method === 'GET') {
+        const session = await claudeSessionsImpl.getSessionInfo(cliSessionId, { dir: url.searchParams.get('dir') || undefined })
+        return sendJson(res, 200, { ok: true, session })
+      }
+      if (action === 'messages' && method === 'GET') {
+        const messages = await claudeSessionsImpl.getSessionMessages(cliSessionId, {
+          dir: url.searchParams.get('dir') || undefined,
+          limit: url.searchParams.get('limit') || 80,
+          offset: url.searchParams.get('offset') || 0,
+          includeSystemMessages: url.searchParams.get('includeSystemMessages') === '1',
+        })
+        return sendJson(res, 200, { ok: true, messages })
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        if (action === 'fork') {
+          const result = await claudeSessionsImpl.forkSession(cliSessionId, {
+            dir: body.dir,
+            upToMessageId: body.upToMessageId,
+            title: body.title,
+          })
+          return sendJson(res, 200, { ok: true, sessionId: result?.sessionId || null, result })
+        }
+        if (action === 'rename') {
+          const result = await claudeSessionsImpl.renameSession(cliSessionId, body.title, { dir: body.dir })
+          return sendJson(res, 200, { ok: true, ...result })
+        }
+        if (action === 'tag') {
+          const result = await claudeSessionsImpl.tagSession(cliSessionId, body.tag, { dir: body.dir })
+          return sendJson(res, 200, { ok: true, ...result })
+        }
+        if (action === 'archive') {
+          const result = await claudeSessionsImpl.archiveSession(cliSessionId, { dir: body.dir })
+          return sendJson(res, 200, { ok: true, ...result })
+        }
+        if (action === 'unarchive') {
+          const result = await claudeSessionsImpl.unarchiveSession(cliSessionId, { dir: body.dir })
+          return sendJson(res, 200, { ok: true, ...result })
+        }
+      }
+    }
+    const claudeSessionMatch = pathname.match(/^\/api\/claude\/sessions\/([^/]+)$/)
+    if (claudeSessionMatch) {
+      const cliSessionId = decodeURIComponent(claudeSessionMatch[1])
+      if (method === 'DELETE') {
+        const result = await claudeSessionsImpl.deleteSession(cliSessionId, { dir: url.searchParams.get('dir') || undefined })
+        return sendJson(res, 200, { ok: true, ...result })
+      }
+      if (method === 'GET') {
+        const session = await claudeSessionsImpl.getSessionInfo(cliSessionId, { dir: url.searchParams.get('dir') || undefined })
+        return sendJson(res, 200, { ok: true, session })
+      }
+    }
+
     if (pathname === '/api/terminal/open' && method === 'POST') {
       const body = await readJsonBody(req)
       const session = body.sessionId ? store.getSession(body.sessionId) : null
@@ -669,6 +919,7 @@ export async function createWorkbenchServer({
       settings = store.updateSettings(patch)
       bridgeImpl.updateConfig({ distro: settings.distro, claudeBin: settings.claudeBin })
       filesImpl.setDistro(settings.distro)
+      claudeSessionsImpl.setDistro?.(settings.distro)
       emit(null, { type: 'settings.updated', settings: publicSettings(settings) })
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings) })
     }
@@ -731,6 +982,22 @@ export async function createWorkbenchServer({
         }
         if (action === 'interrupt' && !active) {
           return sendJson(res, 200, { ok: true, interrupted: false })
+        }
+        if (action === 'rewindFiles' && !active) {
+          if (!session) return sendJson(res, 400, { ok: false, error: 'rewindFiles 需要选择带 Claude 会话历史的工作台会话。' })
+          if (!session.claudeSessionId) return sendJson(res, 400, { ok: false, error: '当前工作台会话还没有 Claude 会话 ID，无法回滚。' })
+          if (typeof bridgeImpl.rewindFiles !== 'function') return sendJson(res, 501, { ok: false, error: 'SDK controls require the official Agent SDK bridge.' })
+          const uuid = String(args[0] || '')
+          const options = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] : {}
+          result = await bridgeImpl.rewindFiles({
+            cwd: session.cwd,
+            sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
+            sessionId: session.claudeSessionId,
+            userMessageUuid: uuid,
+            dryRun: Boolean(options.dryRun),
+          })
+          emit(session.id, { type: 'session.updated', session })
+          return sendJson(res, 200, { ok: true, action, result, session })
         }
 
         let result
@@ -846,6 +1113,59 @@ export async function createWorkbenchServer({
       return sendJson(res, 202, { ok: true, ...started })
     }
 
+    const rewindMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/rewind$/)
+    if (rewindMatch && method === 'POST') {
+      const session = store.getSession(rewindMatch[1])
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
+      if (activeTurns.has(session.id)) return sendJson(res, 409, { ok: false, error: '当前会话还在执行，请先停止或等待本轮完成后再回滚。' })
+      if (!session.claudeSessionId) return sendJson(res, 400, { ok: false, error: '当前会话还没有 Claude 会话 ID，无法回滚。' })
+      if (typeof bridgeImpl.rewindFiles !== 'function') {
+        return sendJson(res, 501, { ok: false, error: '当前桥接通道不支持 SDK 文件检查点回滚。' })
+      }
+      const body = await readJsonBody(req)
+      const dryRun = Boolean(body.dryRun)
+      let targetMessage = null
+      let userMessageUuid = typeof body.userMessageUuid === 'string' ? body.userMessageUuid.trim() : ''
+      if (body.userMessageId) {
+        const found = session.messages.find((message) => message.id === String(body.userMessageId))
+        if (found?.role === 'user' && found.uuid) userMessageUuid = found.uuid
+        if (found?.role === 'assistant' && found.userMessageUuid) userMessageUuid = found.userMessageUuid
+        targetMessage = found || null
+      }
+      if (!userMessageUuid && targetMessage?.role === 'user' && targetMessage.uuid) userMessageUuid = targetMessage.uuid
+      if (!userMessageUuid) return sendJson(res, 400, { ok: false, error: '缺少要回滚到的用户消息 UUID。' })
+
+      const owner = session.messages.find((message) => message.role === 'assistant' && message.userMessageUuid === userMessageUuid) || null
+      const assistantTarget = targetMessage?.role === 'assistant' ? targetMessage : owner
+      try {
+        const result = await bridgeImpl.rewindFiles({
+          cwd: session.cwd,
+          sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
+          sessionId: session.claudeSessionId,
+          userMessageUuid,
+          dryRun,
+        })
+        if (!result?.canRewind) {
+          return sendJson(res, 409, { ok: false, error: result?.error || '没有可用的文件检查点，或检查点已被清理。', result })
+        }
+        if (!dryRun && assistantTarget) {
+          assistantTarget.rewind = {
+            status: 'rewound',
+            at: Date.now(),
+            filesChanged: Array.isArray(result.filesChanged) ? result.filesChanged : [],
+            insertions: Number(result.insertions || 0),
+            deletions: Number(result.deletions || 0),
+          }
+          session.updatedAt = Date.now()
+          store.persist()
+          emit(session.id, { type: 'message.updated', sessionId: session.id, message: assistantTarget })
+        }
+        return sendJson(res, 200, { ok: true, dryRun, result, ...(assistantTarget ? { message: assistantTarget } : {}) })
+      } catch (error) {
+        return sendJson(res, error.statusCode || 400, { ok: false, error: error?.message || String(error) })
+      }
+    }
+
     const cancelMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/cancel$/)
     if (cancelMatch && method === 'POST') {
       const session = store.getSession(cancelMatch[1])
@@ -918,6 +1238,13 @@ export async function createWorkbenchServer({
       const file = await filesImpl.readText(target)
       return sendJson(res, 200, { ok: true, ...file })
     }
+    if (pathname === '/api/files/git-diff' && method === 'GET') {
+      const requestedSession = url.searchParams.get('sessionId') ? store.getSession(url.searchParams.get('sessionId')) : null
+      const target = url.searchParams.get('path') || requestedSession?.cwd || settings.defaultCwd || ALLOWED_PROJECTS
+      if (typeof filesImpl.gitDiff !== 'function') return sendJson(res, 501, { ok: false, error: 'Git diff is unavailable.' })
+      const result = await filesImpl.gitDiff(target, { scope: url.searchParams.get('scope') || 'all' })
+      return sendJson(res, 200, { ok: true, ...result })
+    }
 
     if (pathname === '/api/shutdown' && method === 'POST') {
       sendJson(res, 200, { ok: true })
@@ -987,6 +1314,7 @@ export async function createWorkbenchServer({
     translator: translatorImpl,
     bridge: bridgeImpl,
     files: filesImpl,
+    claudeSessions: claudeSessionsImpl,
     terminal: terminalImpl,
     activeTurns,
     probeHealth,
@@ -1011,6 +1339,11 @@ export async function createWorkbenchServer({
         }
         try {
           terminalImpl.close?.()
+        } catch {
+          // ignore
+        }
+        try {
+          claudeSessionsImpl.close?.()
         } catch {
           // ignore
         }

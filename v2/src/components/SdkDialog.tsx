@@ -15,8 +15,9 @@ import { useWorkbench } from '../store/useWorkbench'
 import { buildModelChoices, PERMISSION_OPTIONS } from '../lib/agent-options'
 import { cn } from '../lib/utils'
 import type { PermissionMode, SdkMethodResult } from '../types'
+import { SdkSessionsTab } from './SdkSessionsTab'
 
-type SdkTab = 'overview' | 'options' | 'control'
+type SdkTab = 'overview' | 'sessions' | 'options' | 'control'
 
 const INSPECT_ORDER = [
   'supportedModels',
@@ -80,6 +81,7 @@ const DEFAULT_ARGS: Record<string, string> = {
   reconnectMcpServer: '["serverName"]',
   readMcpResource: '["serverName", "uri"]',
   setMcpServers: '[{}]',
+  rewindFiles: '["user-message-uuid", { "dryRun": true }]',
 }
 
 const OPTION_SAMPLE = `{
@@ -98,7 +100,7 @@ const OPTION_SAMPLE = `{
   "fallbackModel": "",
   "maxTurns": null,
   "maxBudgetUsd": null,
-  "enableFileCheckpointing": false,
+  "enableFileCheckpointing": true,
   "forkSession": false,
   "persistSession": true,
   "promptSuggestions": false,
@@ -234,8 +236,9 @@ export function SdkDialog() {
 
   const tabs: Array<[SdkTab, string]> = [
     ['overview', '能力概览'],
-    ['options', '高级配置 / MCP / Hooks'],
+    ['sessions', 'CLI 会话'],
     ['control', '实时控制'],
+    ['options', '高级配置'],
   ]
 
   return (
@@ -320,6 +323,8 @@ export function SdkDialog() {
               {!capabilities && !loading && !sdkError && <div className="sdk-empty">点击“重新检测”读取 SDK 官方能力。</div>}
             </>
           )}
+
+          {tab === 'sessions' && <SdkSessionsTab />}
 
           {tab === 'options' && (
             <>

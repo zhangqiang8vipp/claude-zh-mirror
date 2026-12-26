@@ -189,6 +189,28 @@ export class WorkspaceFiles {
       if (!Array.isArray(catalogModels) || catalogModels.length === 0) {
         return { source: 'fallback', models: FALLBACK_MODELS, fetchedAt: parsed?.fetchedAt || null }
       }
+      // The desktop catalog variant carries `fast_mode` metadata that the CLI catalog omits.
+      // Read it as a best-effort fallback; the live SDK supportedModels() result overrides it.
+      const fastModeIds = new Set()
+      try {
+        const ccdNames = names.filter((name) => name.endsWith('-ccd.json'))
+        let newestCcd = null
+        for (const name of ccdNames) {
+          const stat = await fsp.stat(`${dirUnc}\\${name}`)
+          if (!newestCcd || stat.mtimeMs > newestCcd.mtimeMs) newestCcd = { name, mtimeMs: stat.mtimeMs }
+        }
+        if (newestCcd) {
+          const ccd = JSON.parse(await fsp.readFile(`${dirUnc}\\${newestCcd.name}`, 'utf8'))
+          const ccdModels = ccd?.catalog?.config?.models
+          if (Array.isArray(ccdModels)) {
+            for (const model of ccdModels) {
+              if (model && typeof model.id === 'string' && model.fast_mode) fastModeIds.add(model.id)
+            }
+          }
+        }
+      } catch {
+        // fast_mode metadata is optional
+      }
       const models = catalogModels
         .filter((model) => model && typeof model.id === 'string' && model.section !== 'deprecated')
         .map((model) => {
@@ -207,6 +229,7 @@ export class WorkspaceFiles {
             efforts,
             defaultEffort: model.runtime?.default_effort || (efforts.includes('high') ? 'high' : efforts[0] || ''),
             family: model.runtime?.family || model.id.split('-')[1] || '',
+            supportsFastMode: fastModeIds.has(model.id) || Boolean(model.fast_mode),
           }
         })
       return { source: 'wsl-cli-catalog', cacheFile: newest.name, fetchedAt: parsed?.fetchedAt || null, models }

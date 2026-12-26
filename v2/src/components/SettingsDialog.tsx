@@ -261,6 +261,14 @@ export function SettingsDialog() {
             </div>
             <div className="field">
               <ToggleRow
+                label="Fast mode（新会话默认开启）"
+                desc="输出更快，用量更多；仅 Claude Code 支持 Fast mode 的模型生效。"
+                checked={Boolean(draft.fastMode)}
+                onChange={(value) => set('fastMode', value)}
+              />
+            </div>
+            <div className="field">
+              <ToggleRow
                 label="Ultracode（新会话默认开启）"
                 desc="Claude Code 动态工作流编排；按任务自动派生并行子代理，会明显增加 token 消耗与耗时。"
                 checked={Boolean(draft.ultracode)}

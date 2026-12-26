@@ -126,6 +126,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     cwd = '/home/claude',
     model = '',
     effort = 'high',
+    fastMode = false,
     ultracode = false,
     permissionMode = 'acceptEdits',
     resumeSessionId = '',
@@ -251,8 +252,9 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       return result
     }
 
-    // Claude Code exposes Ultracode as a session-scoped Settings flag (flag-settings layer), not
-    // as a top-level SDK option. Merge it into the inline settings object while preserving extras.
+    // Claude Code exposes Fast mode and Ultracode as session-scoped Settings flags (flag-settings
+    // layer), not as top-level SDK options. Merge them into the inline settings object while
+    // preserving extras.
     let inlineSettings = extras.settings
     if (typeof ultracode === 'boolean') {
       if (typeof inlineSettings === 'string') {
@@ -261,6 +263,16 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         inlineSettings = {
           ...(inlineSettings && typeof inlineSettings === 'object' && !Array.isArray(inlineSettings) ? inlineSettings : {}),
           ultracode,
+        }
+      }
+    }
+    if (typeof fastMode === 'boolean') {
+      if (typeof inlineSettings === 'string') {
+        onStderr('[workbench] Fast mode toggle ignored: sdk.settings is a settings file path.\n')
+      } else {
+        inlineSettings = {
+          ...(inlineSettings && typeof inlineSettings === 'object' && !Array.isArray(inlineSettings) ? inlineSettings : {}),
+          fastMode,
         }
       }
     }

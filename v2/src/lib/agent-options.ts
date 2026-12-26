@@ -9,6 +9,7 @@ export interface ModelOption {
   section?: string
   efforts?: EffortLevel[]
   defaultEffort?: EffortLevel
+  supportsFastMode?: boolean
 }
 
 export const ALL_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -43,6 +44,7 @@ export function modelOptionFromInfo(info: ClaudeModelInfo): ModelOption {
     section: info.section || 'overflow',
     efforts,
     defaultEffort: (info.defaultEffort || (efforts.includes('high') ? 'high' : efforts[0]) || undefined) as EffortLevel | undefined,
+    supportsFastMode: Boolean(info.supportsFastMode),
   }
 }
 
@@ -123,9 +125,17 @@ export function modelLabel(model?: string | null, modelActual?: string | null, m
 
 export function effortsForModel(models: ClaudeModelInfo[] | null | undefined, model?: string | null, modelActual?: string | null) {
   if (!models || models.length === 0) return EFFORT_OPTIONS
-  const targetId = model ? resolveModelValue(model, models) : modelActual || ''
-  if (!targetId) return EFFORT_OPTIONS
-  const info = models.find((item) => item.id === targetId) || (modelActual ? models.find((item) => item.id === modelActual) : null)
+  const info = modelInfoFor(models, model, modelActual)
   if (!info || !Array.isArray(info.efforts) || info.efforts.length === 0) return EFFORT_OPTIONS
   return EFFORT_OPTIONS.filter((option) => info.efforts.includes(option.value))
+}
+
+export function modelInfoFor(models: ClaudeModelInfo[] | null | undefined, model?: string | null, modelActual?: string | null) {
+  if (!models || models.length === 0) return null
+  const targetId = model ? resolveModelValue(model, models) : ''
+  return models.find((item) => item.id === targetId) || (modelActual ? models.find((item) => item.id === modelActual) : null) || null
+}
+
+export function supportsFastModeForModel(models: ClaudeModelInfo[] | null | undefined, model?: string | null, modelActual?: string | null) {
+  return Boolean(modelInfoFor(models, model, modelActual)?.supportsFastMode)
 }

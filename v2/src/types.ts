@@ -10,6 +10,7 @@ export interface Settings {
   translateOutput: boolean
   model: string
   effort: EffortLevel
+  fastMode: boolean
   ultracode: boolean
   permissionMode: PermissionMode
   distro: string
@@ -55,6 +56,7 @@ export interface SessionSummary {
   cwd: string
   model: string
   effort: EffortLevel
+  fastMode: boolean
   ultracode: boolean
   modelActual?: string | null
   permissionMode: PermissionMode
@@ -179,6 +181,7 @@ export interface Session {
   cwd: string
   model: string
   effort: EffortLevel
+  fastMode: boolean
   ultracode: boolean
   modelActual?: string | null
   permissionMode: PermissionMode
@@ -239,6 +242,7 @@ export interface ClaudeModelInfo {
   efforts: EffortLevel[]
   defaultEffort: EffortLevel | ''
   family?: string
+  supportsFastMode?: boolean
 }
 
 export interface ModelCatalogResponse {
@@ -247,6 +251,7 @@ export interface ModelCatalogResponse {
   models: ClaudeModelInfo[]
   fetchedAt?: number | null
   cacheFile?: string
+  fastModeSource?: string | null
   warning?: string
 }
 

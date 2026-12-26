@@ -70,7 +70,7 @@ interface WorkbenchState {
   sendMessage: (text: string) => Promise<void>
   cancelTurn: () => Promise<void>
   updateSettings: (patch: Partial<Settings>) => Promise<boolean>
-  updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; ultracode?: boolean; permissionMode?: string; title?: string }) => Promise<void>
+  updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; fastMode?: boolean; ultracode?: boolean; permissionMode?: string; title?: string }) => Promise<void>
   setComposerDraft: (text: string) => void
   setComposerError: (error: string | null) => void
   setInspectorOpen: (open: boolean) => void
@@ -273,6 +273,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         cwd: targetCwd,
         model: current?.model ?? get().settings?.model ?? '',
         effort: current?.effort ?? get().settings?.effort ?? 'high',
+        fastMode: current?.fastMode ?? get().settings?.fastMode ?? false,
         ultracode: current?.ultracode ?? get().settings?.ultracode ?? false,
         permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'acceptEdits',
       })
@@ -747,6 +748,7 @@ function summarize(session: Session): SessionSummary {
     cwd: session.cwd,
     model: session.model,
     effort: session.effort,
+    fastMode: Boolean(session.fastMode),
     ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: session.permissionMode,

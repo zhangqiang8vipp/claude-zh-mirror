@@ -17,6 +17,7 @@ import {
   Trash2,
   WifiOff,
   Workflow,
+  Zap,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
@@ -172,6 +173,11 @@ export function Sidebar() {
                               </div>
                               <div className="session-preview">
                                 {session.preview || `${modelLabel(session.model, session.modelActual)} · 思考${effortLabel(session.effort)}`}
+                                {session.fastMode && (
+                                  <span className="session-fast" title="Fast mode 已开启">
+                                    <Zap size={11} />
+                                  </span>
+                                )}
                                 {session.ultracode && (
                                   <span className="session-ultracode" title="Ultracode 已开启">
                                     <Workflow size={11} />

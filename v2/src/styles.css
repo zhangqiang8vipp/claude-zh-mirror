@@ -212,20 +212,17 @@ button:disabled {
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  background: conic-gradient(from 210deg, #d97a52, #a94a2b, #e0a074, #c15f3c, #d97a52);
-  padding: 1px;
+  border-radius: 10px;
+  overflow: hidden;
   box-shadow: 0 3px 10px rgba(170, 80, 50, 0.28);
   flex: 0 0 auto;
-}
-.brand-mark-core {
-  width: 100%;
-  height: 100%;
-  border-radius: 10px;
-  background: #241b15;
-  color: #f7e9da;
   display: grid;
   place-items: center;
+}
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .brand-name {
   font-family: var(--font-serif);

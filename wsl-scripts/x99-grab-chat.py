@@ -205,7 +205,7 @@ def scroll_to_bottom():
     prev = grab_rgb()
     if prev is None:
         return None
-    for _ in range(40):
+    for _ in range(16):
         scroll_ticks(5, 20, 0.022)
         time.sleep(0.30)
         cur = grab_rgb()
@@ -586,6 +586,8 @@ def main():
     out_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/x99-chat-crop.png"
     orig_mouse = get_mouse()
     rgb = None
+    P = 0
+    frames = 1
     try:
         # 先按真实屏幕尺寸抓一帧，再用输入框位置检测精确刷新布局；之后每次 grab_rgb 都用新尺寸
         dims = _query_display_size()
@@ -672,21 +674,23 @@ def main():
         sys.stderr.write(f"GRAB_ERR {type(e).__name__}: {e}\n")
         return 1
     finally:
-        # 回到对话最底部，并把鼠标放回原位
-        try:
-            prev = grab_rgb()
-            if prev is not None:
-                for _ in range(60):
-                    scroll_ticks(5, 20, 0.020)
-                    time.sleep(0.24)
-                    cur = grab_rgb()
-                    if cur is None:
-                        break
-                    if vp_changed(cur, prev) < 40:
-                        break
-                    prev = cur
-        except Exception:
-            pass
+        # Only scroll back to bottom when we actually scrolled upward (P > 0).
+        if P > 0:
+            try:
+                prev = grab_rgb()
+                if prev is not None:
+                    max_steps = min(12, frames + 6)
+                    for _ in range(max_steps):
+                        scroll_ticks(5, 20, 0.020)
+                        time.sleep(0.24)
+                        cur = grab_rgb()
+                        if cur is None:
+                            break
+                        if vp_changed(cur, prev) < 40:
+                            break
+                        prev = cur
+            except Exception:
+                pass
         if orig_mouse:
             try:
                 xdo("mousemove", str(orig_mouse[0]), str(orig_mouse[1]))

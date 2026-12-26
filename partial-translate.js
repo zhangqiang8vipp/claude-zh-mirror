@@ -96,9 +96,9 @@ function shouldSkipIncomingTranslation(segment) {
     return true;
   }
 
-  // ASCII directory tree
+  // ASCII directory tree (do not mistake plain Markdown `- item` bullet lists for trees)
   const lines = trimmed.split(/\r?\n/).filter(Boolean);
-  if (lines.length >= 2 && lines.every((l) => /^\s*[├└│─|+\\/-]/.test(l))) {
+  if (lines.length >= 2 && lines.every((l) => /^\s*(?:[├└│─]|(?:\|--|\+--|`--|\|\s))/.test(l))) {
     return true;
   }
 

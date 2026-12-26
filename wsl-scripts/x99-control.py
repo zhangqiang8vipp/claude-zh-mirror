@@ -122,6 +122,15 @@ class Handler(BaseHTTPRequestHandler):
                 res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
                 return self._send(200 if res.get("ok") else 404, res)
 
+            if self.path == "/mode":
+                mode = str(data.get("mode") or "").strip().lower()
+                if mode not in ("chat", "code", "claude"):
+                    return self._send(400, {"ok": False, "error": "mode must be chat or code"})
+                with ACTION_LOCK:
+                    res = core.do_mode(mode)
+                res["daemon_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                return self._send(200 if res.get("ok") else 404, res)
+
             if self.path == "/new":
                 with ACTION_LOCK:
                     res = core.do_new()

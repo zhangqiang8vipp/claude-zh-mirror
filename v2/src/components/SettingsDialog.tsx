@@ -13,8 +13,9 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
-import { cn, compactPath } from '../lib/utils'
-import type { DisplayMode, PermissionMode, Settings, ThemeMode } from '../types'
+import { compactPath, cn } from '../lib/utils'
+import { EFFORT_OPTIONS, MODEL_OPTIONS, PERMISSION_OPTIONS } from '../lib/agent-options'
+import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
 
 const THEMES: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [
   { value: 'system', label: '跟随系统', icon: Monitor },
@@ -28,18 +29,6 @@ const DISPLAY_MODES: Array<{ value: DisplayMode; label: string; desc: string }> 
   { value: 'en', label: '仅英文原文', desc: '不默认显示中文译文' },
 ]
 
-const MODELS = [
-  { value: '', label: '跟随 Claude Code 默认设置' },
-  { value: 'opus', label: 'Opus · 最强推理' },
-  { value: 'sonnet', label: 'Sonnet · 日常均衡' },
-  { value: 'haiku', label: 'Haiku · 轻快响应' },
-]
-
-const PERMISSIONS: Array<{ value: PermissionMode; label: string; desc: string }> = [
-  { value: 'plan', label: '计划模式', desc: '只分析不修改文件，最安全' },
-  { value: 'acceptEdits', label: '自动接受编辑', desc: '允许直接编辑工作区文件' },
-  { value: 'default', label: '默认确认', desc: '沿用 Claude Code 默认权限策略' },
-]
 
 export function SettingsDialog() {
   const open = useWorkbench((state) => state.settingsOpen)
@@ -141,8 +130,9 @@ export function SettingsDialog() {
               <div>
                 <strong>WSL 保持纯干净</strong>
                 <p>
-                  Windows 只通过 <code>wsl.exe</code> 启动官方 <code>claude --print --output-format stream-json</code>。不装 Kettu
-                  daemon、不启用 <code>kettu.service</code>、不开端口、不挂载 Windows 目录；会话、翻译与界面状态都留在 Windows。
+                  Windows 只通过 <code>wsl.exe</code> 启动官方 <code>claude --print --output-format stream-json</code>，直接使用原版 CLI 的
+                  stream-json 通道（<strong>不是 ACP</strong>，也不需要安装 ACP 适配器）。不装 Kettu daemon、不启用{' '}
+                  <code>kettu.service</code>、不开端口、不挂载 Windows 目录；会话、翻译与界面状态都留在 Windows。
                 </p>
               </div>
             </div>
@@ -232,31 +222,58 @@ export function SettingsDialog() {
             <div className="settings-section-title">
               <TerminalSquare size={14} className="mr-1.5 inline" /> Claude Code 通道
             </div>
+            <div className="field">
+              <div className="field-label">默认模型</div>
+              <div className="choice-row choice-wrap">
+                {MODEL_OPTIONS.map((item) => (
+                  <button
+                    key={item.value || 'default'}
+                    type="button"
+                    className={cn('choice-chip', draft.model === item.value && 'is-active')}
+                    onClick={() => set('model', item.value)}
+                    title={item.hint}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <div className="field-label">默认思考强度（Effort）</div>
+              <div className="choice-row choice-wrap">
+                {EFFORT_OPTIONS.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={cn('choice-chip', draft.effort === item.value && 'is-active')}
+                    onClick={() => set('effort', item.value as EffortLevel)}
+                    title={item.hint}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <div className="field-label">默认权限模式</div>
+              <div className="choice-column">
+                {PERMISSION_OPTIONS.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={cn('choice-row-card', draft.permissionMode === item.value && 'is-active', item.danger && 'is-danger')}
+                    onClick={() => set('permissionMode', item.value as PermissionMode)}
+                  >
+                    <span className="choice-radio">{draft.permissionMode === item.value && <Check size={11} />}</span>
+                    <span>
+                      <span className="choice-title">{item.label}</span>
+                      <span className="choice-desc">{item.hint}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="field-grid">
-              <label className="field">
-                <span className="field-label">默认模型</span>
-                <select className="field-input" value={draft.model} onChange={(event) => set('model', event.target.value)}>
-                  {MODELS.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span className="field-label">默认权限模式</span>
-                <select
-                  className="field-input"
-                  value={draft.permissionMode}
-                  onChange={(event) => set('permissionMode', event.target.value as PermissionMode)}
-                >
-                  {PERMISSIONS.map((item) => (
-                    <option key={item.value} value={item.value}>
-                      {item.label} — {item.desc}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <label className="field">
                 <span className="field-label">WSL 发行版</span>
                 <input className="field-input" value={draft.distro} onChange={(event) => set('distro', event.target.value)} placeholder="claude" />
@@ -283,7 +300,8 @@ export function SettingsDialog() {
             </div>
             <p className="settings-note">
               每次发送都会通过 wsl.exe 启动一个原版 Claude Code 进程，使用 <code>--print --output-format stream-json --resume</code>{' '}
-              延续会话；进程退出即回收，不在 WSL 留下常驻服务。
+              延续会话，并把当前模型、思考强度（<code>--effort</code>）与权限模式原样传给 CLI；进程退出即回收，不在 WSL 留下常驻服务。通道协议是 Claude Code CLI 原生
+              stream-json（不是 ACP，不需要额外适配器）。
             </p>
           </section>
         </div>

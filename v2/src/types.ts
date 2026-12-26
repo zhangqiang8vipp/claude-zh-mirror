@@ -1,5 +1,6 @@
 export type DisplayMode = 'zh' | 'en' | 'bilingual'
-export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
+export type PermissionMode = 'manual' | 'acceptEdits' | 'auto' | 'plan' | 'dontAsk' | 'bypassPermissions'
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type ThemeMode = 'system' | 'light' | 'dark'
 
 export interface Settings {
@@ -8,6 +9,7 @@ export interface Settings {
   translateInput: boolean
   translateOutput: boolean
   model: string
+  effort: EffortLevel
   permissionMode: PermissionMode
   distro: string
   claudeBin: string
@@ -35,6 +37,7 @@ export interface Health {
   version: string
   arch: string
   channel: string
+  protocol?: string
   wslClean: boolean
   claude: ClaudeProbe
   translation: TranslationSummary
@@ -49,6 +52,8 @@ export interface SessionSummary {
   updatedAt: number
   cwd: string
   model: string
+  effort: EffortLevel
+  modelActual?: string | null
   permissionMode: PermissionMode
   status: string
   messageCount?: number
@@ -119,6 +124,8 @@ export interface Session {
   updatedAt: number
   cwd: string
   model: string
+  effort: EffortLevel
+  modelActual?: string | null
   permissionMode: PermissionMode
   claudeSessionId: string | null
   status: string
@@ -138,6 +145,18 @@ export interface FileEntry {
   uncPath: string
   size: number | null
   mtime: number | null
+}
+
+export interface FolderEntry {
+  name: string
+  posixPath: string
+  uncPath: string
+}
+
+export interface FolderListing {
+  path: string
+  parent: string | null
+  entries: FolderEntry[]
 }
 
 export interface FileTree {

@@ -26,6 +26,7 @@ import {
   type ModelOption,
 } from '../lib/agent-options'
 import { cn } from '../lib/utils'
+import { useWorkbench } from '../store/useWorkbench'
 import type { ClaudeModelInfo, EffortLevel, PermissionMode } from '../types'
 
 const PERMISSION_ICONS = {
@@ -230,24 +231,29 @@ export function ModelPicker({
             </button>
           ))}
         </div>
-        {fastModeSupported && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={fastMode}
-            className={cn('feature-row fast-row', fastMode && 'is-on')}
-            onClick={() => onFastModeChange(!fastMode)}
-            title="Fast mode：输出更快，用量更多（仅 Claude Code 支持该模式的模型可用）"
-          >
-            <span className="feature-row-icon">
-              <Zap size={16} />
-            </span>
-            <span className="feature-row-title">Fast mode</span>
-            <span className={cn('toggle-track', fastMode && 'is-on')} aria-hidden="true">
-              <span className="toggle-thumb" />
-            </span>
-          </button>
-        )}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={fastMode && fastModeSupported}
+          aria-disabled={!fastModeSupported || undefined}
+          className={cn('feature-row fast-row', fastMode && fastModeSupported && 'is-on', !fastModeSupported && 'is-disabled')}
+          onClick={() => {
+            if (!fastModeSupported) {
+              useWorkbench.getState().toast('当前模型不支持 Fast mode，可切换 Fable 5.2 / Opus 5.5 等支持模型', 'info')
+              return
+            }
+            onFastModeChange(!fastMode)
+          }}
+          title={fastModeSupported ? 'Fast mode：输出更快，用量更多' : 'Fast mode：当前模型不支持（可选 Fable 5.2 / Opus 5.5 等）'}
+        >
+          <span className="feature-row-icon">
+            <Zap size={16} />
+          </span>
+          <span className="feature-row-title">Fast mode</span>
+          <span className={cn('toggle-track', fastMode && fastModeSupported && 'is-on')} aria-hidden="true">
+            <span className="toggle-thumb" />
+          </span>
+        </button>
         <button
           type="button"
           role="switch"

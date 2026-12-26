@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E38462"/>
+      <stop offset="100%" stop-color="#CC6644"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <!-- Claude-inspired warm starburst mark -->
+  <g transform="translate(64,60)" stroke="#FAF9F5" stroke-width="8.5" stroke-linecap="round">
+    <line x1="0" y1="-34" x2="0" y2="34"/>
+    <line x1="-34" y1="0" x2="34" y2="0"/>
+    <line x1="-24" y1="-24" x2="24" y2="24"/>
+    <line x1="24" y1="-24" x2="-24" y2="24"/>
+    <line x1="-13" y1="-31" x2="13" y2="31" stroke-width="6"/>
+    <line x1="31" y1="-13" x2="-31" y2="13" stroke-width="6"/>
+  </g>
+  <circle cx="64" cy="60" r="10" fill="#FAF9F5"/>
+  <!-- Bottom-right ZH badge -->
+  <rect x="66" y="80" width="56" height="40" rx="12" fill="#1F1E1D" stroke="#FAF9F5" stroke-width="4"/>
+  <text x="94" y="108" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="24" fill="#FAF9F5" letter-spacing="0.5">ZH</text>
+</svg>

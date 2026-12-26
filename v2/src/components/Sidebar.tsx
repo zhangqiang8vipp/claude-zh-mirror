@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Command,
   Folder,
   Languages,
   MessageSquareText,
@@ -108,9 +107,7 @@ export function Sidebar() {
       <div className="sidebar-top">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
-            <span className="brand-mark-core">
-              <Command size={15} strokeWidth={2.2} />
-            </span>
+            <img src="/claude-zh-icon.svg" alt="" draggable={false} />
           </div>
           <div className="brand-text">
             <div className="brand-name">Claude ZH</div>

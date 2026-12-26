@@ -895,6 +895,13 @@ export async function createWorkbenchServer({
       const listing = await filesImpl.listFolders(target)
       return sendJson(res, 200, { ok: true, ...listing })
     }
+    if (pathname === '/api/files/folders/search' && method === 'GET') {
+      const query = url.searchParams.get('q') || ''
+      const root = url.searchParams.get('root') || ALLOWED_PROJECTS
+      const limit = Number(url.searchParams.get('limit') || 30)
+      const result = await filesImpl.searchFolders(query, { root, limit })
+      return sendJson(res, 200, { ok: true, ...result })
+    }
     if (pathname === '/api/files/mkdir' && method === 'POST') {
       const body = await readJsonBody(req)
       const created = await filesImpl.createFolder(body.parent || ALLOWED_PROJECTS, body.name)

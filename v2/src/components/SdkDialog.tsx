@@ -16,6 +16,8 @@ import { buildModelChoices, PERMISSION_OPTIONS } from '../lib/agent-options'
 import { cn } from '../lib/utils'
 import type { PermissionMode, SdkMethodResult } from '../types'
 import { SdkSessionsTab } from './SdkSessionsTab'
+import { Button } from './ui/Button'
+import { DialogShell } from './ui/DialogShell'
 
 type SdkTab = 'overview' | 'sessions' | 'options' | 'control'
 
@@ -161,7 +163,7 @@ export function SdkDialog() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, setSdkOpen])
 
-  if (!open || !settings) return null
+  if (!settings) return null
 
   const sdkSettings = settings.sdk || {}
   const interactivePermissions = sdkSettings.interactivePermissions !== false
@@ -242,8 +244,7 @@ export function SdkDialog() {
   ]
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setSdkOpen(false)}>
-      <div className="settings-modal sdk-modal" role="dialog" aria-modal="true" aria-label="SDK 控制台">
+    <DialogShell open={open} onClose={() => setSdkOpen(false)} className="settings-modal sdk-modal" ariaLabel="SDK 控制台">
         <div className="settings-head">
           <div>
             <div className="settings-kicker">Official Claude Agent SDK · v2.0</div>
@@ -534,12 +535,11 @@ export function SdkDialog() {
           <span className="settings-foot-note">
             Windows 官方 @anthropic-ai/claude-agent-sdk · 自定义 spawn → wsl.exe → WSL 原版 Claude Code · WSL 保持纯干净
           </span>
-          <button type="button" className="btn-ghost" onClick={() => setSdkOpen(false)}>
+          <Button variant="ghost" onClick={() => setSdkOpen(false)}>
             关闭
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+    </DialogShell>
   )
 }
 

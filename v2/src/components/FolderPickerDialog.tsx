@@ -5,6 +5,8 @@ import { cn } from '../lib/utils'
 import { type TypeaheadItem, useTypeahead } from '../lib/useTypeahead'
 import type { FolderEntry } from '../types'
 import { WslFolderTree } from './WslFolderTree'
+import { Button } from './ui/Button'
+import { DialogShell } from './ui/DialogShell'
 
 const PROJECTS_ROOT = '/home/claude/projects'
 const HOME_ROOT = '/home/claude'
@@ -159,20 +161,17 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
     }
   }
 
-  if (!open) return null
-
   const canCreate = selectedPath !== FS_ROOT
   const validSelection = Boolean(selectedPath) && selectedPath.startsWith('/') && selectedPath !== FS_ROOT
 
   return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
-      }}
+    <DialogShell
+      open={open}
+      onClose={onClose}
+      closeOnBackdrop={!busy}
+      className="folder-modal"
+      ariaLabel="选择工作文件夹"
     >
-      <div className="folder-modal" role="dialog" aria-modal="true" aria-label="选择工作文件夹">
         <div className="folder-head">
           <div className="folder-head-mark">
             <Folder size={18} />
@@ -338,23 +337,21 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
             </span>
           </div>
           <div className="folder-foot-right">
-            <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>
+            <Button variant="ghost" onClick={onClose} disabled={busy}>
               取消
-            </button>
-            <button
-              type="button"
-              className="btn-primary"
+            </Button>
+            <Button
+              variant="primary"
               onClick={() => onSelect(selectedPath)}
               disabled={busy || !validSelection}
             >
               <Check size={14} /> {hasMessages ? '在新文件夹中开会话' : '使用此文件夹'}
-            </button>
+            </Button>
           </div>
         </div>
         {hasMessages && (
           <div className="folder-foot-note">当前会话已有消息，选择新文件夹会基于它新建一个会话，原对话会保留在侧栏。</div>
         )}
-      </div>
-    </div>
+    </DialogShell>
   )
 }

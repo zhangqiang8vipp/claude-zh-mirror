@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
+import { DialogShell } from './ui/DialogShell'
 
 /**
  * Global command palette powered by cmdk.
@@ -52,7 +53,6 @@ export function CommandPalette() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, setOpen])
 
-  if (!open) return null
   const dark = settings?.theme === 'dark'
 
   function run(action: () => void) {
@@ -61,14 +61,13 @@ export function CommandPalette() {
   }
 
   return (
-    <div
-      className="cmdk-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) setOpen(false)
-      }}
+    <DialogShell
+      open={open}
+      onClose={() => setOpen(false)}
+      className="cmdk-dialog"
+      backdropClassName="cmdk-backdrop"
+      ariaLabel="命令面板"
     >
-      <div className="cmdk-dialog" role="dialog" aria-modal="true" aria-label="命令面板">
         <Command label="命令面板" loop>
           <div className="cmdk-input-row">
             <Search size={15} />
@@ -184,7 +183,6 @@ export function CommandPalette() {
             </span>
           </div>
         </Command>
-      </div>
-    </div>
+    </DialogShell>
   )
 }

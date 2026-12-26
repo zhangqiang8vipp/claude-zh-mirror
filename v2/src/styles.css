@@ -5898,3 +5898,96 @@ button:disabled {
 .virtual-message-row { position: absolute; top: 0; left: 0; width: 100%; padding-bottom: 28px; }
 
 .markdown-fallback { white-space: pre-wrap; word-break: break-word; }
+
+/* ---------- Motion dialog shell + CVA buttons ---------- */
+.motion-backdrop {
+  animation: none !important;
+}
+.motion-backdrop > .settings-modal,
+.motion-backdrop > .folder-modal,
+.motion-backdrop > .confirm-modal,
+.motion-backdrop > .cmdk-dialog {
+  animation: none !important;
+  will-change: transform, opacity;
+}
+.ui-button {
+  cursor: pointer;
+}
+.ui-button:disabled {
+  cursor: not-allowed;
+}
+
+/* ---------- CLI sessions table (TanStack Table) ---------- */
+.cli-session-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 5px;
+  table-layout: fixed;
+}
+.cli-session-table th {
+  padding: 0 8px 1px;
+  text-align: left;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+.cli-session-table th:last-child {
+  text-align: right;
+}
+.cli-session-table td {
+  padding: 8px 8px;
+  vertical-align: top;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  transition: background 120ms, border-color 120ms;
+}
+.cli-session-table td:first-child {
+  border-left: 1px solid var(--border);
+  border-radius: 9px 0 0 9px;
+}
+.cli-session-table td:last-child {
+  border-right: 1px solid var(--border);
+  border-radius: 0 9px 9px 0;
+}
+.cli-session-table tbody tr {
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms;
+}
+.cli-session-table tbody tr:hover td {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+.cli-session-table tbody tr:focus-visible td {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+.cli-session-table tbody tr.is-active td {
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.cli-session-table .cli-session-time {
+  display: block;
+  margin-top: 0;
+  text-align: right;
+}
+.cli-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 120ms;
+}
+.cli-session-table th:last-child .cli-sort-btn {
+  justify-content: flex-end;
+  width: 100%;
+}
+.cli-sort-btn:hover,
+.cli-sort-btn.is-sorted {
+  color: var(--accent);
+}

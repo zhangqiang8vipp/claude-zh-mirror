@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, formatTime } from '../lib/utils'
-import { effortLabel, modelLabel } from '../lib/agent-options'
+import { ClaudeCodeIcon } from './ClaudeCodeIcon'
 
 function folderName(cwd?: string | null) {
   if (!cwd) return '未选择文件夹'
@@ -165,14 +165,15 @@ export function Sidebar() {
                               if (event.key === 'Enter' || event.key === ' ') void openSession(session.id)
                             }}
                           >
-                            <span className={cn('session-dot', running && 'is-running', session.status === 'error' && 'is-error')} />
+                            <span className="session-icon-wrap">
+                              <ClaudeCodeIcon size={18} />
+                              {(running || session.status === 'error') && (
+                                <span className={cn('session-status-dot', running && 'is-running', session.status === 'error' && 'is-error')} />
+                              )}
+                            </span>
                             <div className="session-main">
                               <div className="session-title-row">
                                 <span className="session-title">{session.title || 'New session'}</span>
-                                <span className="session-time">{formatTime(session.updatedAt)}</span>
-                              </div>
-                              <div className="session-preview">
-                                {session.preview || `${modelLabel(session.model, session.modelActual)} · 思考${effortLabel(session.effort)}`}
                                 {session.fastMode && (
                                   <span className="session-fast" title="Fast mode 已开启">
                                     <Zap size={11} />
@@ -183,6 +184,7 @@ export function Sidebar() {
                                     <Workflow size={11} />
                                   </span>
                                 )}
+                                <span className="session-time">{formatTime(session.updatedAt)}</span>
                               </div>
                             </div>
                             <button

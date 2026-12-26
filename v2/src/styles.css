@@ -348,7 +348,7 @@ button:disabled {
 .session-item {
   position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   padding: 9px 8px 9px 9px;
   border-radius: 9px;
@@ -366,19 +366,41 @@ button:disabled {
 .session-item:focus-visible {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
-.session-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--border-strong);
-  margin-top: 6px;
+.claude-code-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
 }
-.session-dot.is-running {
+.claude-code-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.session-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+.session-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg);
+  background: var(--border-strong);
+}
+.session-status-dot.is-running {
   background: var(--accent);
   animation: pulse 1.3s ease-in-out infinite;
 }
-.session-dot.is-error {
+.session-status-dot.is-error {
   background: var(--danger);
 }
 .session-main {
@@ -387,8 +409,8 @@ button:disabled {
 }
 .session-title-row {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
 }
 .session-title {
   flex: 1;

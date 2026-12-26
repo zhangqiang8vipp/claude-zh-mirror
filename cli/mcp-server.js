@@ -91,7 +91,7 @@ async function handleRequest(msg) {
     return reply({
       protocolVersion: params?.protocolVersion || "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "claude-zh-us-desktop", version: "1.9.15" },
+      serverInfo: { name: "claude-zh-us-desktop", version: "1.9.16" },
     });
   }
   if (method === "notifications/initialized") return;

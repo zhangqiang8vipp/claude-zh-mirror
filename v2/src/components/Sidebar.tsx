@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   Activity,
+  Blocks,
   Check,
   ChevronDown,
   ChevronRight,
@@ -36,6 +37,7 @@ export function Sidebar() {
   const newSession = useWorkbench((state) => state.newSession)
   const deleteSession = useWorkbench((state) => state.deleteSession)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const [query, setQuery] = useState('')
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
@@ -221,6 +223,15 @@ export function Sidebar() {
           </div>
         </div>
         <div className="sidebar-footer">
+          <button
+            type="button"
+            className="footer-btn"
+            onClick={() => setSdkOpen(true)}
+            title="Agent SDK 控制台：Options / 权限 / MCP / Hooks / Query 控制"
+          >
+            <Blocks size={14} />
+            <span>SDK</span>
+          </button>
           <button type="button" className="footer-btn" onClick={() => void openSettings()}>
             <Settings2 size={14} />
             <span>设置</span>

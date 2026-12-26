@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowDown, CircleAlert, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { Group, Panel, Separator } from 'react-resizable-panels'
+import { Toaster } from 'sonner'
 import { useWorkbench } from './store/useWorkbench'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
@@ -9,8 +11,9 @@ import { Composer } from './components/Composer'
 import { InspectorPanel } from './components/InspectorPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { SdkDialog } from './components/SdkDialog'
+import { TerminalPanel } from './components/TerminalPanel'
+import { CommandPalette } from './components/CommandPalette'
 import { cn } from './lib/utils'
-import type { ToastItem } from './types'
 
 export default function App() {
   const booted = useWorkbench((state) => state.booted)
@@ -18,12 +21,14 @@ export default function App() {
   const bootError = useWorkbench((state) => state.bootError)
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
   const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
-  const toasts = useWorkbench((state) => state.toasts)
+  const terminalOpen = useWorkbench((state) => state.terminalOpen)
+  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
+  const theme = useWorkbench((state) => state.settings?.theme)
   const bootstrap = useWorkbench((state) => state.bootstrap)
   const newSession = useWorkbench((state) => state.newSession)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
-  const dismissToast = useWorkbench((state) => state.dismissToast)
+  const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
   const startedRef = useRef(false)
 
   useEffect(() => {
@@ -35,6 +40,16 @@ export default function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
+      if (mod && event.key === '`') {
+        event.preventDefault()
+        setTerminalOpen(!useWorkbench.getState().terminalOpen)
+        return
+      }
+      if (mod && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setCommandOpen(!useWorkbench.getState().commandOpen)
+        return
+      }
       if (!mod) return
       if (event.key.toLowerCase() === 'n') {
         event.preventDefault()
@@ -49,7 +64,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [newSession, setSettingsOpen, setSidebarOpen])
+  }, [newSession, setSettingsOpen, setSidebarOpen, setTerminalOpen, setCommandOpen])
 
   if (loading || !booted) {
     return (
@@ -92,18 +107,68 @@ export default function App() {
       <div className={cn('sidebar-scrim', sidebarOpen && 'is-open')} onClick={() => setSidebarOpen(false)} />
       <main className="app-main">
         <TopBar />
-        <div className="workspace-body">
-          <ChatPane />
-          {inspectorOpen && <InspectorPanel />}
-        </div>
+        <Group
+          orientation="vertical"
+          className="app-main-body"
+          style={{ flex: 1, minHeight: 0, height: 'auto' }}
+        >
+          <Panel id="workspace" minSize="28%">
+            <Group orientation="horizontal" className="workspace-body">
+              <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
+                <ChatPane />
+              </Panel>
+              {inspectorOpen && (
+                <>
+                  <Separator className="resize-sep resize-sep-vertical" />
+                  <Panel
+                    id="inspector"
+                    defaultSize="306px"
+                    minSize="220px"
+                    maxSize="560px"
+                    className="app-panel-inspector"
+                    style={{ overflow: 'hidden' }}
+                  >
+                    <InspectorPanel />
+                  </Panel>
+                </>
+              )}
+            </Group>
+          </Panel>
+          {terminalOpen && (
+            <>
+              <Separator className="resize-sep resize-sep-horizontal" />
+              <Panel
+                id="terminal"
+                defaultSize="286px"
+                minSize="150px"
+                maxSize="70%"
+                className="app-panel-terminal"
+                style={{ overflow: 'hidden' }}
+              >
+                <TerminalPanel onClose={() => setTerminalOpen(false)} />
+              </Panel>
+            </>
+          )}
+        </Group>
       </main>
       <SettingsDialog />
       <SdkDialog />
-      <div className="toast-stack" aria-live="polite">
-        {toasts.map((toast) => (
-          <ToastView key={toast.id} toast={toast} onClose={() => dismissToast(toast.id)} />
-        ))}
-      </div>
+      <CommandPalette />
+      <Toaster
+        position="bottom-right"
+        theme={theme === 'dark' ? 'dark' : 'light'}
+        closeButton
+        toastOptions={{
+          style: {
+            background: 'var(--surface)',
+            color: 'var(--text)',
+            border: '1px solid var(--border-strong)',
+            boxShadow: 'var(--shadow-lg)',
+            fontFamily: 'var(--font-sans)',
+            fontSize: '12px',
+          },
+        }}
+      />
     </div>
   )
 }
@@ -175,18 +240,6 @@ function ChatPane() {
         )}
       </div>
       <Composer />
-    </div>
-  )
-}
-
-function ToastView({ toast, onClose }: { toast: ToastItem; onClose: () => void }) {
-  return (
-    <div className={cn('toast', `toast-${toast.kind}`)} role="status">
-      {toast.kind === 'error' ? <CircleAlert size={14} /> : toast.kind === 'success' ? <Sparkles size={14} /> : <LoaderCircle size={14} />}
-      <span>{toast.message}</span>
-      <button type="button" onClick={onClose} className="toast-close" aria-label="关闭提示">
-        ×
-      </button>
     </div>
   )
 }

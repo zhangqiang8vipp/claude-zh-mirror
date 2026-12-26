@@ -1,0 +1,190 @@
+import { useEffect, useState } from 'react'
+import { Command } from 'cmdk'
+import {
+  Blocks,
+  FolderTree,
+  MessageSquarePlus,
+  Moon,
+  PanelLeft,
+  Search,
+  Settings2,
+  Sun,
+  TerminalSquare,
+} from 'lucide-react'
+import { useWorkbench } from '../store/useWorkbench'
+import { cn, formatTime } from '../lib/utils'
+
+/**
+ * Global command palette powered by cmdk.
+ * Opens with Ctrl/Cmd+K; sessions are searchable alongside workbench actions.
+ */
+export function CommandPalette() {
+  const open = useWorkbench((state) => state.commandOpen)
+  const setOpen = useWorkbench((state) => state.setCommandOpen)
+  const sessions = useWorkbench((state) => state.sessions)
+  const activeId = useWorkbench((state) => state.activeId)
+  const settings = useWorkbench((state) => state.settings)
+  const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
+  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
+  const terminalOpen = useWorkbench((state) => state.terminalOpen)
+  const newSession = useWorkbench((state) => state.newSession)
+  const openSession = useWorkbench((state) => state.openSession)
+  const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
+  const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
+  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
+  const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
+  const updateSettings = useWorkbench((state) => state.updateSettings)
+  const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    if (!open) {
+      setQuery('')
+      return
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, setOpen])
+
+  if (!open) return null
+  const dark = settings?.theme === 'dark'
+
+  function run(action: () => void) {
+    setOpen(false)
+    action()
+  }
+
+  return (
+    <div
+      className="cmdk-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) setOpen(false)
+      }}
+    >
+      <div className="cmdk-dialog" role="dialog" aria-modal="true" aria-label="命令面板">
+        <Command label="命令面板" loop>
+          <div className="cmdk-input-row">
+            <Search size={15} />
+            <Command.Input
+              autoFocus
+              value={query}
+              onValueChange={setQuery}
+              placeholder="搜索会话或输入命令…"
+              spellCheck={false}
+            />
+            <kbd>ESC</kbd>
+          </div>
+          <Command.List className="cmdk-list">
+            <Command.Empty className="cmdk-empty">没有匹配的命令或会话</Command.Empty>
+
+            <Command.Group heading="操作" className="cmdk-group">
+              <Command.Item
+                value="新建会话 new session"
+                className={cn('cmdk-item')}
+                onSelect={() => run(() => void newSession())}
+              >
+                <MessageSquarePlus size={14} />
+                <span>新建会话</span>
+                <kbd>Ctrl N</kbd>
+              </Command.Item>
+              <Command.Item
+                value="切换侧栏 sidebar"
+                className="cmdk-item"
+                onSelect={() => run(() => setSidebarOpen(!sidebarOpen))}
+              >
+                <PanelLeft size={14} />
+                <span>{sidebarOpen ? '收起侧栏' : '展开侧栏'}</span>
+                <kbd>Ctrl B</kbd>
+              </Command.Item>
+              <Command.Item
+                value="wsl 文件面板 folder inspector"
+                className="cmdk-item"
+                onSelect={() => run(() => setInspectorOpen(!inspectorOpen))}
+              >
+                <FolderTree size={14} />
+                <span>{inspectorOpen ? '关闭 WSL 文件面板' : '打开 WSL 文件面板'}</span>
+              </Command.Item>
+              <Command.Item
+                value="wsl 终端 terminal"
+                className="cmdk-item"
+                onSelect={() => run(() => setTerminalOpen(!terminalOpen))}
+              >
+                <TerminalSquare size={14} />
+                <span>{terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}</span>
+                <kbd>Ctrl `</kbd>
+              </Command.Item>
+              <Command.Item
+                value="agent sdk 控制台 console"
+                className="cmdk-item"
+                onSelect={() => run(() => setSdkOpen(true))}
+              >
+                <Blocks size={14} />
+                <span>打开 Agent SDK 控制台</span>
+              </Command.Item>
+              <Command.Item
+                value="设置 settings"
+                className="cmdk-item"
+                onSelect={() => run(() => setSettingsOpen(true))}
+              >
+                <Settings2 size={14} />
+                <span>打开设置</span>
+                <kbd>Ctrl ,</kbd>
+              </Command.Item>
+              <Command.Item
+                value="切换主题 theme dark light"
+                className="cmdk-item"
+                onSelect={() =>
+                  run(() => {
+                    void updateSettings({ theme: dark ? 'light' : 'dark' })
+                  })
+                }
+              >
+                {dark ? <Sun size={14} /> : <Moon size={14} />}
+                <span>{dark ? '切换到浅色主题' : '切换到深色主题'}</span>
+              </Command.Item>
+            </Command.Group>
+
+            {sessions.length > 0 && (
+              <Command.Group heading="会话" className="cmdk-group">
+                {sessions.map((session) => (
+                  <Command.Item
+                    key={session.id}
+                    value={`${session.title || 'New session'} ${session.cwd} ${session.id}`}
+                    className={cn('cmdk-item', session.id === activeId && 'is-active')}
+                    onSelect={() => run(() => void openSession(session.id))}
+                  >
+                    <span className="cmdk-session-dot" />
+                    <span className="cmdk-item-main">
+                      <span className="cmdk-item-title">{session.title || 'New session'}</span>
+                      <span className="cmdk-item-sub">{session.cwd}</span>
+                    </span>
+                    <time>{formatTime(session.updatedAt)}</time>
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            )}
+          </Command.List>
+          <div className="cmdk-foot">
+            <span>
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> 选择
+            </span>
+            <span>
+              <kbd>Enter</kbd> 执行
+            </span>
+            <span>
+              <kbd>Esc</kbd> 关闭
+            </span>
+          </div>
+        </Command>
+      </div>
+    </div>
+  )
+}

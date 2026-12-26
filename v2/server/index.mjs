@@ -17,6 +17,7 @@ import {
 } from './claude-sdk-bridge.mjs'
 import { normalizeSdkOptions } from './sdk-options.mjs'
 import { WorkspaceFiles } from './files.mjs'
+import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 const V2_VERSION = '2.0.0'
@@ -45,6 +46,8 @@ export async function createWorkbenchServer({
   translator,
   bridge,
   files,
+  openTerminal = defaultOpenWslTerminal,
+  terminal,
   distDir = DIST_DIR,
   log = console,
 } = {}) {
@@ -54,6 +57,7 @@ export async function createWorkbenchServer({
   let settings = store.settings
   const bridgeImpl = bridge || createClaudeBridge({ distro: settings.distro || DEFAULT_DISTRO, claudeBin: settings.claudeBin })
   const filesImpl = files || new WorkspaceFiles({ distro: settings.distro || DEFAULT_DISTRO })
+  const terminalImpl = terminal || createTerminalManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const activeTurns = new Map()
   const sseClients = new Set()
 
@@ -507,6 +511,19 @@ export async function createWorkbenchServer({
       return sendJson(res, 200, { ok: true, ...catalog })
     }
 
+    if (pathname === '/api/terminal/open' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const session = body.sessionId ? store.getSession(body.sessionId) : null
+      const cwd = session?.cwd || body.cwd || settings.defaultCwd || '/home/claude'
+      try {
+        const opened = openTerminal({ cwd, distro: settings.distro || DEFAULT_DISTRO })
+        return sendJson(res, 200, { ok: true, ...opened })
+      } catch (error) {
+        error.statusCode = error.statusCode || 400
+        throw error
+      }
+    }
+
     if (pathname === '/api/settings' && method === 'GET') {
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings), translation: await translatorImpl.describe() })
     }
@@ -809,6 +826,15 @@ export async function createWorkbenchServer({
     }
   })
 
+  server.on('upgrade', (req, socket, head) => {
+    const url = String(req.url || '')
+    if (url.startsWith('/api/terminal/ws')) {
+      terminalImpl.handleUpgrade(req, socket, head)
+      return
+    }
+    socket.destroy()
+  })
+
   return {
     server,
     store,
@@ -816,6 +842,7 @@ export async function createWorkbenchServer({
     translator: translatorImpl,
     bridge: bridgeImpl,
     files: filesImpl,
+    terminal: terminalImpl,
     activeTurns,
     probeHealth,
     start: () =>
@@ -836,6 +863,11 @@ export async function createWorkbenchServer({
           } catch {
             // ignore
           }
+        }
+        try {
+          terminalImpl.close?.()
+        } catch {
+          // ignore
         }
         server.close(() => resolve())
       }),

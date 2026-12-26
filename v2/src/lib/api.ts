@@ -97,6 +97,11 @@ export const api = {
     }),
   fileTree: (path: string) => request<{ ok: boolean } & FileTree>(`/api/files/tree?path=${encodeURIComponent(path)}`),
   readFile: (path: string) => request<{ ok: boolean } & FilePreview>(`/api/files/read?path=${encodeURIComponent(path)}`),
+  openExternalTerminal: (input: { sessionId?: string; cwd?: string }) =>
+    request<{ ok: boolean; cwd: string; distro: string }>('/api/terminal/open', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   shutdown: () => request<{ ok: boolean }>('/api/shutdown', { method: 'POST' }),
 }
 

@@ -103,6 +103,10 @@ test('hides blank draft sessions until the first user message', async () => {
   const store = await new WorkbenchStore({ dataDir: dir }).load()
   const draft = store.createSession({ title: 'Draft', cwd: '/home/claude/projects/demo' })
   assert.equal(store.getSession(draft.id).id, draft.id)
+  // Creating another draft must not delete the first one (other views may still hold its id).
+  const secondDraft = store.createSession({ title: 'Draft 2', cwd: '/home/claude/projects/demo' })
+  assert.equal(store.getSession(draft.id).id, draft.id)
+  assert.equal(store.getSession(secondDraft.id).id, secondDraft.id)
   assert.equal(store.listSessions().length, 0)
 
   draft.messages.push({ id: 'm1', role: 'assistant', createdAt: Date.now(), textEn: 'ready' })

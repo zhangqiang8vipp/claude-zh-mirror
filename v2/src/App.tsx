@@ -158,6 +158,7 @@ export default function App() {
         position="bottom-right"
         theme={theme === 'dark' ? 'dark' : 'light'}
         closeButton
+        visibleToasts={2}
         toastOptions={{
           style: {
             background: 'var(--surface)',

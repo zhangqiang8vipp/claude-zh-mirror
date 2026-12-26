@@ -118,8 +118,6 @@ export class WorkbenchStore {
       status: 'idle',
       messages: [],
     }
-    // Discard unreachable blank drafts so they never crowd real sessions out of MAX_SESSIONS.
-    this.state.sessions = this.state.sessions.filter((item) => hasConversation(item) || item.status === 'running')
     this.state.sessions.unshift(session)
     if (this.state.sessions.length > MAX_SESSIONS) {
       this.state.sessions.splice(MAX_SESSIONS)

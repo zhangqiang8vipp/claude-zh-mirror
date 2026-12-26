@@ -82,6 +82,9 @@ export class ClaudeTurnParser {
           model: this.model,
           cwd: obj.cwd || null,
         })
+      } else {
+        const mapped = mapSystemMessage(obj)
+        if (mapped) events.push({ ...mapped, messageId: this.messageId, sessionId: this.sessionId })
       }
       return events
     }
@@ -220,6 +223,74 @@ export class ClaudeTurnParser {
       return events
     }
 
+    if (topType === 'tool_progress') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      const tool = this.toolById(obj.tool_use_id)
+      if (tool) {
+        tool.progress = {
+          elapsedSeconds: obj.elapsed_time_seconds ?? null,
+          taskId: obj.task_id || null,
+          subagentType: obj.subagent_type || null,
+          description: obj.description || null,
+        }
+      }
+      events.push({
+        type: 'tool.progress',
+        messageId: this.messageId,
+        toolId: obj.tool_use_id || null,
+        toolName: obj.tool_name || tool?.name || null,
+        elapsedSeconds: obj.elapsed_time_seconds ?? null,
+        taskId: obj.task_id || null,
+        subagentType: obj.subagent_type || null,
+        description: obj.description || null,
+        tool: tool ? publicTool(tool) : null,
+      })
+      return events
+    }
+
+    if (topType === 'tool_use_summary') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      events.push({
+        type: 'tool.summary',
+        messageId: this.messageId,
+        summary: obj.summary || '',
+        toolUseIds: Array.isArray(obj.preceding_tool_use_ids) ? obj.preceding_tool_use_ids : [],
+      })
+      return events
+    }
+
+    if (topType === 'rate_limit_event') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      events.push({
+        type: 'rate.limit',
+        messageId: this.messageId,
+        info: obj.rate_limit_info || null,
+      })
+      return events
+    }
+
+    if (topType === 'auth_status') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      events.push({
+        type: 'auth.status',
+        messageId: this.messageId,
+        isAuthenticating: Boolean(obj.isAuthenticating),
+        output: Array.isArray(obj.output) ? obj.output : [],
+        error: obj.error || null,
+      })
+      return events
+    }
+
+    if (topType === 'prompt_suggestion') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      events.push({
+        type: 'prompt.suggestion',
+        messageId: this.messageId,
+        suggestion: obj.suggestion || '',
+      })
+      return events
+    }
+
     if (topType === 'result') {
       if (obj.session_id) this.sessionId = obj.session_id
       this.usage = obj.usage || this.usage
@@ -242,7 +313,16 @@ export class ClaudeTurnParser {
       return events
     }
 
-    // Unknown event types are intentionally left to callers that want raw telemetry.
+    // Preserve every additional official SDK message as a normalized telemetry event instead of dropping it.
+    if (topType) {
+      events.push({
+        type: 'sdk.event',
+        messageId: this.messageId,
+        rawType: topType,
+        subtype: obj.subtype || null,
+        payload: obj,
+      })
+    }
     return events
   }
 
@@ -323,6 +403,136 @@ function types(value) {
   return Array.isArray(value?.errors)
     ? value.errors.map((item) => (typeof item === 'string' ? item : item?.type || '')).filter(Boolean)
     : []
+}
+
+function mapSystemMessage(obj) {
+  switch (obj.subtype) {
+    case 'compact_boundary':
+      return { type: 'compact.boundary', metadata: obj.compact_metadata || null }
+    case 'status':
+      return {
+        type: 'sdk.status',
+        status: obj.status || null,
+        permissionMode: obj.permission_mode || obj.permissionMode || null,
+        compactResult: obj.compact_result || null,
+        compactError: obj.compact_error || null,
+      }
+    case 'task_started':
+      return {
+        type: 'task.started',
+        task: {
+          id: obj.task_id || null,
+          runId: obj.run_id || null,
+          toolUseId: obj.tool_use_id || null,
+          description: obj.description || '',
+          subagentType: obj.subagent_type || null,
+          isBackgrounded: Boolean(obj.is_backgrounded),
+          spawnDepth: obj.spawn_depth ?? null,
+          parentTaskId: obj.parent_task_id || null,
+        },
+      }
+    case 'task_updated':
+      return {
+        type: 'task.updated',
+        taskId: obj.task_id || null,
+        runId: obj.run_id || null,
+        patch: obj.patch || {},
+      }
+    case 'task_progress':
+      return {
+        type: 'task.progress',
+        taskId: obj.task_id || null,
+        runId: obj.run_id || null,
+        description: obj.description || '',
+        subagentType: obj.subagent_type || null,
+        usage: obj.usage || null,
+        lastToolName: obj.last_tool_name || null,
+        summary: obj.summary || null,
+      }
+    case 'task_notification':
+      return {
+        type: 'task.completed',
+        taskId: obj.task_id || null,
+        runId: obj.run_id || null,
+        toolUseId: obj.tool_use_id || null,
+        status: obj.status || 'completed',
+        reason: obj.reason || null,
+        taskType: obj.task_type || null,
+        outputFile: obj.output_file || null,
+        summary: obj.summary || '',
+        usage: obj.usage || null,
+      }
+    case 'hook_started':
+    case 'hook_progress':
+    case 'hook_response':
+      return {
+        type: 'hook.event',
+        stage: obj.subtype.replace(/^hook_/, ''),
+        hookId: obj.hook_id || null,
+        hookName: obj.hook_name || null,
+        hookEvent: obj.hook_event || null,
+        output: obj.output || '',
+        stdout: obj.stdout || '',
+        stderr: obj.stderr || '',
+        exitCode: obj.exit_code ?? null,
+        outcome: obj.outcome || null,
+      }
+    case 'files_persisted':
+      return {
+        type: 'files.persisted',
+        files: Array.isArray(obj.files) ? obj.files : [],
+        failed: Array.isArray(obj.failed) ? obj.failed : [],
+        processedAt: obj.processed_at || null,
+      }
+    case 'permission_denied':
+      return {
+        type: 'permission.denied',
+        toolName: obj.tool_name || null,
+        toolUseId: obj.tool_use_id || null,
+        agentId: obj.agent_id || null,
+        decisionReasonType: obj.decision_reason_type || null,
+        decisionReason: obj.decision_reason || null,
+        message: obj.message || '',
+      }
+    case 'api_retry':
+      return {
+        type: 'api.retry',
+        attempt: obj.attempt ?? null,
+        maxRetries: obj.max_retries ?? null,
+        retryDelayMs: obj.retry_delay_ms ?? null,
+        errorStatus: obj.error_status ?? null,
+        error: obj.error || null,
+      }
+    case 'session_state_changed':
+      return { type: 'session.state', state: obj.state || null }
+    case 'background_tasks_changed':
+      return { type: 'tasks.changed', tasks: Array.isArray(obj.tasks) ? obj.tasks : [] }
+    case 'commands_changed':
+      return { type: 'commands.changed', commands: Array.isArray(obj.commands) ? obj.commands : [] }
+    case 'thinking_tokens':
+      return {
+        type: 'thinking.tokens',
+        estimatedTokens: obj.estimated_tokens ?? null,
+        delta: obj.estimated_tokens_delta ?? null,
+      }
+    case 'local_command_output':
+      return { type: 'local.command_output', content: obj.content || '' }
+    case 'session_writes_lost':
+      return {
+        type: 'session.writes_lost',
+        errorCode: obj.error_code || null,
+        lost: Array.isArray(obj.lost) ? obj.lost : [],
+        transcriptSessionIds: Array.isArray(obj.transcript_session_ids) ? obj.transcript_session_ids : [],
+      }
+    case 'informational':
+      return { type: 'sdk.informational', content: obj.content || '', level: obj.level || 'info' }
+    case 'notification':
+      return { type: 'sdk.notification', content: obj.content || obj.message || '', level: obj.level || 'info' }
+    default:
+      return obj.subtype
+        ? { type: 'sdk.event', rawType: 'system', subtype: obj.subtype, payload: obj }
+        : null
+  }
 }
 
 export function publicTool(tool) {

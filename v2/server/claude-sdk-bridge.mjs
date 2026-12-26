@@ -1,15 +1,57 @@
+import crypto from 'node:crypto'
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import {
   ClaudeBridge as LegacyClaudeBridge,
   buildWslArgs,
 } from './claude-bridge.mjs'
 import { ClaudeTurnParser, stderrTail } from './claude-parser.mjs'
+import { buildSdkQueryExtras } from './sdk-options.mjs'
 
 export const CLAUDE_SDK_CHANNEL = 'claude-agent-sdk'
 export const CLAUDE_SDK_PROTOCOL = 'claude-agent-sdk+custom-wsl-spawn'
 
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 const VALID_SDK_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'])
+
+/** Read-only Query inspection methods exposed through the SDK console. */
+export const SDK_INSPECT_METHODS = [
+  'supportedModels',
+  'supportedCommands',
+  'supportedAgents',
+  'mcpServerStatus',
+  'getContextUsage',
+  'initializationResult',
+  'accountInfo',
+]
+
+/** Live Query control methods that can be called while a turn is active (or on a temporary Query). */
+export const SDK_CONTROL_METHODS = new Set([
+  'interrupt',
+  'setPermissionMode',
+  'setMcpPermissionModeOverride',
+  'setModel',
+  'setMaxThinkingTokens',
+  'applyFlagSettings',
+  'updateSettings',
+  'initializationResult',
+  'reinitialize',
+  'supportedCommands',
+  'supportedModels',
+  'supportedAgents',
+  'mcpServerStatus',
+  'getContextUsage',
+  'readFile',
+  'reloadPlugins',
+  'reloadSkills',
+  'reloadOutputStyles',
+  'accountInfo',
+  'rewindFiles',
+  'seedReadState',
+  'reconnectMcpServer',
+  'toggleMcpServer',
+  'readMcpResource',
+  'setMcpServers',
+])
 
 /** The workbench exposes "manual"; the SDK's permission mode name for manual approval is "default". */
 export function mapSdkPermissionMode(permissionMode) {
@@ -32,10 +74,51 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     this.hostCwd = options.hostCwd || process.cwd()
   }
 
+  _spawnFor({ cwd, abortController, registerChild }) {
+    return (spawnOptions = {}) => {
+      const signal = spawnOptions.signal || abortController?.signal
+      // The official SDK adds variables such as CLAUDE_CODE_ENTRYPOINT=sdk-ts that enable the
+      // stdio permission prompt (canUseTool). WSL does not inherit arbitrary Windows env vars,
+      // so pass only the SDK-changed variables inline through `/usr/bin/env`.
+      const linuxEnv = {}
+      if (spawnOptions.env && typeof spawnOptions.env === 'object') {
+        for (const [key, value] of Object.entries(spawnOptions.env)) {
+          if (key.toUpperCase() === 'PATH') continue
+          if (typeof value !== 'string' || value === process.env[key]) continue
+          linuxEnv[key] = value
+        }
+      }
+      const args = buildWslArgs({
+        distro: this.distro,
+        cwd,
+        claudeBin: this.claudeBin,
+        args: spawnOptions.args || [],
+        env: linuxEnv,
+      })
+      const child = this.spawnImpl(this.wslExe, args, {
+        env: { ...process.env, WSL_UTF8: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+      registerChild?.(child)
+      const onAbort = () => {
+        try {
+          this.killTree(child)
+        } catch {
+          // ignore
+        }
+      }
+      if (signal?.aborted) onAbort()
+      else signal?.addEventListener('abort', onAbort, { once: true })
+      return child
+    }
+  }
+
   /**
    * Run one prompt through the official SDK's Query API and translate SDK messages into the
    * same normalized workbench events as the legacy stream-json parser.
-   * Returns { child, done, cancel } where done resolves to { exitCode, stderr, message, cancelled, sessionId }.
+   * Returns { child, query, done, cancel, control, resolvePermission } where done resolves to
+   * { exitCode, stderr, message, cancelled, sessionId }.
    */
   runTurn({
     prompt,
@@ -46,6 +129,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     permissionMode = 'acceptEdits',
     resumeSessionId = '',
     sessionId = '',
+    sdk = {},
     onEvent = () => {},
     onStderr = () => {},
   }) {
@@ -54,15 +138,120 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     const effectiveEffort = VALID_EFFORTS.has(effort) ? effort : 'high'
     const sdkPermissionMode = mapSdkPermissionMode(permissionMode)
     let activeChild = null
+    let queryRef = null
     let cancelled = false
     let stderr = ''
     let failure = null
+    const pendingPermissions = new Map()
 
     const emit = (events) => {
       for (const event of events) onEvent(event)
     }
 
+    const { extras, interactivePermissions } = buildSdkQueryExtras(sdk, {
+      onHook: (payload) => {
+        emit([
+          {
+            type: 'hook.callback',
+            messageId,
+            hookEvent: payload.input?.hook_event_name || null,
+            toolUseID: payload.toolUseID || null,
+            input: payload.input || {},
+          },
+        ])
+      },
+    })
+
+    const canUseTool = async (toolName, input, options = {}) => {
+      if (!interactivePermissions || extras.permissionPrompts === 'none') {
+        return { behavior: 'deny', message: 'Interactive permission prompts are disabled in the workbench.' }
+      }
+      const requestId = crypto.randomUUID()
+      const request = {
+        requestId,
+        toolName,
+        input: input && typeof input === 'object' ? input : {},
+        title: options.title || null,
+        displayName: options.displayName || null,
+        description: options.description || null,
+        decisionReason: options.decisionReason || null,
+        blockedPath: options.blockedPath || null,
+        mcpServer: options.mcpServer || null,
+        suggestions: Array.isArray(options.suggestions) ? options.suggestions : [],
+        defaultToNo: Boolean(options.defaultToNo),
+        suppressAlwaysAllowRule: Boolean(options.suppressAlwaysAllowRule),
+        autoModeUnchecked: Boolean(options.autoModeUnchecked),
+        toolUseID: options.toolUseID || null,
+        createdAt: Date.now(),
+      }
+      return new Promise((resolve) => {
+        const entry = {
+          requestId,
+          toolName,
+          resolve,
+          suggestions: request.suggestions,
+          toolUseID: request.toolUseID,
+          suppressAlwaysAllowRule: request.suppressAlwaysAllowRule,
+          settled: false,
+        }
+        pendingPermissions.set(requestId, entry)
+        const onAbort = () => {
+          if (entry.settled) return
+          entry.settled = true
+          pendingPermissions.delete(requestId)
+          resolve({ behavior: 'deny', message: 'Permission request cancelled.' })
+          emit([{ type: 'permission.resolved', messageId, requestId, behavior: 'deny', reason: 'aborted' }])
+        }
+        if (options.signal?.aborted) onAbort()
+        else options.signal?.addEventListener('abort', onAbort, { once: true })
+        // Emit only after the pending entry exists, so a synchronous listener can resolve it.
+        emit([{ type: 'permission.request', messageId, ...request }])
+      })
+    }
+
+    const resolvePermission = (requestId, decision = {}) => {
+      const entry = pendingPermissions.get(requestId)
+      if (!entry || entry.settled) return null
+      entry.settled = true
+      pendingPermissions.delete(requestId)
+      const behavior = decision.behavior === 'allow' ? 'allow' : 'deny'
+      let result
+      if (behavior === 'allow') {
+        result = { behavior: 'allow' }
+        if (decision.updatedInput && typeof decision.updatedInput === 'object' && !Array.isArray(decision.updatedInput)) {
+          result.updatedInput = decision.updatedInput
+        }
+        if (decision.alwaysAllow && !entry.suppressAlwaysAllowRule) {
+          result.updatedPermissions = Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length
+            ? decision.updatedPermissions
+            : entry.suggestions?.length
+              ? entry.suggestions
+              : [{ type: 'addRules', rules: [{ toolName: entry.toolName }], behavior: 'allow', destination: 'session' }]
+        } else if (Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
+          result.updatedPermissions = decision.updatedPermissions
+        }
+        if (entry.toolUseID) result.toolUseID = entry.toolUseID
+      } else {
+        result = { behavior: 'deny', message: String(decision.message || 'Denied by user.') }
+        if (decision.interrupt) result.interrupt = true
+        if (entry.toolUseID) result.toolUseID = entry.toolUseID
+      }
+      entry.resolve(result)
+      emit([
+        {
+          type: 'permission.resolved',
+          messageId,
+          requestId,
+          behavior: result.behavior,
+          message: result.message || null,
+          updatedPermissions: result.updatedPermissions || null,
+        },
+      ])
+      return result
+    }
+
     const sdkOptions = {
+      ...extras,
       model: model || undefined,
       effort: effectiveEffort,
       permissionMode: sdkPermissionMode,
@@ -76,28 +265,18 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         if (stderr.length > 64_000) stderr = stderr.slice(-64_000)
         onStderr(text)
       },
-      spawnClaudeCodeProcess: (spawnOptions) => {
-        const args = buildWslArgs({
-          distro: this.distro,
-          cwd,
-          claudeBin: this.claudeBin,
-          args: spawnOptions.args,
-        })
-        const child = this.spawnImpl(this.wslExe, args, {
-          env: { ...process.env, WSL_UTF8: '1' },
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        })
-        activeChild = child
-        spawnOptions.signal.addEventListener(
-          'abort',
-          () => {
-            this.killTree(child)
-          },
-          { once: true },
-        )
-        return child
-      },
+      spawnClaudeCodeProcess: this._spawnFor({
+        cwd,
+        abortController,
+        registerChild: (child) => {
+          activeChild = child
+        },
+      }),
+    }
+    if (interactivePermissions && sdkOptions.permissionPrompts !== 'none') {
+      sdkOptions.canUseTool = canUseTool
+    } else if (!interactivePermissions && !sdkOptions.permissionPrompts) {
+      sdkOptions.permissionPrompts = 'none'
     }
     if (sdkPermissionMode === 'bypassPermissions') sdkOptions.allowDangerouslySkipPermissions = true
     if (resumeSessionId) sdkOptions.resume = resumeSessionId
@@ -106,6 +285,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     let iterable = null
     try {
       iterable = this.sdkQueryImpl({ prompt: String(prompt ?? ''), options: sdkOptions })
+      queryRef = iterable
     } catch (error) {
       failure = error
       stderr += `${stderr ? '\n' : ''}${error.message || String(error)}`
@@ -125,6 +305,14 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
           }
         }
       }
+
+      for (const entry of pendingPermissions.values()) {
+        if (!entry.settled) {
+          entry.settled = true
+          entry.resolve({ behavior: 'deny', message: cancelled ? 'Turn cancelled.' : 'Turn ended before permission was resolved.' })
+        }
+      }
+      pendingPermissions.clear()
 
       // Finish the parser and emit the final assistant.completed message.
       const exitCode = cancelled ? 143 : failure ? 1 : 0
@@ -158,13 +346,36 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       }
     })()
 
+    const control = async (action, args = []) => {
+      if (!SDK_CONTROL_METHODS.has(action)) throw new Error(`Unsupported SDK control method: ${action}`)
+      if (!queryRef || typeof queryRef[action] !== 'function') {
+        throw new Error(`SDK control method is not available for this turn: ${action}`)
+      }
+      const list = Array.isArray(args) ? args : [args]
+      if (action === 'setPermissionMode') return queryRef.setPermissionMode(mapSdkPermissionMode(list[0]))
+      return queryRef[action](...list)
+    }
+
     return {
       get child() {
         return activeChild
       },
+      get query() {
+        return queryRef
+      },
       done,
+      control,
+      resolvePermission,
+      pendingPermissions,
       cancel: () => {
         cancelled = true
+        for (const entry of pendingPermissions.values()) {
+          if (!entry.settled) {
+            entry.settled = true
+            entry.resolve({ behavior: 'deny', message: 'Turn cancelled.' })
+          }
+        }
+        pendingPermissions.clear()
         try {
           abortController.abort()
         } catch {
@@ -173,6 +384,111 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         if (activeChild) this.killTree(activeChild)
       },
     }
+  }
+
+  /**
+   * Run a temporary Query with streaming input held open (no prompt is sent) for SDK introspection
+   * or metadata controls when no turn is active.
+   */
+  async _withQuery({ cwd = '/home/claude', sdk = {}, timeoutMs = 20_000 } = {}, callback) {
+    const abortController = new AbortController()
+    let child = null
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const idlePrompt = (async function* () {
+      await gate
+    })()
+    const { extras } = buildSdkQueryExtras(sdk)
+    const options = {
+      ...extras,
+      cwd: this.hostCwd,
+      permissionMode: 'plan',
+      includePartialMessages: false,
+      persistSession: extras.persistSession ?? false,
+      abortController,
+      stderr: () => {},
+      spawnClaudeCodeProcess: this._spawnFor({
+        cwd,
+        abortController,
+        registerChild: (value) => {
+          child = value
+        },
+      }),
+    }
+    let q
+    try {
+      q = this.sdkQueryImpl({ prompt: idlePrompt, options })
+    } catch (error) {
+      release?.()
+      throw error
+    }
+    let timer
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => callback(q)),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            abortController.abort()
+            if (child) {
+              try {
+                this.killTree(child)
+              } catch {
+                // ignore
+              }
+            }
+            reject(new Error(`SDK control request timed out after ${timeoutMs}ms`))
+          }, timeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+      release?.()
+      abortController.abort()
+      if (child) {
+        try {
+          this.killTree(child)
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        await q?.return?.()
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async inspectSdk({ cwd = '/home/claude', sdk = {}, methods = SDK_INSPECT_METHODS, timeoutMs = 20_000 } = {}) {
+    return this._withQuery({ cwd, sdk, timeoutMs }, async (q) => {
+      const entries = await Promise.all(
+        methods.map(async (method) => {
+          if (typeof q?.[method] !== 'function') {
+            return [method, { ok: false, error: 'Method not available in this SDK version.' }]
+          }
+          try {
+            return [method, { ok: true, value: await q[method]() }]
+          } catch (error) {
+            return [method, { ok: false, error: error?.message || String(error) }]
+          }
+        }),
+      )
+      return { at: Date.now(), cwd, methods: Object.fromEntries(entries) }
+    })
+  }
+
+  async callSdkMethod({ cwd = '/home/claude', sdk = {}, method, args = [], timeoutMs = 20_000 } = {}) {
+    if (!SDK_CONTROL_METHODS.has(method)) throw new Error(`Unsupported SDK control method: ${method}`)
+    return this._withQuery({ cwd, sdk, timeoutMs }, async (q) => {
+      if (typeof q?.[method] !== 'function') {
+        throw new Error(`SDK control method is not available: ${method}`)
+      }
+      const list = Array.isArray(args) ? args : [args]
+      if (method === 'setPermissionMode') return q.setPermissionMode(mapSdkPermissionMode(list[0]))
+      return q[method](...list)
+    })
   }
 }
 

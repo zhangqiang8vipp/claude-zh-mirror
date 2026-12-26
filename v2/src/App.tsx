@@ -8,6 +8,7 @@ import { EmptyState } from './components/EmptyState'
 import { Composer } from './components/Composer'
 import { InspectorPanel } from './components/InspectorPanel'
 import { SettingsDialog } from './components/SettingsDialog'
+import { SdkDialog } from './components/SdkDialog'
 import { cn } from './lib/utils'
 import type { ToastItem } from './types'
 
@@ -97,6 +98,7 @@ export default function App() {
         </div>
       </main>
       <SettingsDialog />
+      <SdkDialog />
       <div className="toast-stack" aria-live="polite">
         {toasts.map((toast) => (
           <ToastView key={toast.id} toast={toast} onClose={() => dismissToast(toast.id)} />

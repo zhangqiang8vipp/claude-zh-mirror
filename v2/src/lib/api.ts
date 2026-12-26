@@ -5,6 +5,8 @@ import type {
   FolderListing,
   Health,
   ModelCatalogResponse,
+  PermissionDecision,
+  SdkCapabilities,
   Session,
   SessionEvent,
   SessionSummary,
@@ -74,6 +76,18 @@ export const api = {
     ),
   cancel: (id: string) =>
     request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  resolvePermission: (sessionId: string, requestId: string, decision: PermissionDecision) =>
+    request<{ ok: boolean; result: unknown }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
+      { method: 'POST', body: JSON.stringify(decision) },
+    ),
+  sdkCapabilities: (cwd?: string) =>
+    request<{ ok: boolean } & SdkCapabilities>(`/api/sdk/capabilities${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
+  sdkControl: (input: { sessionId?: string; action: string; args?: unknown[]; cwd?: string }) =>
+    request<{ ok: boolean; deferred?: boolean; action?: string; result?: unknown; session?: Session }>('/api/sdk/control', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
   workspaces: () => request<{ ok: boolean; projects: WorkspaceProject[]; root: string; defaultCwd: string }>('/api/files/workspaces'),
   folders: (path: string) => request<{ ok: boolean } & FolderListing>(`/api/files/folders?path=${encodeURIComponent(path)}`),
   createFolder: (parent: string, name: string) =>

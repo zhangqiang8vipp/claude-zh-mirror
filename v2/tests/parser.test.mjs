@@ -90,3 +90,62 @@ test('splits arbitrary chunks into JSONL lines', () => {
   assert.deepEqual(second.lines, ['{"b":2}'])
   assert.equal(second.rest, '')
 })
+
+test('maps extended official SDK messages into telemetry events without losing tool progress', () => {
+  const parser = new ClaudeTurnParser({ messageId: 'm-ext', now: () => 42 })
+  const events = feedAll(parser, [
+    { type: 'system', subtype: 'init', session_id: 's-ext', model: 'claude-sonnet-5-6', cwd: '/tmp' },
+    { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} } } },
+    { type: 'tool_progress', tool_use_id: 'toolu_1', tool_name: 'Bash', elapsed_time_seconds: 12.5, task_id: 'task-1', session_id: 's-ext' },
+    { type: 'tool_use_summary', summary: 'Ran the test suite', preceding_tool_use_ids: ['toolu_1'], session_id: 's-ext' },
+    { type: 'system', subtype: 'task_started', task_id: 'task-1', description: 'Run tests', subagent_type: 'tester', tool_use_id: 'toolu_1' },
+    { type: 'system', subtype: 'task_progress', task_id: 'task-1', description: 'Run tests', usage: { total_tokens: 10, tool_uses: 2, duration_ms: 500 }, summary: 'Almost done' },
+    { type: 'system', subtype: 'task_updated', task_id: 'task-1', patch: { status: 'running', is_backgrounded: true } },
+    { type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'All tests passed', output_file: '/tmp/out.txt' },
+    { type: 'system', subtype: 'hook_started', hook_id: 'h1', hook_name: 'pre-tool', hook_event: 'PreToolUse' },
+    { type: 'system', subtype: 'hook_progress', hook_id: 'h1', hook_name: 'pre-tool', hook_event: 'PreToolUse', stdout: 'running' },
+    { type: 'system', subtype: 'hook_response', hook_id: 'h1', hook_name: 'pre-tool', hook_event: 'PreToolUse', outcome: 'success', exit_code: 0 },
+    { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 1000, post_tokens: 200 } },
+    { type: 'system', subtype: 'status', status: 'compacting', permission_mode: 'default' },
+    { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 500, error_status: 529, error: 'overloaded' },
+    { type: 'system', subtype: 'files_persisted', files: [{ filename: 'a.txt', file_id: 'f1' }], failed: [], processed_at: '2026-01-01T00:00:00Z' },
+    { type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'toolu_1', message: 'denied', decision_reason: 'rule' },
+    { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 100, estimated_tokens_delta: 25 },
+    { type: 'system', subtype: 'session_state_changed', state: 'requires_action' },
+    { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'task-1', task_type: 'local_bash' }] },
+    { type: 'system', subtype: 'commands_changed', commands: [{ name: '/help' }] },
+    { type: 'system', subtype: 'informational', content: 'hello', level: 'notice' },
+    { type: 'auth_status', isAuthenticating: true, output: ['login'], session_id: 's-ext' },
+    { type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', utilization: 0.8 }, session_id: 's-ext' },
+    { type: 'prompt_suggestion', suggestion: 'Next step', session_id: 's-ext' },
+    { type: 'unknown_future_message', foo: 'bar', session_id: 's-ext' },
+  ])
+
+  const progress = events.find((event) => event.type === 'tool.progress')
+  assert.equal(progress.elapsedSeconds, 12.5)
+  assert.equal(progress.tool.progress.elapsedSeconds, 12.5)
+  assert.equal(events.find((event) => event.type === 'tool.summary').summary, 'Ran the test suite')
+  assert.equal(events.find((event) => event.type === 'task.started').task.description, 'Run tests')
+  assert.equal(events.find((event) => event.type === 'task.progress').usage.total_tokens, 10)
+  assert.equal(events.find((event) => event.type === 'task.updated').patch.is_backgrounded, true)
+  assert.equal(events.find((event) => event.type === 'task.completed').status, 'completed')
+  assert.equal(events.filter((event) => event.type === 'hook.event').length, 3)
+  assert.equal(events.find((event) => event.type === 'hook.event' && event.stage === 'response').outcome, 'success')
+  assert.equal(events.find((event) => event.type === 'compact.boundary').metadata.pre_tokens, 1000)
+  assert.equal(events.find((event) => event.type === 'sdk.status').permissionMode, 'default')
+  assert.equal(events.find((event) => event.type === 'api.retry').attempt, 1)
+  assert.equal(events.find((event) => event.type === 'files.persisted').files[0].file_id, 'f1')
+  assert.equal(events.find((event) => event.type === 'permission.denied').message, 'denied')
+  assert.equal(events.find((event) => event.type === 'thinking.tokens').estimatedTokens, 100)
+  assert.equal(events.find((event) => event.type === 'session.state').state, 'requires_action')
+  assert.equal(events.find((event) => event.type === 'tasks.changed').tasks.length, 1)
+  assert.equal(events.find((event) => event.type === 'commands.changed').commands[0].name, '/help')
+  assert.equal(events.find((event) => event.type === 'sdk.informational').content, 'hello')
+  assert.equal(events.find((event) => event.type === 'auth.status').isAuthenticating, true)
+  assert.equal(events.find((event) => event.type === 'rate.limit').info.status, 'allowed_warning')
+  assert.equal(events.find((event) => event.type === 'prompt.suggestion').suggestion, 'Next step')
+  assert.equal(events.find((event) => event.type === 'sdk.event' && event.rawType === 'unknown_future_message').payload.foo, 'bar')
+
+  const final = parser.finish({ exitCode: 0 }).find((event) => event.type === 'assistant.completed').message
+  assert.equal(final.tools[0].progress.elapsedSeconds, 12.5)
+})

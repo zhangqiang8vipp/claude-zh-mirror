@@ -7,12 +7,16 @@ import type {
   FilePreview,
   FileTree,
   Health,
+  PermissionDecision,
+  PermissionRequest,
+  SdkCapabilities,
   Session,
   SessionEvent,
   SessionSummary,
   Settings,
   ToastItem,
   ToastKind,
+  ToolCall,
   UserMessage,
   WorkspaceProject,
 } from '../types'
@@ -38,6 +42,10 @@ interface WorkbenchState {
   composerDraft: string
   inspectorOpen: boolean
   settingsOpen: boolean
+  sdkOpen: boolean
+  sdkCapabilities: SdkCapabilities | null
+  sdkLoading: boolean
+  sdkError: string | null
   sidebarOpen: boolean
   workspaces: WorkspaceProject[]
   files: FileTree | null
@@ -55,12 +63,16 @@ interface WorkbenchState {
   deleteSession: (id: string) => Promise<void>
   sendMessage: (text: string) => Promise<void>
   cancelTurn: () => Promise<void>
-  updateSettings: (patch: Partial<Settings>) => Promise<void>
+  updateSettings: (patch: Partial<Settings>) => Promise<boolean>
   updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; permissionMode?: string; title?: string }) => Promise<void>
   setComposerDraft: (text: string) => void
   setComposerError: (error: string | null) => void
   setInspectorOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
+  setSdkOpen: (open: boolean) => void
+  loadSdkCapabilities: () => Promise<void>
+  sdkControl: (action: string, args?: unknown[]) => Promise<{ ok: boolean; result?: unknown; deferred?: boolean; error?: string }>
+  resolvePermission: (requestId: string, decision: PermissionDecision) => Promise<boolean>
   setSidebarOpen: (open: boolean) => void
   loadFileTree: (path: string) => Promise<void>
   openFile: (path: string) => Promise<void>
@@ -76,6 +88,12 @@ function replaceMessage(session: Session, messageId: string, replacement: Assist
   if (index >= 0) messages[index] = replacement
   else messages.push(replacement)
   return { ...session, messages }
+}
+
+function appendTelemetry(message: AssistantMessage, event: SessionEvent): AssistantMessage {
+  const telemetry = [...(message.telemetry || []), event]
+  if (telemetry.length > 300) telemetry.splice(0, telemetry.length - 300)
+  return { ...message, telemetry }
 }
 
 function updateAssistant(session: Session, messageId: string, updater: (message: AssistantMessage) => AssistantMessage): Session {
@@ -105,6 +123,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   composerDraft: '',
   inspectorOpen: false,
   settingsOpen: false,
+  sdkOpen: false,
+  sdkCapabilities: null,
+  sdkLoading: false,
+  sdkError: null,
   sidebarOpen: true,
   workspaces: [],
   files: null,
@@ -324,8 +346,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         health: state.health ? { ...state.health, settings } : state.health,
       }))
       await get().refreshHealth(false)
+      return true
     } catch (error) {
       get().toast(error instanceof Error ? error.message : '保存设置失败', 'error')
+      return false
     }
   },
 
@@ -355,6 +379,80 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  setSdkOpen(open) {
+    set({ sdkOpen: open })
+    if (open) void get().loadSdkCapabilities()
+  },
+
+  async loadSdkCapabilities() {
+    const cwd = get().session?.cwd || get().settings?.defaultCwd || '/home/claude'
+    set({ sdkLoading: true, sdkError: null })
+    try {
+      const res = await api.sdkCapabilities(cwd)
+      set({ sdkCapabilities: { at: res.at, cwd: res.cwd, methods: res.methods } })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '读取 SDK 能力失败'
+      set({ sdkError: message })
+      get().toast(message, 'error')
+    } finally {
+      set({ sdkLoading: false })
+    }
+  },
+
+  async sdkControl(action, args = []) {
+    const sessionId = get().activeId || undefined
+    try {
+      const res = await api.sdkControl({ sessionId, action, args })
+      if (res.session && get().session) {
+        set({ session: { ...get().session!, ...res.session } })
+      }
+      void get().refreshSessions()
+      get().toast(res.deferred ? '已保存，下一轮生效' : `SDK ${action} 已执行`, 'success')
+      return { ok: true, result: res.result, deferred: res.deferred }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `SDK ${action} 失败`
+      set({ sdkError: message })
+      get().toast(message, 'error')
+      return { ok: false, error: message }
+    }
+  },
+
+  async resolvePermission(requestId, decision) {
+    const sessionId = get().activeId
+    if (!sessionId) return false
+    const current = get().session
+    if (current) {
+      set({
+        session: {
+          ...current,
+          messages: current.messages.map((message) => {
+            if (message.role !== 'assistant' || !message.permissions?.some((item) => item.requestId === requestId)) return message
+            return {
+              ...message,
+              permissions: message.permissions.map((item) =>
+                item.requestId === requestId
+                  ? {
+                      ...item,
+                      status: decision.behavior === 'allow' ? 'allowed' : 'denied',
+                      resolvedAt: Date.now(),
+                      message: decision.message || null,
+                    }
+                  : item,
+              ),
+            }
+          }),
+        },
+      })
+    }
+    try {
+      await api.resolvePermission(sessionId, requestId, decision)
+      return true
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : '权限审批提交失败', 'error')
+      return false
+    }
   },
 
   setSidebarOpen(open) {
@@ -444,7 +542,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       case 'tool.updated':
       case 'tool.completed': {
         const messageId = event.messageId as string
-        const tool = event.tool as AssistantMessage['tools'][number]
+        const tool = event.tool as ToolCall
         set({
           session: updateAssistant(current, messageId, (message) => ({
             ...message,
@@ -452,6 +550,83 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
               ? message.tools.map((item) => (item.id === tool.id ? tool : item))
               : [...message.tools, tool],
           })),
+        })
+        return
+      }
+      case 'permission.request': {
+        const messageId = event.messageId as string
+        const permission: PermissionRequest = {
+          id: String(event.requestId),
+          requestId: String(event.requestId),
+          toolName: String(event.toolName || 'tool'),
+          input: (event.input as Record<string, unknown>) || {},
+          title: (event.title as string | null) || null,
+          displayName: (event.displayName as string | null) || null,
+          description: (event.description as string | null) || null,
+          decisionReason: (event.decisionReason as string | null) || null,
+          blockedPath: (event.blockedPath as string | null) || null,
+          mcpServer: (event.mcpServer as PermissionRequest['mcpServer']) || null,
+          suggestions: Array.isArray(event.suggestions) ? event.suggestions : [],
+          defaultToNo: Boolean(event.defaultToNo),
+          suppressAlwaysAllowRule: Boolean(event.suppressAlwaysAllowRule),
+          autoModeUnchecked: Boolean(event.autoModeUnchecked),
+          toolUseID: (event.toolUseID as string | null) || null,
+          status: 'pending',
+          createdAt: Number(event.createdAt || Date.now()),
+        }
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            permissions: [...(message.permissions || []).filter((item) => item.requestId !== permission.requestId), permission],
+          })),
+        })
+        return
+      }
+      case 'permission.resolved': {
+        const messageId = event.messageId as string
+        const requestId = String(event.requestId || '')
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            permissions: (message.permissions || []).map((item) =>
+              item.requestId === requestId
+                ? {
+                    ...item,
+                    status: event.behavior === 'allow' ? 'allowed' : 'denied',
+                    resolvedAt: Date.now(),
+                    message: (event.message as string | null) || null,
+                  }
+                : item,
+            ),
+          })),
+        })
+        return
+      }
+      case 'tool.progress': {
+        const messageId = event.messageId as string
+        if (!messageId) return
+        set({
+          session: updateAssistant(current, messageId, (message) => {
+            const tool = event.tool as ToolCall | null
+            const tools = tool
+              ? message.tools.some((item) => item.id === tool.id)
+                ? message.tools.map((item) => (item.id === tool.id ? tool : item))
+                : [...message.tools, tool]
+              : message.tools.map((item) =>
+                  item.id === event.toolId
+                    ? {
+                        ...item,
+                        progress: {
+                          elapsedSeconds: (event.elapsedSeconds as number | null) ?? null,
+                          taskId: (event.taskId as string | null) ?? null,
+                          subagentType: (event.subagentType as string | null) ?? null,
+                          description: (event.description as string | null) ?? null,
+                        },
+                      }
+                    : item,
+                )
+            return appendTelemetry({ ...message, tools }, event)
+          }),
         })
         return
       }
@@ -514,8 +689,15 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         if (settings) set({ settings })
         return
       }
-      default:
+      default: {
+        if (event.messageId && event.type !== 'result' && event.type !== 'claude.stderr') {
+          const messageId = event.messageId as string
+          set({
+            session: updateAssistant(current, messageId, (message) => appendTelemetry(message, event)),
+          })
+        }
         return
+      }
     }
   },
 }))

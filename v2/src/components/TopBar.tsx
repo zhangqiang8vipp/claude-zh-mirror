@@ -7,6 +7,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Settings2,
+  TerminalSquare,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, STATUS_LABELS } from '../lib/utils'
@@ -21,6 +22,8 @@ export function TopBar() {
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const sdkOpen = useWorkbench((state) => state.sdkOpen)
+  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const updateActiveSession = useWorkbench((state) => state.updateActiveSession)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -121,6 +124,14 @@ export function TopBar() {
           onClick={() => setInspectorOpen(!inspectorOpen)}
         >
           <FolderTree size={16} />
+        </button>
+        <button
+          type="button"
+          className={cn('icon-btn', sdkOpen && 'is-active')}
+          title="SDK 控制台：Options / 权限审批 / MCP / Hooks / Query 控制"
+          onClick={() => setSdkOpen(true)}
+        >
+          <TerminalSquare size={16} />
         </button>
         <button type="button" className="icon-btn" title="设置 (Ctrl ,)" onClick={() => setSettingsOpen(true)}>
           <Settings2 size={16} />

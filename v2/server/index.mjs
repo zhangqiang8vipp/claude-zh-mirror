@@ -5,11 +5,17 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { DIST_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
-import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS } from './store.mjs'
+import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS, normalizePermissionMode } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
 import { Translator, TranslationError, requiresOutgoingTranslation } from './translate.mjs'
 import { CLAUDE_BRIDGE_CHANNEL } from './claude-bridge.mjs'
-import { createClaudeBridge, CLAUDE_SDK_PROTOCOL } from './claude-sdk-bridge.mjs'
+import {
+  createClaudeBridge,
+  CLAUDE_SDK_PROTOCOL,
+  SDK_CONTROL_METHODS,
+  SDK_INSPECT_METHODS,
+} from './claude-sdk-bridge.mjs'
+import { normalizeSdkOptions } from './sdk-options.mjs'
 import { WorkspaceFiles } from './files.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -81,8 +87,20 @@ export async function createWorkbenchServer({
       claudeBin: value.claudeBin,
       defaultCwd: value.defaultCwd,
       showThinking: value.showThinking,
+      sdk: value.sdk || {},
     }
   }
+
+  const CORE_EVENT_TYPES = new Set([
+    'claude.init',
+    'assistant.delta',
+    'assistant.thinking',
+    'tool.started',
+    'tool.updated',
+    'tool.completed',
+    'result',
+  ])
+  const MAX_TELEMETRY_EVENTS = 300
 
   function emit(sessionId, event) {
     return bus.publish(sessionId, event)
@@ -216,6 +234,8 @@ export async function createWorkbenchServer({
       translationStatus: 'pending',
       blocks: [],
       tools: [],
+      permissions: [],
+      telemetry: [],
       usage: null,
       costUsd: null,
       durationMs: null,
@@ -244,8 +264,45 @@ export async function createWorkbenchServer({
       permissionMode: session.permissionMode || 'acceptEdits',
       resumeSessionId: session.claudeSessionId || '',
       sessionId: cliSessionId,
+      sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
       onEvent: (event) => {
         if (event.type === 'assistant.completed') return
+        if (event.type === 'permission.request') {
+          if (!Array.isArray(assistantMessage.permissions)) assistantMessage.permissions = []
+          assistantMessage.permissions.push({
+            id: event.requestId,
+            requestId: event.requestId,
+            toolName: event.toolName,
+            input: event.input || {},
+            title: event.title || null,
+            displayName: event.displayName || null,
+            description: event.description || null,
+            decisionReason: event.decisionReason || null,
+            blockedPath: event.blockedPath || null,
+            mcpServer: event.mcpServer || null,
+            suggestions: event.suggestions || [],
+            defaultToNo: Boolean(event.defaultToNo),
+            suppressAlwaysAllowRule: Boolean(event.suppressAlwaysAllowRule),
+            autoModeUnchecked: Boolean(event.autoModeUnchecked),
+            toolUseID: event.toolUseID || null,
+            status: 'pending',
+            createdAt: event.createdAt || Date.now(),
+          })
+          store.persist()
+          emit(session.id, { ...event, sessionId: session.id })
+          return
+        }
+        if (event.type === 'permission.resolved') {
+          const permission = (assistantMessage.permissions || []).find((item) => item.requestId === event.requestId)
+          if (permission) {
+            permission.status = event.behavior === 'allow' ? 'allowed' : 'denied'
+            permission.message = event.message || null
+            permission.resolvedAt = Date.now()
+          }
+          store.persist()
+          emit(session.id, { ...event, sessionId: session.id })
+          return
+        }
         if (event.type === 'claude.init') {
           if (event.model && session.modelActual !== event.model) {
             session.modelActual = event.model
@@ -254,6 +311,13 @@ export async function createWorkbenchServer({
           }
           emit(session.id, { ...event, sessionId: session.id, modelActual: session.modelActual || event.model || null })
           return
+        }
+        if (!CORE_EVENT_TYPES.has(event.type)) {
+          if (!Array.isArray(assistantMessage.telemetry)) assistantMessage.telemetry = []
+          assistantMessage.telemetry.push(event)
+          if (assistantMessage.telemetry.length > MAX_TELEMETRY_EVENTS) {
+            assistantMessage.telemetry.splice(0, assistantMessage.telemetry.length - MAX_TELEMETRY_EVENTS)
+          }
         }
         emit(session.id, { ...event, sessionId: session.id })
       },
@@ -269,7 +333,12 @@ export async function createWorkbenchServer({
       try {
         const result = await runPromise.done
         const index = session.messages.findIndex((message) => message.id === assistantMessage.id)
+        const previous = index >= 0 ? session.messages[index] : null
         const finalMessage = result.message
+        if (previous) {
+          finalMessage.permissions = previous.permissions || []
+          finalMessage.telemetry = previous.telemetry || []
+        }
         if (index >= 0) session.messages[index] = finalMessage
         if (finalMessage.claudeSessionId) session.claudeSessionId = finalMessage.claudeSessionId
         if (result.sessionId) session.claudeSessionId = result.sessionId
@@ -444,11 +513,103 @@ export async function createWorkbenchServer({
     if (pathname === '/api/settings' && method === 'PATCH') {
       const patch = await readJsonBody(req)
       if (patch.cwd !== undefined) patch.cwd = undefined
+      if (patch.sdk !== undefined) {
+        try {
+          patch.sdk = normalizeSdkOptions(patch.sdk, { strict: true })
+        } catch (error) {
+          error.statusCode = 400
+          throw error
+        }
+      }
       settings = store.updateSettings(patch)
       bridgeImpl.updateConfig({ distro: settings.distro, claudeBin: settings.claudeBin })
       filesImpl.setDistro(settings.distro)
       emit(null, { type: 'settings.updated', settings: publicSettings(settings) })
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings) })
+    }
+
+    if (pathname === '/api/sdk/capabilities' && method === 'GET') {
+      const cwd = url.searchParams.get('cwd') || settings.defaultCwd || '/home/claude'
+      if (!isSafeCwd(cwd)) return sendJson(res, 400, { ok: false, error: 'Invalid workspace path' })
+      if (typeof bridgeImpl.inspectSdk !== 'function') {
+        return sendJson(res, 501, { ok: false, error: 'SDK inspection requires the official Agent SDK bridge.' })
+      }
+      const methodsParam = url.searchParams.get('methods')
+      const methods = methodsParam ? methodsParam.split(',').map((item) => item.trim()).filter(Boolean) : SDK_INSPECT_METHODS
+      const invalid = methods.filter((method) => !SDK_INSPECT_METHODS.includes(method))
+      if (invalid.length) {
+        return sendJson(res, 400, { ok: false, error: `Unsupported inspection methods: ${invalid.join(', ')}` })
+      }
+      const result = await bridgeImpl.inspectSdk({ cwd, sdk: settings.sdk, methods })
+      return sendJson(res, 200, { ok: true, ...result })
+    }
+
+    if (pathname === '/api/sdk/control' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = String(body.action || '')
+      if (!SDK_CONTROL_METHODS.has(action)) {
+        return sendJson(res, 400, { ok: false, error: `Unsupported SDK control method: ${action}` })
+      }
+      const args = body.args === undefined ? [] : body.args
+      if (!Array.isArray(args)) return sendJson(res, 400, { ok: false, error: 'args must be an array' })
+      const session = body.sessionId ? store.getSession(String(body.sessionId)) : null
+      if (body.sessionId && !session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
+      const active = session ? activeTurns.get(session.id) : null
+      let payload = args
+
+      try {
+        if (session && action === 'setModel') {
+          const model = String(args[0] ?? '')
+          store.updateSession(session.id, { model })
+          if (!active) {
+            emit(session.id, { type: 'session.updated', session })
+            return sendJson(res, 200, { ok: true, deferred: true, session })
+          }
+        }
+        if (session && action === 'setPermissionMode') {
+          const next = normalizePermissionMode(args[0])
+          if (!PERMISSION_MODES.includes(next)) return sendJson(res, 400, { ok: false, error: 'Invalid permission mode.' })
+          payload = [next]
+          store.updateSession(session.id, { permissionMode: next })
+          if (!active) {
+            emit(session.id, { type: 'session.updated', session })
+            return sendJson(res, 200, { ok: true, deferred: true, session })
+          }
+        }
+        if (action === 'setMaxThinkingTokens') {
+          const nextSdk = normalizeSdkOptions({ ...(settings.sdk || {}), maxThinkingTokens: args[0] ?? null }, { strict: true })
+          settings = store.updateSettings({ sdk: nextSdk })
+          emit(null, { type: 'settings.updated', settings: publicSettings(settings) })
+          if (!active) {
+            return sendJson(res, 200, { ok: true, deferred: true, settings: publicSettings(settings) })
+          }
+        }
+        if (action === 'interrupt' && !active) {
+          return sendJson(res, 200, { ok: true, interrupted: false })
+        }
+
+        let result
+        if (active) {
+          if (typeof active.run?.control !== 'function') {
+            return sendJson(res, 501, { ok: false, error: 'Active turn does not support SDK controls.' })
+          }
+          result = await active.run.control(action, payload)
+        } else {
+          if (action === 'setModel' || action === 'setPermissionMode' || action === 'setMaxThinkingTokens') {
+            return sendJson(res, 200, { ok: true, deferred: true, session })
+          }
+          if (typeof bridgeImpl.callSdkMethod !== 'function') {
+            return sendJson(res, 501, { ok: false, error: 'SDK controls require the official Agent SDK bridge.' })
+          }
+          const cwd = session?.cwd || body.cwd || settings.defaultCwd || '/home/claude'
+          if (!isSafeCwd(cwd)) return sendJson(res, 400, { ok: false, error: 'Invalid workspace path' })
+          result = await bridgeImpl.callSdkMethod({ cwd, sdk: settings.sdk, method: action, args: payload })
+        }
+        if (session) emit(session.id, { type: 'session.updated', session })
+        return sendJson(res, 200, { ok: true, action, result, ...(session ? { session } : {}) })
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+      }
     }
 
     if (pathname === '/api/sessions' && method === 'GET') {
@@ -483,6 +644,14 @@ export async function createWorkbenchServer({
         if (body.effort !== undefined && !EFFORT_LEVELS.includes(body.effort)) {
           throw Object.assign(new Error('Invalid effort level'), { statusCode: 400 })
         }
+        if (body.sdk !== undefined) {
+          try {
+            body.sdk = normalizeSdkOptions(body.sdk, { strict: true })
+          } catch (error) {
+            error.statusCode = 400
+            throw error
+          }
+        }
         const patch = {}
         if (body.title !== undefined) patch.title = sanitizeTitle(body.title) || session.title
         if (body.cwd !== undefined) {
@@ -492,6 +661,7 @@ export async function createWorkbenchServer({
         if (body.model !== undefined) patch.model = String(body.model)
         if (body.effort !== undefined) patch.effort = body.effort
         if (body.permissionMode !== undefined) patch.permissionMode = body.permissionMode
+        if (body.sdk !== undefined) patch.sdk = body.sdk
         const updated = store.updateSession(session.id, patch)
         emit(session.id, { type: 'session.updated', session: updated })
         return sendJson(res, 200, { ok: true, session: updated })
@@ -532,6 +702,28 @@ export async function createWorkbenchServer({
       emit(session.id, { type: 'session.status', sessionId: session.id, status: 'cancelling' })
       active.run?.cancel?.()
       return sendJson(res, 200, { ok: true, cancelled: true })
+    }
+
+    const permissionMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/permissions\/([^/]+)$/)
+    if (permissionMatch && method === 'POST') {
+      const session = store.getSession(permissionMatch[1])
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
+      const active = activeTurns.get(session.id)
+      if (!active || typeof active.run?.resolvePermission !== 'function') {
+        return sendJson(res, 409, { ok: false, error: 'No active turn with pending permissions.' })
+      }
+      const body = await readJsonBody(req)
+      const decision = {
+        behavior: body.behavior === 'allow' ? 'allow' : 'deny',
+        alwaysAllow: Boolean(body.alwaysAllow),
+        updatedInput: body.updatedInput && typeof body.updatedInput === 'object' ? body.updatedInput : undefined,
+        updatedPermissions: Array.isArray(body.updatedPermissions) ? body.updatedPermissions : undefined,
+        message: body.message,
+        interrupt: Boolean(body.interrupt),
+      }
+      const result = active.run.resolvePermission(permissionMatch[2], decision)
+      if (!result) return sendJson(res, 404, { ok: false, error: 'Permission request not found or already resolved.' })
+      return sendJson(res, 200, { ok: true, result })
     }
 
     if (pathname === '/api/files/workspaces' && method === 'GET') {

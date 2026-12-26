@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { DATA_DIR, ALLOWED_HOME, DEFAULT_DISTRO, DEFAULT_CLAUDE_BIN } from './paths.mjs'
+import { normalizeSdkOptions, SDK_CONTROL_DEFAULTS } from './sdk-options.mjs'
 
 export const PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions']
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -19,6 +20,7 @@ export const DEFAULT_SETTINGS = {
   claudeBin: DEFAULT_CLAUDE_BIN,
   defaultCwd: ALLOWED_HOME,
   showThinking: false,
+  sdk: { ...SDK_CONTROL_DEFAULTS },
 }
 
 const STATE_VERSION = 2
@@ -64,6 +66,10 @@ export class WorkbenchStore {
     for (const key of allowed) {
       if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
         const value = patch[key]
+        if (key === 'sdk') {
+          this.state.settings.sdk = normalizeSdkOptions(value, { strict: true })
+          continue
+        }
         if (key === 'displayMode' && !['zh', 'en', 'bilingual'].includes(value)) continue
         if (key === 'permissionMode' && !PERMISSION_MODES.includes(value)) continue
         if (key === 'effort' && !EFFORT_LEVELS.includes(value)) continue
@@ -101,6 +107,7 @@ export class WorkbenchStore {
       permissionMode: normalizePermissionMode(permissionMode || this.state.settings.permissionMode),
       modelActual: null,
       claudeSessionId: null,
+      sdk: {},
       status: 'idle',
       messages: [],
     }
@@ -115,12 +122,13 @@ export class WorkbenchStore {
   updateSession(id, patch) {
     const session = this.getSession(id)
     if (!session) return null
-    const allowed = ['title', 'cwd', 'model', 'effort', 'permissionMode', 'status', 'claudeSessionId', 'modelActual']
+    const allowed = ['title', 'cwd', 'model', 'effort', 'permissionMode', 'status', 'claudeSessionId', 'modelActual', 'sdk']
     for (const key of allowed) {
       if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue
       if (patch[key] === undefined) continue
       if (key === 'permissionMode') session[key] = normalizePermissionMode(patch[key])
       else if (key === 'effort') session[key] = normalizeEffort(patch[key])
+      else if (key === 'sdk') session[key] = normalizeSdkOptions(patch[key], { strict: true })
       else session[key] = patch[key]
     }
     session.updatedAt = this.now()
@@ -189,11 +197,18 @@ export function normalizeEffort(value) {
 }
 
 function normalizeSettings(settings) {
+  let sdk = { ...SDK_CONTROL_DEFAULTS }
+  try {
+    sdk = normalizeSdkOptions(settings.sdk, { strict: false })
+  } catch {
+    // keep defaults
+  }
   return {
     ...DEFAULT_SETTINGS,
     ...settings,
     permissionMode: normalizePermissionMode(settings.permissionMode),
     effort: normalizeEffort(settings.effort),
+    sdk,
   }
 }
 
@@ -207,6 +222,7 @@ function normalizeSession(session) {
     modelActual: session.modelActual || null,
     permissionMode: normalizePermissionMode(session.permissionMode),
     claudeSessionId: session.claudeSessionId || null,
+    sdk: session.sdk && typeof session.sdk === 'object' && !Array.isArray(session.sdk) ? session.sdk : {},
     status: session.status || 'idle',
     messages: Array.isArray(session.messages) ? session.messages : [],
   }

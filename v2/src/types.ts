@@ -15,6 +15,7 @@ export interface Settings {
   claudeBin: string
   defaultCwd: string
   showThinking: boolean
+  sdk: Record<string, unknown>
 }
 
 export interface ClaudeProbe {
@@ -86,6 +87,55 @@ export interface ToolCall {
   status: 'running' | 'done' | 'error'
   result: string | null
   isError: boolean
+  progress?: {
+    elapsedSeconds?: number | null
+    taskId?: string | null
+    subagentType?: string | null
+    description?: string | null
+  } | null
+}
+
+export interface PermissionRequest {
+  id: string
+  requestId: string
+  toolName: string
+  input: Record<string, unknown>
+  title?: string | null
+  displayName?: string | null
+  description?: string | null
+  decisionReason?: string | null
+  blockedPath?: string | null
+  mcpServer?: { name: string; source: string } | null
+  suggestions?: unknown[]
+  defaultToNo?: boolean
+  suppressAlwaysAllowRule?: boolean
+  autoModeUnchecked?: boolean
+  toolUseID?: string | null
+  status: 'pending' | 'allowed' | 'denied'
+  createdAt: number
+  resolvedAt?: number
+  message?: string | null
+}
+
+export interface PermissionDecision {
+  behavior: 'allow' | 'deny'
+  alwaysAllow?: boolean
+  updatedInput?: Record<string, unknown>
+  updatedPermissions?: unknown[]
+  message?: string
+  interrupt?: boolean
+}
+
+export interface SdkMethodResult {
+  ok: boolean
+  value?: unknown
+  error?: string
+}
+
+export interface SdkCapabilities {
+  at: number
+  cwd: string
+  methods: Record<string, SdkMethodResult>
 }
 
 export interface UserMessage {
@@ -109,6 +159,8 @@ export interface AssistantMessage {
   translationError?: string
   blocks: MessageBlock[]
   tools: ToolCall[]
+  permissions?: PermissionRequest[]
+  telemetry?: SessionEvent[]
   usage: Record<string, unknown> | null
   costUsd: number | null
   durationMs: number | null
@@ -128,6 +180,7 @@ export interface Session {
   modelActual?: string | null
   permissionMode: PermissionMode
   claudeSessionId: string | null
+  sdk?: Record<string, unknown>
   status: string
   messages: Array<UserMessage | AssistantMessage>
 }

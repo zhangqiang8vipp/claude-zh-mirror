@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn } from '../lib/utils'
 import type { GitDiffResult } from '../types'
+import { Tooltip } from './ui/Tooltip'
 
 interface ParsedHunk {
   header: string
@@ -90,10 +91,12 @@ export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   return (
     <div className="git-panel">
       <div className="git-toolbar">
-        <div className="git-branch" title={data?.toplevel || targetPath}>
-          <GitBranch size={12} />
-          <span>{data?.branch || 'Git'}</span>
-        </div>
+        <Tooltip content={data?.toplevel || targetPath}>
+          <div className="git-branch">
+            <GitBranch size={12} />
+            <span>{data?.branch || 'Git'}</span>
+          </div>
+        </Tooltip>
         <div className="git-scope-switch" role="group" aria-label="Diff 范围">
           {(
             [
@@ -112,15 +115,16 @@ export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className="mini-icon-btn"
-          title="刷新 Git diff"
-          onClick={() => setLocalTick((value) => value + 1)}
-          disabled={loading}
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-        </button>
+        <Tooltip content="刷新 Git diff">
+          <button
+            type="button"
+            className="mini-icon-btn"
+            onClick={() => setLocalTick((value) => value + 1)}
+            disabled={loading}
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </Tooltip>
       </div>
 
       {data && !data.isRepo && (
@@ -165,7 +169,9 @@ export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
             <div key={file.file} className="git-file">
               <div className="git-file-head">
                 <FileCode2 size={12} />
-                <code title={file.file}>{file.file}</code>
+                <Tooltip content={file.file}>
+                  <code>{file.file}</code>
+                </Tooltip>
                 {file.added > 0 && <span className="rewind-add">+{file.added}</span>}
                 {file.removed > 0 && <span className="rewind-del">-{file.removed}</span>}
               </div>

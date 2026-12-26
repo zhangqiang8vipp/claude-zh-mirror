@@ -16,6 +16,7 @@ import type { ToolCall, ToolPatchHunk } from '../types'
 import { cn, summarizeToolInput } from '../lib/utils'
 import { extractToolDiffs } from '../lib/tool-diffs'
 import { DiffView } from './DiffView'
+import { Tooltip } from './ui/Tooltip'
 
 function ToolIcon({ name }: { name: string }) {
   const lower = name.toLowerCase()
@@ -74,7 +75,9 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
             <div className="tool-diff-head">
               <FilePenLine size={12} />
               <span className="tool-diff-label">官方 structuredPatch</span>
-              <code title={patchFile}>{patchFile}</code>
+              <Tooltip content={patchFile}>
+                <code>{patchFile}</code>
+              </Tooltip>
             </div>
             <StructuredPatchView hunks={structuredPatch} />
           </div>
@@ -87,7 +90,9 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
                 <div className="tool-diff-head">
                   <FilePenLine size={12} />
                   <span className="tool-diff-label">{block.label}</span>
-                  <code title={block.filePath}>{block.filePath}</code>
+                  <Tooltip content={block.filePath}>
+                    <code>{block.filePath}</code>
+                  </Tooltip>
                 </div>
                 <DiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
               </div>

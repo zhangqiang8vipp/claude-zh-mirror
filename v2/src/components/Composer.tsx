@@ -7,6 +7,7 @@ import { ModelPicker, PermissionPicker } from './ComposerPickers'
 import { FolderPickerDialog } from './FolderPickerDialog'
 import { filterSlashCommands, SlashCommandMenu } from './SlashCommandMenu'
 import type { SlashCommandInfo } from '../types'
+import { Tooltip } from './ui/Tooltip'
 
 function folderTitle(posixPath: string) {
   if (posixPath === '/home/claude') return '主目录'
@@ -118,9 +119,11 @@ export function Composer() {
           <div className="composer-error" role="alert">
             <CircleAlert size={14} />
             <span>{composerError}</span>
-            <button type="button" className="mini-icon-btn ml-auto" onClick={() => setComposerError(null)} title="关闭">
-              <X size={13} />
-            </button>
+            <Tooltip content="关闭">
+              <button type="button" className="mini-icon-btn ml-auto" onClick={() => setComposerError(null)}>
+                <X size={13} />
+              </button>
+            </Tooltip>
           </div>
         )}
         <div className="composer-shell">
@@ -208,37 +211,41 @@ export function Composer() {
                   onUltracodeChange={(next) => void updateActiveSession({ ultracode: next })}
                 />
                 {canStop ? (
-                  <button type="button" className="send-btn send-btn-stop" onClick={() => void cancelTurn()} title="停止本轮">
-                    <Square size={13} fill="currentColor" />
-                  </button>
+                  <Tooltip content="停止本轮">
+                    <button type="button" className="send-btn send-btn-stop" onClick={() => void cancelTurn()}>
+                      <Square size={13} fill="currentColor" />
+                    </button>
+                  </Tooltip>
                 ) : (
-                  <button
-                    type="button"
-                    className="send-btn"
-                    onClick={() => void submit()}
-                    disabled={busy || !draft.trim()}
-                    title="发送 (Enter)"
-                  >
-                    {busy ? <LoaderCircle size={15} className="animate-spin" /> : <ArrowUp size={17} strokeWidth={2.2} />}
-                  </button>
+                  <Tooltip content="发送 (Enter)">
+                    <button
+                      type="button"
+                      className="send-btn"
+                      onClick={() => void submit()}
+                      disabled={busy || !draft.trim()}
+                    >
+                      {busy ? <LoaderCircle size={15} className="animate-spin" /> : <ArrowUp size={17} strokeWidth={2.2} />}
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             </div>
           </div>
 
           <div className="composer-underbar">
-            <button
-              type="button"
-              className="folder-chip"
-              onClick={() => setFolderOpen(true)}
-              disabled={!session}
-              title="选择工作文件夹"
-            >
-              <Folder size={14} />
-              <span className="folder-chip-name">{folderTitle(cwd)}</span>
-              <span className="folder-chip-path">{compactPath(cwd)}</span>
-              <ChevronDown size={12} className="folder-chip-chevron" />
-            </button>
+            <Tooltip content="选择工作文件夹">
+              <button
+                type="button"
+                className="folder-chip"
+                onClick={() => setFolderOpen(true)}
+                disabled={!session}
+              >
+                <Folder size={14} />
+                <span className="folder-chip-name">{folderTitle(cwd)}</span>
+                <span className="folder-chip-path">{compactPath(cwd)}</span>
+                <ChevronDown size={12} className="folder-chip-chevron" />
+              </button>
+            </Tooltip>
             <div className="composer-pipeline" aria-label="翻译管线">
               {translatingInput || translatingOutput ? (
                 <LoaderCircle size={12} className="animate-spin text-[var(--accent)]" />

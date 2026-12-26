@@ -18,6 +18,7 @@ import { buildModelChoices, EFFORT_OPTIONS, PERMISSION_OPTIONS, resolveModelValu
 import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
+import { Tooltip } from './ui/Tooltip'
 
 const THEMES: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [
   { value: 'system', label: '跟随系统', icon: Monitor },
@@ -93,9 +94,11 @@ export function SettingsDialog() {
             <div className="settings-kicker">Claude ZH 2.0</div>
             <h2 className="settings-title">工作台设置</h2>
           </div>
-          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)} title="关闭">
-            <X size={16} />
-          </button>
+          <Tooltip content="关闭">
+            <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)}>
+              <X size={16} />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="settings-scroll">
@@ -232,15 +235,15 @@ export function SettingsDialog() {
               </div>
               <div className="choice-row choice-wrap">
                 {buildModelChoices(models).map((item) => (
-                  <button
-                    key={item.value || 'default'}
-                    type="button"
-                    className={cn('choice-chip', draft.model === item.value && 'is-active')}
-                    onClick={() => set('model', item.value)}
-                    title={item.hint}
-                  >
-                    {item.label}
-                  </button>
+                  <Tooltip key={item.value || 'default'} content={item.hint}>
+                    <button
+                      type="button"
+                      className={cn('choice-chip', draft.model === item.value && 'is-active')}
+                      onClick={() => set('model', item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  </Tooltip>
                 ))}
               </div>
             </div>
@@ -248,15 +251,15 @@ export function SettingsDialog() {
               <div className="field-label">默认思考强度（Effort）</div>
               <div className="choice-row choice-wrap">
                 {EFFORT_OPTIONS.map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    className={cn('choice-chip', draft.effort === item.value && 'is-active')}
-                    onClick={() => set('effort', item.value as EffortLevel)}
-                    title={item.hint}
-                  >
-                    {item.label}
-                  </button>
+                  <Tooltip key={item.value} content={item.hint}>
+                    <button
+                      type="button"
+                      className={cn('choice-chip', draft.effort === item.value && 'is-active')}
+                      onClick={() => set('effort', item.value as EffortLevel)}
+                    >
+                      {item.label}
+                    </button>
+                  </Tooltip>
                 ))}
               </div>
             </div>

@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
+import { Tooltip } from './ui/Tooltip'
 import {
   buildModelChoices,
   effortsForModel,
@@ -125,17 +126,18 @@ export function PermissionPicker({
       open={open}
       onOpenChange={setOpen}
       trigger={
-        <button
-          type="button"
-          className={cn('tool-pill permission-pill', current.danger && 'is-danger', open && 'is-open')}
-          onClick={() => setOpen((next) => !next)}
-          disabled={disabled}
-          title="选择权限模式"
-        >
-          <Icon size={14} />
-          <span className="tool-pill-label">{current.label}</span>
-          <ChevronDown size={12} className="tool-chevron" />
-        </button>
+        <Tooltip content="选择权限模式">
+          <button
+            type="button"
+            className={cn('tool-pill permission-pill', current.danger && 'is-danger', open && 'is-open')}
+            onClick={() => setOpen((next) => !next)}
+            disabled={disabled}
+          >
+            <Icon size={14} />
+            <span className="tool-pill-label">{current.label}</span>
+            <ChevronDown size={12} className="tool-chevron" />
+          </button>
+        </Tooltip>
       }
     >
       <div className="picker-head">
@@ -303,20 +305,21 @@ export function ModelPicker({
       onOpenChange={setOpen}
       align="right"
       trigger={
-        <button
-          type="button"
-          className={cn('tool-pill model-pill', open && 'is-open')}
-          onClick={() => setOpen((next) => !next)}
-          disabled={disabled}
-          title="选择模型版本、思考强度、Fast mode 与 Ultracode"
-        >
-          <Asterisk size={14} strokeWidth={2.4} className="model-star" />
-          <span className="tool-pill-label">{currentLabel}</span>
-          <span className="effort-chip">{effortLabel(effort)}</span>
-          {fastMode && <Zap size={13} className="fast-trigger-icon" aria-label="Fast mode 已开启" />}
-          {ultracode && <Workflow size={13} className="ultracode-trigger-icon" aria-label="Ultracode 已开启" />}
-          <ChevronDown size={12} className="tool-chevron" />
-        </button>
+        <Tooltip content="选择模型版本、思考强度、Fast mode 与 Ultracode">
+          <button
+            type="button"
+            className={cn('tool-pill model-pill', open && 'is-open')}
+            onClick={() => setOpen((next) => !next)}
+            disabled={disabled}
+          >
+            <Asterisk size={14} strokeWidth={2.4} className="model-star" />
+            <span className="tool-pill-label">{currentLabel}</span>
+            <span className="effort-chip">{effortLabel(effort)}</span>
+            {fastMode && <Zap size={13} className="fast-trigger-icon" aria-label="Fast mode 已开启" />}
+            {ultracode && <Workflow size={13} className="ultracode-trigger-icon" aria-label="Ultracode 已开启" />}
+            <ChevronDown size={12} className="tool-chevron" />
+          </button>
+        </Tooltip>
       }
     >
       <div className="picker-head">
@@ -358,66 +361,70 @@ export function ModelPicker({
         </div>
         <div className="effort-grid">
           {effortOptions.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className={cn('effort-btn', option.value === effort && 'is-active')}
-              onClick={() => onEffortChange(option.value)}
-              title={option.hint}
-            >
-              {option.label}
-            </button>
+            <Tooltip key={option.value} content={option.hint}>
+              <button
+                type="button"
+                className={cn('effort-btn', option.value === effort && 'is-active')}
+                onClick={() => onEffortChange(option.value)}
+              >
+                {option.label}
+              </button>
+            </Tooltip>
           ))}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={fastMode && fastModeSupported}
-          aria-disabled={!fastModeSupported || undefined}
-          className={cn(
-            'feature-row fast-row',
-            fastMode && fastModeSupported && 'is-on',
-            !fastModeSupported && 'is-disabled',
-          )}
-          onClick={() => {
-            if (!fastModeSupported) {
-              useWorkbench
-                .getState()
-                .toast('当前模型不支持 Fast mode，可切换 Fable 5.2 / Opus 5.5 等支持模型', 'info')
-              return
-            }
-            onFastModeChange(!fastMode)
-          }}
-          title={
+        <Tooltip
+          content={
             fastModeSupported
               ? 'Fast mode：输出更快，用量更多'
               : 'Fast mode：当前模型不支持（可选 Fable 5.2 / Opus 5.5 等）'
           }
         >
-          <span className="feature-row-icon">
-            <Zap size={16} />
-          </span>
-          <span className="feature-row-title">Fast mode</span>
-          <span className={cn('toggle-track', fastMode && fastModeSupported && 'is-on')} aria-hidden="true">
-            <span className="toggle-thumb" />
-          </span>
-        </button>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={ultracode}
-          className={cn('feature-row ultra-row', ultracode && 'is-on')}
-          onClick={() => onUltracodeChange(!ultracode)}
-          title="Ultracode：Claude Code 动态工作流编排，按任务自动派生并行子代理（消耗更多 token）"
-        >
-          <span className="feature-row-icon">
-            <Workflow size={16} />
-          </span>
-          <span className="feature-row-title">Ultracode</span>
-          <span className={cn('toggle-track', ultracode && 'is-on')} aria-hidden="true">
-            <span className="toggle-thumb" />
-          </span>
-        </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={fastMode && fastModeSupported}
+            aria-disabled={!fastModeSupported || undefined}
+            className={cn(
+              'feature-row fast-row',
+              fastMode && fastModeSupported && 'is-on',
+              !fastModeSupported && 'is-disabled',
+            )}
+            onClick={() => {
+              if (!fastModeSupported) {
+                useWorkbench
+                  .getState()
+                  .toast('当前模型不支持 Fast mode，可切换 Fable 5.2 / Opus 5.5 等支持模型', 'info')
+                return
+              }
+              onFastModeChange(!fastMode)
+            }}
+          >
+            <span className="feature-row-icon">
+              <Zap size={16} />
+            </span>
+            <span className="feature-row-title">Fast mode</span>
+            <span className={cn('toggle-track', fastMode && fastModeSupported && 'is-on')} aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+        </Tooltip>
+        <Tooltip content="Ultracode：Claude Code 动态工作流编排，按任务自动派生并行子代理（消耗更多 token）">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ultracode}
+            className={cn('feature-row ultra-row', ultracode && 'is-on')}
+            onClick={() => onUltracodeChange(!ultracode)}
+          >
+            <span className="feature-row-icon">
+              <Workflow size={16} />
+            </span>
+            <span className="feature-row-title">Ultracode</span>
+            <span className={cn('toggle-track', ultracode && 'is-on')} aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+        </Tooltip>
         <div className="picker-foot-note">
           官方 Agent SDK · 通过 wsl.exe 调用原版 Claude Code；模型目录只读自 CLI 原生缓存，包含 5.6 / 5.5 等完整 ID。
         </div>

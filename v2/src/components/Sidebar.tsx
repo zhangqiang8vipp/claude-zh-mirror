@@ -23,6 +23,7 @@ import { cn, formatTime } from '../lib/utils'
 import { ClaudeCodeIcon } from './ClaudeCodeIcon'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
+import { Tooltip } from './ui/Tooltip'
 
 function folderName(cwd?: string | null) {
   if (!cwd) return '未选择文件夹'
@@ -152,17 +153,18 @@ export function Sidebar() {
               const collapsed = collapsedProjects.has(cwd)
               return (
                 <div key={cwd} className="sidebar-project">
-                  <button
-                    type="button"
-                    className="sidebar-project-head"
-                    onClick={() => toggleProject(cwd)}
-                    title={cwd}
-                  >
-                    {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
-                    <Folder size={11} />
-                    <span className="sidebar-project-name">{folderName(cwd)}</span>
-                    <span className="sidebar-project-count">{items.length}</span>
-                  </button>
+                  <Tooltip content={cwd}>
+                    <button
+                      type="button"
+                      className="sidebar-project-head"
+                      onClick={() => toggleProject(cwd)}
+                    >
+                      {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                      <Folder size={11} />
+                      <span className="sidebar-project-name">{folderName(cwd)}</span>
+                      <span className="sidebar-project-count">{items.length}</span>
+                    </button>
+                  </Tooltip>
                   {!collapsed && (
                     <div className="session-list">
                       {items.map((session) => {
@@ -189,29 +191,34 @@ export function Sidebar() {
                               <div className="session-title-row">
                                 <span className="session-title">{session.title || 'New session'}</span>
                                 {session.fastMode && (
-                                  <span className="session-fast" title="Fast mode 已开启">
-                                    <Zap size={11} />
-                                  </span>
+                                  <Tooltip content="Fast mode 已开启">
+                                    <span className="session-fast">
+                                      <Zap size={11} />
+                                    </span>
+                                  </Tooltip>
                                 )}
                                 {session.ultracode && (
-                                  <span className="session-ultracode" title="Ultracode 已开启">
-                                    <Workflow size={11} />
-                                  </span>
+                                  <Tooltip content="Ultracode 已开启">
+                                    <span className="session-ultracode">
+                                      <Workflow size={11} />
+                                    </span>
+                                  </Tooltip>
                                 )}
                                 <span className="session-time">{formatTime(session.updatedAt)}</span>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              className="session-delete"
-                              title="删除会话"
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                void handleDelete(session.id, session.title)
-                              }}
-                            >
-                              <Trash2 size={13} />
-                            </button>
+                            <Tooltip content="删除会话">
+                              <button
+                                type="button"
+                                className="session-delete"
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  void handleDelete(session.id, session.title)
+                                }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </Tooltip>
                           </div>
                         )
                       })}
@@ -251,23 +258,22 @@ export function Sidebar() {
           </div>
         </div>
         <div className="sidebar-footer">
-          <button
-            type="button"
-            className="footer-btn"
-            onClick={() => setSdkOpen(true)}
-            title="Agent SDK 控制台：Options / 权限 / MCP / Hooks / Query 控制"
-          >
-            <Blocks size={14} />
-            <span>SDK</span>
-          </button>
+          <Tooltip content="Agent SDK 控制台：Options / 权限 / MCP / Hooks / Query 控制">
+            <button type="button" className="footer-btn" onClick={() => setSdkOpen(true)}>
+              <Blocks size={14} />
+              <span>SDK</span>
+            </button>
+          </Tooltip>
           <button type="button" className="footer-btn" onClick={() => void openSettings()}>
             <Settings2 size={14} />
             <span>设置</span>
           </button>
-          <button type="button" className="footer-btn" onClick={toggleTheme} title="切换明暗主题">
-            {settings?.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{settings?.theme === 'dark' ? '浅色' : '深色'}</span>
-          </button>
+          <Tooltip content="切换明暗主题">
+            <button type="button" className="footer-btn" onClick={toggleTheme}>
+              {settings?.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              <span>{settings?.theme === 'dark' ? '浅色' : '深色'}</span>
+            </button>
+          </Tooltip>
         </div>
       </div>
 

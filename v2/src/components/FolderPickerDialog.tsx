@@ -7,6 +7,7 @@ import type { FolderEntry } from '../types'
 import { WslFolderTree } from './WslFolderTree'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
+import { Tooltip } from './ui/Tooltip'
 
 const PROJECTS_ROOT = '/home/claude/projects'
 const HOME_ROOT = '/home/claude'
@@ -271,24 +272,24 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
                 searchItems.map((item) => {
                   const active = typeahead.activeItem?.id === item.id
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      ref={(element) => {
-                        if (element) resultRefs.current.set(item.id, element)
-                        else resultRefs.current.delete(item.id)
-                      }}
-                      className={cn('folder-search-item', active && 'is-active')}
-                      title={item.folder.posixPath}
-                      onClick={() => chooseSearchFolder(item.folder)}
-                    >
-                      <Folder size={14} />
-                      <span className="folder-search-copy">
-                        <span className="folder-search-name">{item.label}</span>
-                        <span className="folder-search-path">{shortPath(item.folder.posixPath)}</span>
-                      </span>
-                    </button>
-                  )
+                      <Tooltip key={item.id} content={item.folder.posixPath}>
+                        <button
+                          type="button"
+                          ref={(element) => {
+                            if (element) resultRefs.current.set(item.id, element)
+                            else resultRefs.current.delete(item.id)
+                          }}
+                          className={cn('folder-search-item', active && 'is-active')}
+                          onClick={() => chooseSearchFolder(item.folder)}
+                        >
+                          <Folder size={14} />
+                          <span className="folder-search-copy">
+                            <span className="folder-search-name">{item.label}</span>
+                            <span className="folder-search-path">{shortPath(item.folder.posixPath)}</span>
+                          </span>
+                        </button>
+                      </Tooltip>
+                    )
                 })
               )}
               {!searchLoading && searchItems.length > 0 && (
@@ -320,21 +321,24 @@ export function FolderPickerDialog({ open, currentCwd, hasMessages, onClose, onS
 
         <div className="folder-foot">
           <div className="folder-foot-left">
-            <button
-              type="button"
-              className="btn-ghost folder-new-btn"
-              disabled={!canCreate || busy}
-              title={canCreate ? '在选中目录新建文件夹' : '不能在根目录新建文件夹'}
-              onClick={() => {
-                typeahead.setQuery('')
-                setCreating(true)
-              }}
-            >
-              <FolderPlus size={14} /> 新建文件夹
-            </button>
-            <span className="folder-selected-path" title={selectedPath}>
-              {selectedPath === FS_ROOT ? '根目录不能直接作为工作区' : shortPath(selectedPath)}
-            </span>
+            <Tooltip content={canCreate ? '在选中目录新建文件夹' : '不能在根目录新建文件夹'}>
+              <button
+                type="button"
+                className="btn-ghost folder-new-btn"
+                disabled={!canCreate || busy}
+                onClick={() => {
+                  typeahead.setQuery('')
+                  setCreating(true)
+                }}
+              >
+                <FolderPlus size={14} /> 新建文件夹
+              </button>
+            </Tooltip>
+            <Tooltip content={selectedPath}>
+              <span className="folder-selected-path">
+                {selectedPath === FS_ROOT ? '根目录不能直接作为工作区' : shortPath(selectedPath)}
+              </span>
+            </Tooltip>
           </div>
           <div className="folder-foot-right">
             <Button variant="ghost" onClick={onClose} disabled={busy}>

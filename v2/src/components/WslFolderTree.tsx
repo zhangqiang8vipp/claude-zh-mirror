@@ -10,6 +10,7 @@ import { ChevronRight, File as FileIcon, FileCode2, FileText, Folder, FolderOpen
 import { api } from '../lib/api'
 import { cn, formatBytes } from '../lib/utils'
 import type { FolderEntry, FileEntry } from '../types'
+import { Tooltip } from './ui/Tooltip'
 
 export interface WslTreeNode {
   id: string
@@ -208,7 +209,6 @@ export function WslFolderTree({
                 loading && 'is-loading',
               )}
               style={{ ...(props.style || {}), paddingLeft: 8 + level * 15 }}
-              title={data.path}
               onDoubleClick={(event) => {
                 props.onDoubleClick?.(event)
                 if (data.isFolder) {
@@ -245,7 +245,9 @@ export function WslFolderTree({
                   fileIcon(data.name)
                 )}
               </span>
-              <span className="ht-name">{isRoot ? 'WSL 根目录' : data.name}</span>
+              <Tooltip content={data.path} side="right" align="start">
+                <span className="ht-name">{isRoot ? 'WSL 根目录' : data.name}</span>
+              </Tooltip>
               {!data.isFolder && data.size != null && <span className="ht-size">{formatBytes(data.size)}</span>}
               {data.isFolder && expanded && loading && <span className="ht-loading-dot" />}
             </div>

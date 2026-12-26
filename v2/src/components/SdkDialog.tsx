@@ -18,6 +18,8 @@ import type { PermissionMode, SdkMethodResult } from '../types'
 import { SdkSessionsTab } from './SdkSessionsTab'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
+import { Tooltip } from './ui/Tooltip'
+import { Select } from './ui/Select'
 
 type SdkTab = 'overview' | 'sessions' | 'options' | 'control'
 
@@ -253,9 +255,11 @@ export function SdkDialog() {
               Options 全量透传 · canUseTool 审批 · Query 控制 · MCP · Hooks · 官方元数据
             </div>
           </div>
-          <button type="button" className="icon-btn" onClick={() => setSdkOpen(false)} title="关闭">
-            <X size={16} />
-          </button>
+          <Tooltip content="关闭">
+            <button type="button" className="icon-btn" onClick={() => setSdkOpen(false)}>
+              <X size={16} />
+            </button>
+          </Tooltip>
         </div>
 
         <div className="sdk-tabs" role="tablist">
@@ -409,16 +413,19 @@ export function SdkDialog() {
                 </div>
 
                 <div className="field-grid">
-                  <label className="field">
+                  <div className="field">
                     <span className="field-label">切换模型（Query.setModel）</span>
-                    <select className="field-input" value={modelDraft} onChange={(event) => setModelDraft(event.target.value)}>
-                      {buildModelChoices(models).map((item) => (
-                        <option key={item.value || 'default'} value={item.value}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    <Select
+                      value={modelDraft}
+                      onValueChange={setModelDraft}
+                      ariaLabel="切换模型"
+                      options={buildModelChoices(models).map((item) => ({
+                        value: item.value,
+                        label: item.label,
+                        hint: item.hint,
+                      }))}
+                    />
+                  </div>
                   <div className="field sdk-field-action">
                     <span className="field-label">&nbsp;</span>
                     <button type="button" className="btn-ghost" onClick={() => void runControl('setModel', [modelDraft])} disabled={Boolean(controlBusy)}>
@@ -426,16 +433,19 @@ export function SdkDialog() {
                     </button>
                   </div>
 
-                  <label className="field">
+                  <div className="field">
                     <span className="field-label">切换权限模式（Query.setPermissionMode）</span>
-                    <select className="field-input" value={permissionDraft} onChange={(event) => setPermissionDraft(event.target.value as PermissionMode)}>
-                      {PERMISSION_OPTIONS.map((item) => (
-                        <option key={item.value} value={item.value}>
-                          {item.label} · {item.hint}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    <Select
+                      value={permissionDraft}
+                      onValueChange={(value) => setPermissionDraft(value as PermissionMode)}
+                      ariaLabel="切换权限模式"
+                      options={PERMISSION_OPTIONS.map((item) => ({
+                        value: item.value,
+                        label: item.label,
+                        hint: item.hint,
+                      }))}
+                    />
+                  </div>
                   <div className="field sdk-field-action">
                     <span className="field-label">&nbsp;</span>
                     <button type="button" className="btn-ghost" onClick={() => void runControl('setPermissionMode', [permissionDraft])} disabled={Boolean(controlBusy)}>
@@ -478,24 +488,18 @@ export function SdkDialog() {
 
               <section className="settings-section">
                 <div className="settings-section-title">通用 Query 方法执行器（全部 SDK 控制/查询方法）</div>
-                <label className="field">
+                <div className="field">
                   <span className="field-label">方法</span>
-                  <select
-                    className="field-input"
+                  <Select
                     value={controlMethod}
-                    onChange={(event) => {
-                      const next = event.target.value
+                    onValueChange={(next) => {
                       setControlMethod(next)
                       setControlArgs(DEFAULT_ARGS[next] || '[]')
                     }}
-                  >
-                    {CONTROL_METHODS.map((method) => (
-                      <option key={method} value={method}>
-                        {method}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    ariaLabel="Query 方法"
+                    options={CONTROL_METHODS.map((method) => ({ value: method, label: method }))}
+                  />
+                </div>
                 <label className="field">
                   <span className="field-label">参数（JSON 数组，按 Query 方法签名顺序）</span>
                   <textarea

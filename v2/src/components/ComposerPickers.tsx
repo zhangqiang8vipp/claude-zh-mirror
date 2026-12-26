@@ -214,7 +214,7 @@ export function ModelPicker({
           ))}
         </div>
         <div className="picker-foot-note">
-          模型目录只读自 WSL 内原版 Claude Code，与官方 SDK 同源；每轮经原生 stream-json 直连传入完整模型 ID。
+          官方 Agent SDK · 通过 wsl.exe 调用原版 Claude Code；模型目录只读自 CLI 原生缓存，包含 5.6 / 5.5 等完整 ID。
         </div>
       </div>
     </PickerShell>

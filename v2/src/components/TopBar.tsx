@@ -108,9 +108,9 @@ export function TopBar() {
         {health?.claude.available && (
           <span
             className="clean-badge hide-lg"
-            title={`原版 Claude Code ${health.claude.version} · 原生 stream-json 直连 · WSL 无新增服务`}
+            title={`官方 Claude Agent SDK · 自定义 spawn → wsl.exe → 原版 Claude Code ${health.claude.version} · WSL 无新增服务`}
           >
-            <Check size={11} /> 原生 CLI
+            <Check size={11} /> Agent SDK
           </span>
         )}
 

@@ -1675,6 +1675,7 @@ function finishReplyWatch(state) {
   if (replyWatchState === state) replyWatchState = null;
 }
 function startActiveReplyWatch(uuid) {
+  if (replyMode === "off") return;
   if (!uuid) return;
   const entry = getOrCreateSessionMessageCache(uuid);
   const baseline = lastAssistantComparable(entry?.data);
@@ -1711,6 +1712,7 @@ function startActiveReplyWatch(uuid) {
     state.proc = proc;
     let buf = "";
     proc.stdout.on("data", (d) => {
+      if (state.finished || replyMode === "off") return;
       buf += d.toString();
       let idx;
       while ((idx = buf.indexOf("\n")) >= 0) {
@@ -1781,6 +1783,8 @@ function scheduleMessagesRefresh(uuid) {
 async function fetchSessionMessagesEnriched(uuid, force = false) {
   const entry = getOrCreateSessionMessageCache(uuid);
   if (!force && isValidSessionMessagesData(entry.data)) {
+    // 回复获取已关闭：直接返回缓存，不后台刷新、不自动翻译，也不通过 SSE 推送新回复
+    if (replyMode === "off") return entry.data;
     // Cached history is returned immediately; refresh from the rendered window only
     // when it is stale, and push an SSE update if the canonical content changed.
     scheduleAutoTranslateMessages(entry.data.messages);
@@ -2051,8 +2055,8 @@ let lastClipboard = "";
 let ignoreNextClipboard = "";
 let autoWatch = true;
 let wslOnly = true;
-let replyMode = "off"; // 与 :99 回复获取方式互斥：off（仅 SSE 自动同步）| auto-copy | vision | rapid+llm | rapid
-const VALID_REPLY_MODES = ["off", "auto-copy", "vision", "rapid+llm", "rapid"];
+let replyMode = "off"; // 与 :99 回复获取方式互斥：off（关闭，不自动获取回复）| sse（仅 SSE 自动同步）| auto-copy | vision | rapid+llm | rapid
+const VALID_REPLY_MODES = ["off", "sse", "auto-copy", "vision", "rapid+llm", "rapid"];
 {
   const cfg = loadConfig();
   const savedMode = cfg?.uiState?.replyMode;
@@ -5208,10 +5212,11 @@ const server = http.createServer(async (req, res) => {
         const { mode } = JSON.parse(body || "{}");
         if (!VALID_REPLY_MODES.includes(mode)) {
           res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 off / auto-copy / vision / rapid+llm / rapid" }));
+          return res.end(JSON.stringify({ ok: false, error: "mode 只能是 off / sse / auto-copy / vision / rapid+llm / rapid" }));
         }
         replyMode = mode;
         if (replyMode !== "auto-copy") stopActiveAutoCopy();
+        if (replyMode === "off" && replyWatchState) finishReplyWatch(replyWatchState);
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), replyMode };
         writeJsonAtomic(CONFIG_PATH, cfg);
@@ -5318,6 +5323,7 @@ const server = http.createServer(async (req, res) => {
         if (patch && typeof patch.replyMode === "string" && VALID_REPLY_MODES.includes(patch.replyMode)) {
           replyMode = patch.replyMode;
           if (replyMode !== "auto-copy") stopActiveAutoCopy();
+          if (replyMode === "off" && replyWatchState) finishReplyWatch(replyWatchState);
         }
         const cfg = loadConfig();
         cfg.uiState = { ...(cfg.uiState || {}), ...patch };
@@ -5405,18 +5411,22 @@ const server = http.createServer(async (req, res) => {
                 triggerBgX99AutoCopy("wait");
               } else {
                 const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
-                if (autoSend && watchUuid) startActiveReplyWatch(watchUuid);
-                const replyHint = replyMode === "off" ? "右侧会话由 SSE 自动同步并自动翻译" : "左上角按当前「回复获取方式」读取回复";
+                if (autoSend && replyMode !== "off" && watchUuid) startActiveReplyWatch(watchUuid);
+                const replyHint = replyMode === "off"
+                  ? "回复获取已关闭，不自动获取回复"
+                  : (replyMode === "sse" ? "SSE 会自动同步并翻译回复" : "左上角按当前「回复获取方式」读取回复");
                 setStatus("connected", autoSend ? `已后台无感输入并发送！${replyHint}` : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
               setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
               await typeIntoWslClaude(enText, speed, autoSend);
-              if (autoSend) {
+              if (autoSend && replyMode !== "off") {
                 const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
                 if (watchUuid) startActiveReplyWatch(watchUuid);
               }
-              setStatus("connected", autoSend ? "已拟人输入并发送！右侧 SSE 会自动同步并翻译回复" : "已拟人输入到 Claude 输入框（未自动发送）");
+              setStatus("connected", autoSend
+                ? (replyMode === "off" ? "已拟人输入并发送！回复获取已关闭，不自动获取回复" : "已拟人输入并发送！右侧 SSE 会自动同步并翻译回复")
+                : "已拟人输入到 Claude 输入框（未自动发送）");
             } else {
               ignoreNextClipboard = enText;
               lastClipboard = enText;

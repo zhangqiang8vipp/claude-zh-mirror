@@ -1,6 +1,7 @@
-import { ArrowUpRight, Braces, Compass, FileSearch, GitBranch, Sparkles, Terminal } from 'lucide-react'
+import { ArrowUpRight, Braces, Compass, FileSearch, Terminal } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { compactPath } from '../lib/utils'
+import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 
 const SUGGESTIONS = [
   {
@@ -50,22 +51,14 @@ export function EmptyState() {
     <div className="empty-state">
       <div className="empty-mark">
         <span className="empty-mark-glow" />
-        <Sparkles size={21} />
+        <ClaudeBrandIcon size={26} />
       </div>
       <h1 className="empty-title">今天想一起做点什么？</h1>
-      <p className="empty-subtitle">
-        中文输入与阅读，英文直达 WSL 里的原版 Claude Code。
-        <br />
-        Windows 只做界面、翻译与文件预览，不在 WSL 安装任何服务。
-      </p>
+      <p className="empty-subtitle">中文输入，英文直达 Claude。</p>
       {session && (
         <div className="empty-context">
           <span className="empty-context-pill">
             <FolderGlyph /> {compactPath(session.cwd)}
-          </span>
-          <span className="empty-context-dot" />
-          <span className="empty-context-pill">
-            <GitBranch size={12} /> 原版 CLI 直连
           </span>
         </div>
       )}
@@ -89,8 +82,7 @@ export function EmptyState() {
           )
         })}
       </div>
-      <div className="empty-footnote">Enter 发送 · Shift + Enter 换行 · 中文会自动改写为英文后交给 Claude</div>
-    </div>
+          </div>
   )
 }
 

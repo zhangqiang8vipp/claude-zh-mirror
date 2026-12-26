@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Activity,
-  Blocks,
-  Check,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -19,14 +16,13 @@ import {
   Sun,
   TerminalSquare,
   Trash2,
-  WifiOff,
   Workflow,
   Zap,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { useDesktop } from '../store/useDesktop'
 import { cn, formatTime } from '../lib/utils'
-import { ClaudeCodeIcon } from './ClaudeCodeIcon'
+import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
@@ -50,7 +46,6 @@ export function Sidebar() {
   const newSession = useWorkbench((state) => state.newSession)
   const deleteSession = useWorkbench((state) => state.deleteSession)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const channel = useDesktop((state) => state.channel)
   const setChannel = useDesktop((state) => state.setChannel)
@@ -264,7 +259,7 @@ export function Sidebar() {
                                 }}
                               >
                                 <span className="session-icon-wrap">
-                                  <ClaudeCodeIcon size={18} />
+                                  <ClaudeBrandIcon size={18} />
                                   {(running || session.status === 'error') && (
                                     <span
                                       className={cn(
@@ -333,44 +328,25 @@ export function Sidebar() {
 
       <div className="sidebar-bottom">
         {channel === 'cli' ? (
-          <div className="runtime-card">
+          <div className="runtime-card runtime-card-compact">
             <div className="runtime-row">
               <span className={cn('runtime-dot', claudeAvailable ? 'is-ok' : 'is-down')} />
-              <span className="runtime-label">WSL Claude Code</span>
+              <span className="runtime-label">Claude Code</span>
               <span className="runtime-value">
                 {claudeAvailable ? health?.claude.version?.split(' ')[0] : health?.claude.error ? '不可用' : '检测中'}
               </span>
             </div>
             <div className="runtime-row">
               <span className={cn('runtime-dot', translationAvailable ? 'is-ok' : 'is-warn')} />
-              <span className="runtime-label">中文翻译引擎</span>
-              <span className="runtime-value">{translationAvailable ? '就绪' : '未配置'}</span>
-            </div>
-            <div className="runtime-note">
-              {claudeAvailable ? (
-                <>
-                  <Check size={11} /> 原版 CLI 直连 · WSL 无服务
-                </>
-              ) : (
-                <>
-                  <WifiOff size={11} /> 无法连接 WSL 发行版
-                </>
-              )}
+              <span className="runtime-label">中文翻译</span>
+              <span className="runtime-value">{translationAvailable ? '已开启' : '未配置'}</span>
             </div>
           </div>
         ) : (
           <DesktopRuntimeCard />
         )}
         <div className="sidebar-footer">
-          {channel === 'cli' && (
-            <Tooltip content="Agent SDK 控制台：Options / 权限 / MCP / Hooks / Query 控制">
-              <button type="button" className="footer-btn" onClick={() => setSdkOpen(true)}>
-                <Blocks size={14} />
-                <span>SDK</span>
-              </button>
-            </Tooltip>
-          )}
-          <Tooltip content="美区环境体检、WSL 美区浏览器与一键初始化修复">
+          <Tooltip content="环境体检与按需服务">
             <button type="button" className="footer-btn" onClick={() => setEnvOpen(true)}>
               <Stethoscope size={14} />
               <span>环境</span>

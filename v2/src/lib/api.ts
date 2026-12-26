@@ -127,6 +127,11 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
       { method: 'POST', body: JSON.stringify(input) },
     ),
+  forkSession: (sessionId: string, input: { messageId?: string; upToMessageId?: string; title?: string } = {}) =>
+    request<{ ok: boolean; session: Session; sdkForked?: boolean; warning?: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
   resolvePermission: (sessionId: string, requestId: string, decision: PermissionDecision) =>
     request<{ ok: boolean; result: unknown }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,

@@ -5,6 +5,7 @@ import {
   CircleAlert,
   Copy,
   CornerDownRight,
+  GitFork,
   Languages,
   LoaderCircle,
   RotateCcw,
@@ -13,11 +14,12 @@ import {
   X,
 } from 'lucide-react'
 import type { AssistantMessage, DisplayMode, RewindFilesResult, ToolCall, UserMessage } from '../types'
-import { cn, copyText, formatDuration } from '../lib/utils'
+import { cn, copyText, formatRelativeTime, formatTurnDuration } from '../lib/utils'
 import { useWorkbench } from '../store/useWorkbench'
-import { ClaudeCodeIcon } from './ClaudeCodeIcon'
+import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
+import { TurnUsagePopover } from './TurnUsagePopover'
 import { Tooltip } from './ui/Tooltip'
 
 // Markdown/Streamdown (with syntax highlighting and diagrams) is heavy; load it on demand so the
@@ -98,8 +100,10 @@ function AssistantMessageView({
   const [copied, setCopied] = useState(false)
   const [rewindPreview, setRewindPreview] = useState<RewindFilesResult | null>(null)
   const [rewindBusy, setRewindBusy] = useState(false)
+  const [forkBusy, setForkBusy] = useState(false)
   const [rewindError, setRewindError] = useState<string | null>(null)
   const rewindTurn = useWorkbench((state) => state.rewindTurn)
+  const forkFromMessage = useWorkbench((state) => state.forkFromMessage)
   const mode = localMode ?? displayMode
   const streaming = message.status === 'streaming'
   const hasZh = Boolean(message.textZh)
@@ -160,7 +164,7 @@ function AssistantMessageView({
   return (
     <div className="message-row message-row-assistant group">
       <div className="assistant-avatar">
-        <ClaudeCodeIcon size={17} />
+        <ClaudeBrandIcon size={17} />
       </div>
       <div className="assistant-body">
         <div className="assistant-head">
@@ -181,29 +185,7 @@ function AssistantMessageView({
               <CircleAlert size={12} /> 执行出错
             </span>
           )}
-          {!streaming && message.status === 'completed' && (
-            <div className="view-switch" role="group" aria-label="显示语言">
-              {(
-                [
-                  ['zh', '中文'],
-                  ['en', '原文'],
-                  ['bilingual', '对照'],
-                ] as const
-              ).map(([value, label]) => (
-                <Tooltip key={value} content={value !== 'en' && !hasZh ? '暂无中文译文' : label}>
-                  <button
-                    type="button"
-                    className={cn('view-switch-btn', mode === value && 'is-active')}
-                    onClick={() => setLocalMode(value)}
-                    disabled={value !== 'en' && !hasZh}
-                  >
-                    {label}
-                  </button>
-                </Tooltip>
-              ))}
-            </div>
-          )}
-          {translationLabel && (
+          {translationLabel && (message.translationStatus === 'translating' || message.translationStatus === 'failed') && (
             <Tooltip content={message.translationError} side="bottom">
               <span
                 className={cn(
@@ -327,14 +309,44 @@ function AssistantMessageView({
           <div className="assistant-footer">
             <div className="assistant-footer-actions">
               <Tooltip content="复制回答">
-                <button type="button" className="mini-icon-btn" onClick={handleCopy}>
+                <button type="button" className="mini-icon-btn" aria-label="复制回答" onClick={handleCopy}>
                   {copied ? <Check size={13} /> : <Copy size={13} />}
                 </button>
               </Tooltip>
-              {hasZh && mode !== 'en' && rawText && (
-                <button type="button" className="mini-link" onClick={() => setLocalMode('en')}>
-                  原文
+              <Tooltip content="从此回复分叉为新会话">
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  aria-label="分叉新会话"
+                  disabled={forkBusy}
+                  onClick={() => {
+                    setForkBusy(true)
+                    void forkFromMessage(message.id).finally(() => setForkBusy(false))
+                  }}
+                >
+                  {forkBusy ? <LoaderCircle size={13} className="animate-spin" /> : <GitFork size={13} />}
                 </button>
+              </Tooltip>
+              {(message.updatedAt || message.createdAt) ? (
+                <Tooltip content={new Date(message.updatedAt || message.createdAt).toLocaleString('zh-CN')}>
+                  <span className="reply-foot-time">{formatRelativeTime(message.updatedAt || message.createdAt)}</span>
+                </Tooltip>
+              ) : null}
+              {message.durationMs != null && (
+                <>
+                  <span className="reply-meta-sep">·</span>
+                  <span className="reply-foot-time">{formatTurnDuration(message.durationMs)}</span>
+                </>
+              )}
+              {(message.costUsd != null || message.usage) && (
+                <>
+                  <span className="reply-meta-sep">·</span>
+                  <TurnUsagePopover
+                    usage={message.usage}
+                    modelUsage={message.modelUsage}
+                    costUsd={message.costUsd}
+                  />
+                </>
               )}
               {message.userMessageUuid && !message.rewind && (
                 <Tooltip content="预览并回滚该消息产生的文件改动">
@@ -363,8 +375,42 @@ function AssistantMessageView({
                   </span>
                 </Tooltip>
               )}
-              {message.durationMs != null && <span>{formatDuration(message.durationMs)}</span>}
-              {message.costUsd != null && <span>${message.costUsd.toFixed(4)}</span>}
+              <div className="assistant-footer-lang">
+                {message.translationStatus === 'skipped' && rawText && (
+                  <span className="translation-chip">未翻译</span>
+                )}
+                <div className="desktop-msg-lang" role="group" aria-label="单条显示语言">
+                  {(
+                    [
+                      ['bilingual', '双'],
+                      ['zh', '中'],
+                      ['en', '英'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <Tooltip
+                      key={value}
+                      content={
+                        value !== 'en' && !hasZh
+                          ? '暂无中文译文'
+                          : value === 'bilingual'
+                            ? '中英对照'
+                            : value === 'zh'
+                              ? '仅中文'
+                              : '仅原文'
+                      }
+                    >
+                      <button
+                        type="button"
+                        className={cn('desktop-msg-lang-btn', mode === value && 'is-active')}
+                        onClick={() => setLocalMode(value)}
+                        disabled={value !== 'en' && !hasZh}
+                      >
+                        {label}
+                      </button>
+                    </Tooltip>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -391,21 +437,28 @@ function BlockList({
   showThinking: boolean
 }) {
   const toolById = new Map(tools.map((tool) => [tool.id, tool]))
-  let translatedTextRendered = false
+  const flowBlocks = blocks.filter((block) => block.type === 'thinking' || block.type === 'tool_use')
+  const sourceText = blocks
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('\n\n')
+    .trim()
+  const rawBody = sourceText || rawText
+  const finalText =
+    mode === 'en'
+      ? rawBody
+      : zhText
+        ? mode === 'bilingual' && rawBody
+          ? `${zhText}\n\n---\n\n${rawBody}`
+          : zhText
+        : rawBody
+
   return (
     <>
-      {blocks.map((block, index) => {
-        if (block.type === 'text' && typeof block.text === 'string') {
-          let text = block.text
-          if (zhText && mode !== 'en') {
-            if (translatedTextRendered) return null
-            translatedTextRendered = true
-            text = mode === 'bilingual' && rawText ? `${zhText}\n\n---\n\n${rawText}` : zhText
-          }
-          return <LazyMarkdownView key={`text-${index}`} text={text} streaming={streaming} />
-        }
+      {flowBlocks.map((block, index) => {
         if (block.type === 'thinking' && typeof block.text === 'string') {
-          return showThinking ? <ThinkingView key={`thinking-${index}`} text={block.text} defaultOpen={false} /> : null
+          if (!showThinking || !block.text.trim()) return null
+          return <ThinkingView key={`thinking-${index}`} text={block.text} defaultOpen={false} />
         }
         if (block.type === 'tool_use' && typeof block.toolId === 'string') {
           const tool = toolById.get(block.toolId)
@@ -413,6 +466,7 @@ function BlockList({
         }
         return null
       })}
+      {finalText ? <LazyMarkdownView text={finalText} streaming={streaming} /> : null}
     </>
   )
 }

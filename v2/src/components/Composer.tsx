@@ -246,7 +246,7 @@ export function Composer() {
                 <ChevronDown size={12} className="folder-chip-chevron" />
               </button>
             </Tooltip>
-            <div className="composer-pipeline" aria-label="翻译管线">
+            <div className="composer-pipeline" aria-label="翻译状态">
               {translatingInput || translatingOutput ? (
                 <LoaderCircle size={12} className="animate-spin text-[var(--accent)]" />
               ) : (
@@ -255,14 +255,8 @@ export function Composer() {
               <span className={cn(settings?.translateInput ? 'text-[var(--text-soft)]' : 'opacity-45')}>中文</span>
               <span className="composer-arrow">⇄</span>
               <span className="opacity-70">English</span>
-              <span className="composer-arrow">·</span>
-              <span className="opacity-60">Windows 侧翻译</span>
             </div>
           </div>
-        </div>
-        <div className="composer-hint">
-          <span>Enter 发送 · Shift + Enter 换行 · / 命令</span>
-          <span className="hidden sm:inline">官方 Claude Agent SDK · 自定义 spawn → WSL CLI · 非 ACP</span>
         </div>
       </div>
       <FolderPickerDialog

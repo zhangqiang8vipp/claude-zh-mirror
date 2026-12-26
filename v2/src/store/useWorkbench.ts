@@ -87,6 +87,7 @@ interface WorkbenchState {
   sdkControl: (action: string, args?: unknown[]) => Promise<{ ok: boolean; result?: unknown; deferred?: boolean; error?: string }>
   resolvePermission: (requestId: string, decision: PermissionDecision) => Promise<boolean>
   rewindTurn: (messageId: string, dryRun: boolean) => Promise<{ ok: boolean; result?: import('../types').RewindFilesResult; error?: string }>
+  forkFromMessage: (messageId: string) => Promise<void>
   setSidebarOpen: (open: boolean) => void
   loadFileTree: (path: string) => Promise<void>
   openFile: (path: string) => Promise<void>
@@ -543,6 +544,21 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  async forkFromMessage(messageId) {
+    const sessionId = get().activeId
+    if (!sessionId) return
+    try {
+      const res = await api.forkSession(sessionId, { messageId })
+      if (!res?.session?.id) throw new Error('分叉会话未返回有效 ID')
+      await get().refreshSessions()
+      await get().openSession(res.session.id)
+      if (res.warning) get().toast(res.warning, 'info')
+      else get().toast('已从该消息分叉出新会话', 'success')
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : '分叉会话失败', 'error')
+    }
+  },
+
   setSidebarOpen(open) {
     set({ sidebarOpen: open })
   },
@@ -612,7 +628,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         set({
           session: updateAssistant(current, messageId, (message) => ({
             ...message,
-            thinkingText: `${message.thinkingText || ''}${text}`,
+            thinkingText: event.replace ? text : `${message.thinkingText || ''}${text}`,
           })),
         })
         return

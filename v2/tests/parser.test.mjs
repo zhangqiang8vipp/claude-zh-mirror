@@ -43,6 +43,32 @@ test('parses partial text, thinking, tool use and tool result into one assistant
   assert.equal(message.tools[0].result, 'file body')
 })
 
+test('backfills thinking text from the full assistant message when stream thinking deltas are missing', () => {
+  const parser = new ClaudeTurnParser({ messageId: 'm-think', now: () => 7 })
+  const events = feedAll(parser, [
+    { type: 'stream_event', event: { type: 'message_start', message: { model: 'claude-test' } } },
+    { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } },
+    { type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } },
+    { type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Done' } } },
+    {
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'thinking', thinking: 'Inspecting files first.' },
+          { type: 'text', text: 'Done' },
+        ],
+      },
+    },
+  ])
+  assert.equal(
+    events.filter((event) => event.type === 'assistant.thinking').map((event) => event.text).join(''),
+    'Inspecting files first.',
+  )
+  const message = parser.finish({ exitCode: 0 }).find((event) => event.type === 'assistant.completed').message
+  assert.equal(message.blocks.find((block) => block.type === 'thinking').text, 'Inspecting files first.')
+  assert.equal(message.blocks[0].type, 'thinking')
+})
+
 test('falls back to complete assistant messages when partial stream events are absent', () => {
   const parser = new ClaudeTurnParser({ messageId: 'm2', now: () => 5 })
   const events = feedAll(parser, [

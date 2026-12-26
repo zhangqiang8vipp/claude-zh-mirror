@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Folder, Pencil, RefreshCw, Trash2 } from 'lu
 import { useDesktop } from '../store/useDesktop'
 import { cn, formatTime } from '../lib/utils'
 import { formatDesktopTime, type DesktopSession } from '../lib/desktop'
-import { ClaudeCodeIcon } from './ClaudeCodeIcon'
+import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
@@ -107,7 +107,7 @@ export function DesktopSessionList({ query }: { query: string }) {
         {query
           ? '没有匹配的桌面会话'
           : !a11yEnabled
-            ? 'AT-SPI 直读已关闭，开启后可同步 :99 桌面会话。'
+            ? ':99 里还没有会话。点击上方“桌面新对话”开始。'
             : sessionsLoaded && !sessionsError
               ? ':99 里还没有会话。点击上方“桌面新对话”开始。'
               : sessionsError || '正在等待 :99 会话列表…'}
@@ -141,7 +141,7 @@ export function DesktopSessionList({ query }: { query: string }) {
         }}
       >
         <span className="session-icon-wrap">
-          <ClaudeCodeIcon size={18} />
+          <ClaudeBrandIcon size={17} />
           {isRemoteActive && <span className="session-status-dot is-running" />}
         </span>
         <div className="session-main">

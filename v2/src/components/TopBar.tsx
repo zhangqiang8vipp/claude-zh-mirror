@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import {
-  Check,
   Command as CommandIcon,
   FolderTree,
   Languages,
@@ -18,8 +17,7 @@ import { Tooltip } from './ui/Tooltip'
 export function TopBar() {
   const session = useWorkbench((state) => state.session)
   const settings = useWorkbench((state) => state.settings)
-  const health = useWorkbench((state) => state.health)
-  const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
+    const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
   const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
@@ -111,14 +109,7 @@ export function TopBar() {
           ))}
         </div>
 
-        {health?.claude.available && (
-          <Tooltip content={`官方 Claude Agent SDK · 自定义 spawn → wsl.exe → 原版 Claude Code ${health.claude.version} · WSL 无新增服务`}>
-            <span className="clean-badge hide-lg">
-              <Check size={11} /> Agent SDK
-            </span>
-          </Tooltip>
-        )}
-
+        
         <Tooltip content="命令面板 (Ctrl K)">
           <button
             type="button"

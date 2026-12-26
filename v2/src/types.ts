@@ -195,10 +195,12 @@ export interface AssistantMessage {
   permissions?: PermissionRequest[]
   telemetry?: SessionEvent[]
   usage: Record<string, unknown> | null
+  modelUsage?: Record<string, Record<string, unknown>> | null
   costUsd: number | null
   durationMs: number | null
   error: string | null
   claudeSessionId?: string | null
+  assistantUuid?: string | null
   userMessageUuid?: string | null
   rewind?: MessageRewindState | null
   thinkingText?: string

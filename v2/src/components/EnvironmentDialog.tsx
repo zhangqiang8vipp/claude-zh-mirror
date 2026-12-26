@@ -53,15 +53,15 @@ type EnvBusyAction =
   | null
 
 const BUSY_LABELS: Record<Exclude<EnvBusyAction, null>, string> = {
-  normal: '正在拉起 WSL 美区浏览器（普通模式）…',
-  cdp: '正在拉起 WSL 美区浏览器并开启 9333 调试端口…',
-  checks: '正在 WSL 美区浏览器中打开 4 大纯净度检测站…',
-  'browser-stop': '正在关闭 WSL 美区 Chrome 与 9333 调试桥…',
-  'desktop-stop': '正在停止桌面自动化服务（:99 VNC / 剪贴板 / 控制）…',
-  'desktop-start': '正在启动桌面自动化服务（:99 VNC / 剪贴板 / 控制）…',
-  sync: '正在同步 wsl-scripts 与 systemd 单元并重载服务…',
-  full: '正在同步脚本、补齐依赖、启用 Linger 并拉起核心服务…',
-  reset: '正在更换 hostname / machine-id，清空登录态、浏览器资料与缓存…',
+  normal: '正在打开浏览器…',
+  cdp: '正在启动 9333 调试…',
+  checks: '正在打开检测站…',
+  'browser-stop': '正在关闭浏览器…',
+  'desktop-stop': '正在停止桌面服务…',
+  'desktop-start': '正在启动桌面服务…',
+  sync: '正在同步脚本…',
+  full: '正在初始化环境…',
+  reset: '正在重置设备…',
 }
 
 const LINK_MODE_OPTIONS = [
@@ -210,11 +210,9 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
       <DialogShell open={open} onClose={onClose} className="settings-modal env-modal" ariaLabel="美区环境">
         <div className="settings-head env-head">
           <div>
-            <div className="settings-kicker">WSL2 · :99 · 拟人自动化</div>
+            <div className="settings-kicker">WSL 环境</div>
             <h2 className="settings-title">美区环境</h2>
-            <p className="env-subtitle">
-              v2 与旧版共用同一套 WSL 美区环境。全链路体检只看核心环境；WSL Chrome 指纹 / WebRTC、9333 调试桥和 :99 桌面自动化都归入「按需服务」，不计分，可在下方随时开启或关闭。
-            </p>
+            <p className="env-subtitle">核心体检与按需服务分开管理，按需项随时开关。</p>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="关闭美区环境">
             <X size={16} />
@@ -234,12 +232,12 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                 )}
                 <span>
                   {checking && !report
-                    ? '正在全链路体检（核心服务 / 三域出口 / DNS）…'
+                    ? '正在检测…'
                     : report
                       ? summaryOk
-                        ? `核心环境已就绪，开箱可用（${report.passed} / ${report.total}）`
-                        : `发现 ${Math.max(0, report.total - report.passed)} 项核心待修复，可用下方「一键初始化 / 修复」（${report.passed} / ${report.total}）`
-                      : checkError || '尚未体检'}
+                        ? `环境正常 · 核心 ${report.passed} / ${report.total}`
+                        : `${Math.max(0, report.total - report.passed)} 项需要修复 · 核心 ${report.passed} / ${report.total}`
+                      : checkError || '尚未检测'}
                 </span>
               </div>
               <Button variant="ghost" size="sm" disabled={checking || Boolean(busyAction)} onClick={() => void loadCheck(false)}>
@@ -251,11 +249,11 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
             <div className="env-actions-row">
               <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleInit('sync')}>
                 <Package size={13} />
-                <span>仅同步脚本</span>
+                <span>同步脚本</span>
               </Button>
               <Button variant="primary" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleInit('full')}>
                 <Wrench size={13} />
-                <span>一键初始化 / 修复</span>
+                <span>一键修复</span>
               </Button>
             </div>
 
@@ -269,8 +267,8 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
 
           <section className="env-section">
             <div className="env-section-title">
-              <span>按需服务（这里可随时开关，不计入全链路）</span>
-              <span className="env-count">按需</span>
+              <span>按需服务</span>
+              <span className="env-count">随时开关</span>
             </div>
 
             <div className="env-ondemand-card">
@@ -278,47 +276,41 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                 <div className="env-ondemand-main">
                   <div className="env-ondemand-title">
                     <Monitor size={14} />
-                    <span>桌面自动化（:99 VNC / 剪贴板桥 / 控制 daemon）</span>
+                    <span>桌面自动化</span>
+                    <span className={cn('env-state-pill', desktopActive && 'is-on')}>{desktopActive ? '运行中' : '未开启'}</span>
                   </div>
-                  <div className="env-ondemand-desc">
-                    只有切到「桌面 Claude」才需要；停止后释放约 1.2GB 内存，不影响 CLI 和全链路体检。切回桌面通道会再次按需拉起。
-                  </div>
+                  <div className="env-ondemand-desc">需要时开启，关闭后释放内存</div>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={desktopActive}
+                  aria-label="开关桌面自动化"
+                  className={cn('toggle-track', desktopActive && 'is-on')}
                   disabled={Boolean(busyAction) || !report}
                   onClick={() => void handleDesktopServices(desktopActive ? 'stop' : 'start')}
                 >
-                  {desktopBusy ? (
-                    <LoaderCircle size={13} className="animate-spin" />
-                  ) : desktopActive ? (
-                    <PowerOff size={13} />
-                  ) : (
-                    <Power size={13} />
-                  )}
-                  <span>{desktopBusy ? '处理中…' : desktopActive ? '停止桌面服务' : '启动桌面服务'}</span>
-                </Button>
+                  {desktopBusy ? <LoaderCircle size={12} className="animate-spin env-switch-spinner" /> : <span className="toggle-thumb" />}
+                </button>
               </div>
 
               <div className="env-ondemand-row env-ondemand-browser">
                 <div className="env-ondemand-main">
                   <div className="env-ondemand-title">
                     <Globe size={14} />
-                    <span>WSL 美区 Chrome / 9333 调试桥</span>
+                    <span>美区浏览器</span>
+                    <span className="env-state-pill">Chrome 9333</span>
                   </div>
-                  <div className="env-ondemand-desc">
-                    点外部链接、测纯净度或外部 CDP 接入时才需要；浏览器指纹与 WebRTC 检测只在这一组里展示，关闭 Chrome 即释放。
-                  </div>
+                  <div className="env-ondemand-desc">打开外部链接、测试与调试</div>
                 </div>
                 <div className="env-actions-row env-ondemand-actions">
                   <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleBrowserAction('normal')}>
                     <Globe size={13} />
-                    <span>美区浏览器</span>
+                    <span>浏览器</span>
                   </Button>
                   <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleBrowserAction('cdp')}>
                     <Wrench size={13} />
-                    <span>开 9333</span>
+                    <span>9333</span>
                   </Button>
                   <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleBrowserAction('checks')}>
                     <ShieldCheck size={13} />
@@ -326,7 +318,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                   </Button>
                   <Button variant="ghost" size="sm" disabled={Boolean(busyAction) || !report} onClick={() => void handleCloseBrowser()}>
                     {busyAction === 'browser-stop' ? <LoaderCircle size={13} className="animate-spin" /> : <PowerOff size={13} />}
-                    <span>{busyAction === 'browser-stop' ? '关闭中…' : '关闭 Chrome / 9333'}</span>
+                    <span>关闭</span>
                   </Button>
                 </div>
               </div>
@@ -336,6 +328,14 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
               <div className="env-list env-list-optional">
                 {optionalItems.map((item) => {
                   const state = item.state || (item.ok ? 'ok' : 'warn')
+                  const friendlyName =
+                    item.id === 'desktop-services'
+                      ? '桌面服务'
+                      : item.id === 'cdp-bridge'
+                        ? '9333 调试桥'
+                        : item.id === 'browser-fingerprint'
+                          ? '浏览器指纹与 WebRTC'
+                          : item.name.replace(/（[^）]*按需[^）]*）/g, '').trim()
                   return (
                     <div key={item.id} className={cn('env-item', `is-${state}`)}>
                       <span className="env-item-icon">
@@ -349,26 +349,26 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                       </span>
                       <div className="env-item-body">
                         <div className="env-item-name">
-                          <span>{item.name}</span>
-                          {state === 'off' && <span className="env-off-tag">未开启 · 按需</span>}
+                          <span>{friendlyName}</span>
+                          {state === 'off' && <span className="env-off-tag">未开启</span>}
                         </div>
-                        <div className="env-item-detail">{item.detail}</div>
+                        {state !== 'off' && <div className="env-item-detail">{item.detail}</div>}
                       </div>
                     </div>
                   )
                 })}
               </div>
             ) : report ? (
-              <div className="env-loading-line">暂无需展示的按需服务（核心体检不受影响）。</div>
+              <div className="env-loading-line">暂无需展示的按需服务。</div>
             ) : null}
           </section>
 
           <section className="env-section">
-            <div className="env-section-title">回复中的外部链接</div>
+            <div className="env-section-title">链接打开方式</div>
             <div className="env-link-row">
               <div>
-                <div className="env-link-title">统一用 WSL 内置美区 Chrome 打开</div>
-                <div className="env-link-desc">不调用 Windows 主机浏览器；普通模式无调试端口，9333 模式供外部 CDP 工具接入。</div>
+                <div className="env-link-title">用 WSL 美区 Chrome 打开</div>
+                <div className="env-link-desc">普通模式或 9333 调试模式</div>
               </div>
               <Select
                 value={linkMode}
@@ -381,8 +381,8 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
 
           <section className="env-section">
             <div className="env-section-title">
-              <span>全链路体检</span>
-              <span className="env-count">{report ? `核心 ${report.passed} / ${report.total}` : checking ? '检测中…' : '—'}</span>
+              <span>核心体检</span>
+              <span className="env-count">{report ? `${report.passed} / ${report.total}` : checking ? '检测中…' : '—'}</span>
             </div>
             {checkError && (
               <div className="env-error-line" role="alert">
@@ -406,7 +406,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
               </div>
             ) : checking ? (
               <div className="env-loading-line">
-                <LoaderCircle size={14} className="animate-spin" /> 正在检查 WSL2、mihomo、三域出口、DNS、Linger、脚本与 Windows 客户端…
+                <LoaderCircle size={14} className="animate-spin" /> 正在检测…
               </div>
             ) : (
               <div className="env-loading-line">暂无体检结果，点击上方「重新体检」。</div>
@@ -415,13 +415,8 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
 
           <section className="env-danger">
             <div>
-              <div className="env-section-title">
-                <Stethoscope size={13} className="inline" />
-                <span>独立成第二台设备</span>
-              </div>
-              <p>
-                更换 hostname / machine-id，清空克隆带来的登录态、Chrome 资料与聊天缓存并重启 WSL 服务；完成后需要重新登录 Claude。
-              </p>
+              <div className="env-section-title">重置为独立设备</div>
+              <p>更换设备标识并清空登录态与缓存，完成后需要重新登录 Claude。</p>
             </div>
             <Button variant="danger" size="sm" disabled={Boolean(busyAction)} onClick={() => setConfirmReset(true)}>
               <Trash2 size={13} />
@@ -431,7 +426,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
         </div>
 
         <div className="settings-foot">
-          <span className="settings-foot-note">与旧版 v1 共用 WSL 环境；初始化 / 修复是幂等的，可反复执行</span>
+          <span className="settings-foot-note" />
           <Button variant="ghost" onClick={onClose}>
             关闭
           </Button>
@@ -451,7 +446,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
         </div>
         <h3 className="confirm-title">把当前环境重置为独立设备？</h3>
         <p className="confirm-desc">
-          将更换 hostname / machine-id，并清空 WSL 中克隆来的登录态、Chrome 资料目录与聊天缓存。Claude Desktop 需要重新登录，无法撤销。
+          将更换设备标识并清空登录态、浏览器资料与缓存，完成后需要重新登录 Claude，无法撤销。
         </p>
         <div className="confirm-actions">
           <Button variant="ghost" onClick={() => setConfirmReset(false)}>

@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ComponentType } from 'react'
 import {
   Check,
   CircleAlert,
+  Cpu,
   Languages,
   LoaderCircle,
   Monitor,
   Moon,
   RefreshCw,
-  ShieldCheck,
+  SlidersHorizontal,
   Sun,
-  TerminalSquare,
+  Wrench,
   X,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
@@ -27,21 +28,29 @@ const THEMES: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [
 ]
 
 const DISPLAY_MODES: Array<{ value: DisplayMode; label: string; desc: string }> = [
-  { value: 'zh', label: '中文优先', desc: '默认显示中文译文，可随时切回原文' },
-  { value: 'bilingual', label: '中英对照', desc: '中文与英文原文同时显示' },
-  { value: 'en', label: '仅英文原文', desc: '不默认显示中文译文' },
+  { value: 'zh', label: '中文', desc: '默认显示译文' },
+  { value: 'bilingual', label: '中英对照', desc: '译文与原文同时显示' },
+  { value: 'en', label: '原文', desc: '仅显示英文' },
 ]
 
+type SettingsTab = 'general' | 'translation' | 'model' | 'advanced'
+
+const TABS: Array<{ value: SettingsTab; label: string; icon: ComponentType<{ size?: number }> }> = [
+  { value: 'general', label: '通用', icon: SlidersHorizontal },
+  { value: 'translation', label: '翻译', icon: Languages },
+  { value: 'model', label: '模型', icon: Cpu },
+  { value: 'advanced', label: '高级', icon: Wrench },
+]
 
 export function SettingsDialog() {
   const open = useWorkbench((state) => state.settingsOpen)
   const settings = useWorkbench((state) => state.settings)
   const health = useWorkbench((state) => state.health)
   const models = useWorkbench((state) => state.models)
-  const modelsSource = useWorkbench((state) => state.modelsSource)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const refreshHealth = useWorkbench((state) => state.refreshHealth)
+  const [tab, setTab] = useState<SettingsTab>('general')
   const [draft, setDraft] = useState<Settings | null>(settings)
   const [saving, setSaving] = useState(false)
   const [probing, setProbing] = useState(false)
@@ -88,260 +97,257 @@ export function SettingsDialog() {
   const translation = health?.translation
 
   return (
-    <DialogShell open={open} onClose={() => setSettingsOpen(false)} className="settings-modal" ariaLabel="设置">
-        <div className="settings-head">
-          <div>
-            <div className="settings-kicker">Claude ZH 2.0</div>
-            <h2 className="settings-title">工作台设置</h2>
-          </div>
-          <Tooltip content="关闭">
-            <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)}>
-              <X size={16} />
-            </button>
-          </Tooltip>
+    <DialogShell open={open} onClose={() => setSettingsOpen(false)} className="settings-modal settings-modal-v2" ariaLabel="设置">
+      <div className="settings-head settings-head-v2">
+        <div>
+          <h2 className="settings-title">工作台设置</h2>
         </div>
+        <Tooltip content="关闭">
+          <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)}>
+            <X size={16} />
+          </button>
+        </Tooltip>
+      </div>
 
-        <div className="settings-scroll">
-          <section className="settings-section">
-            <div className="settings-section-head">
-              <div className="settings-section-title">架构状态</div>
-              <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void probe()} disabled={probing}>
-                <RefreshCw size={12} className={probing ? 'animate-spin' : ''} /> 重新检测
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="设置分类">
+          {TABS.map((item) => {
+            const Icon = item.icon
+            return (
+              <button
+                key={item.value}
+                type="button"
+                className={cn('settings-nav-btn', tab === item.value && 'is-active')}
+                onClick={() => setTab(item.value)}
+              >
+                <Icon size={15} />
+                <span>{item.label}</span>
               </button>
-            </div>
-            <div className="status-grid">
-              <div className="status-card">
-                <div className="status-card-top">
+            )
+          })}
+        </nav>
+
+        <div className="settings-scroll settings-pane">
+          {tab === 'general' && (
+            <>
+              <div className="settings-health-row">
+                <span className="settings-health-item">
                   <span className={cn('runtime-dot', claude?.available ? 'is-ok' : 'is-down')} />
-                  <span>WSL 原版 Claude Code</span>
-                </div>
-                <div className="status-card-value">{claude?.available ? claude.version : claude?.error || '检测中…'}</div>
-                <div className="status-card-sub">
-                  {claude?.distro} · {claude?.claudeBin}
-                </div>
-              </div>
-              <div className="status-card">
-                <div className="status-card-top">
+                  Claude Code {claude?.available ? claude.version?.split(' ')[0] : '不可用'}
+                </span>
+                <span className="settings-health-item">
                   <span className={cn('runtime-dot', translation?.available ? 'is-ok' : 'is-warn')} />
-                  <span>Windows 翻译引擎</span>
-                </div>
-                <div className="status-card-value">
-                  {translation?.available ? `${translation.providers.filter((item) => item.configured).length} 个模型池可用` : '未检测到可用模型池'}
-                </div>
-                <div className="status-card-sub">
-                  输入 {settings?.translateInput ? '中→英' : '直通'} · 输出 {settings?.translateOutput ? '英→中' : '不译'}
-                </div>
+                  翻译 {translation?.available ? '就绪' : '未配置'}
+                </span>
+                <button type="button" className="mini-link settings-health-refresh" onClick={() => void probe()} disabled={probing}>
+                  <RefreshCw size={12} className={cn(probing && 'animate-spin')} />
+                  检测
+                </button>
               </div>
-            </div>
-            <div className="clean-banner">
-              <ShieldCheck size={16} />
-              <div>
-                <strong>WSL 保持纯干净</strong>
-                <p>
-                  Windows 侧运行官方 <code>@anthropic-ai/claude-agent-sdk</code>，通过其 <code>spawnClaudeCodeProcess</code> 官方钩子经 <code>wsl.exe</code> 启动原版 Claude Code CLI（<strong>不是 ACP</strong>）。不装 Kettu daemon、不启用 <code>kettu.service</code>、不在 WSL 安装任何 npm 包、不开端口、不挂载 Windows 目录；SDK、会话、翻译与界面状态都留在 Windows。
-                </p>
-              </div>
-            </div>
-          </section>
 
-          <section className="settings-section">
-            <div className="settings-section-title">外观与阅读</div>
-            <div className="field">
-              <div className="field-label">主题</div>
-              <div className="choice-row">
-                {THEMES.map((theme) => {
-                  const Icon = theme.icon
-                  return (
-                    <button
-                      key={theme.value}
-                      type="button"
-                      className={cn('choice-chip', draft.theme === theme.value && 'is-active')}
-                      onClick={() => set('theme', theme.value)}
-                    >
-                      <Icon size={14} /> {theme.label}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-            <div className="field">
-              <div className="field-label">默认回答显示</div>
-              <div className="choice-column">
-                {DISPLAY_MODES.map((mode) => (
-                  <button
-                    key={mode.value}
-                    type="button"
-                    className={cn('choice-row-card', draft.displayMode === mode.value && 'is-active')}
-                    onClick={() => set('displayMode', mode.value)}
-                  >
-                    <span className="choice-radio">{draft.displayMode === mode.value && <Check size={11} />}</span>
-                    <span>
-                      <span className="choice-title">{mode.label}</span>
-                      <span className="choice-desc">{mode.desc}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <ToggleRow
-              label="显示 Claude 的思考过程"
-              desc="显示时会在折叠区域里保留原生 thinking 内容"
-              checked={draft.showThinking}
-              onChange={(value) => set('showThinking', value)}
-            />
-          </section>
-
-          <section className="settings-section">
-            <div className="settings-section-title">
-              <Languages size={14} className="mr-1.5 inline" /> 中文翻译
-            </div>
-            <ToggleRow
-              label="发送前：中文改写为英文"
-              desc="翻译失败时不会把中文发给 Claude，而是直接拦截本次发送"
-              checked={draft.translateInput}
-              onChange={(value) => set('translateInput', value)}
-            />
-            <ToggleRow
-              label="回答后：英文翻译为中文"
-              desc="保留 Markdown、代码块、路径和命令不变，仅翻译自然语言"
-              checked={draft.translateOutput}
-              onChange={(value) => set('translateOutput', value)}
-            />
-            <div className="provider-list">
-              {translation?.providers?.length ? (
-                translation.providers.map((provider) => (
-                  <div key={provider.name} className="provider-row">
-                    <span className={cn('runtime-dot', provider.configured ? 'is-ok' : 'is-warn')} />
-                    <span className="provider-name">{provider.name}</span>
-                    <span className="provider-models">{provider.models.slice(0, 3).join(' · ') || '无模型'}</span>
-                  </div>
-                ))
-              ) : (
-                <div className="provider-empty">
-                  <CircleAlert size={13} /> 未读取到 config.json 中的模型池；仍然可用英文直接对话。
+              <section className="settings-section">
+                <div className="settings-section-title">外观</div>
+                <div className="choice-row">
+                  {THEMES.map((theme) => {
+                    const Icon = theme.icon
+                    return (
+                      <button
+                        key={theme.value}
+                        type="button"
+                        className={cn('choice-chip', draft.theme === theme.value && 'is-active')}
+                        onClick={() => set('theme', theme.value)}
+                      >
+                        <Icon size={14} /> {theme.label}
+                      </button>
+                    )
+                  })}
                 </div>
-              )}
-            </div>
-          </section>
+              </section>
 
-          <section className="settings-section">
-            <div className="settings-section-title">
-              <TerminalSquare size={14} className="mr-1.5 inline" /> Claude Code 通道
-            </div>
-            <div className="field">
-              <div className="field-label">
-                默认模型
-                <span className="field-inline-hint">{modelsSource === 'wsl-cli-catalog' ? 'WSL Claude Code 原生目录' : 'Claude Code 模型'}</span>
-              </div>
-              <div className="choice-row choice-wrap">
-                {buildModelChoices(models).map((item) => (
-                  <Tooltip key={item.value || 'default'} content={item.hint}>
+              <section className="settings-section">
+                <div className="settings-section-title">回答显示</div>
+                <div className="settings-mode-grid">
+                  {DISPLAY_MODES.map((mode) => (
                     <button
+                      key={mode.value}
                       type="button"
-                      className={cn('choice-chip', draft.model === item.value && 'is-active')}
-                      onClick={() => set('model', item.value)}
+                      className={cn('settings-mode-card', draft.displayMode === mode.value && 'is-active')}
+                      onClick={() => set('displayMode', mode.value)}
                     >
-                      {item.label}
+                      <span className="settings-mode-title">{mode.label}</span>
+                      <span className="settings-mode-desc">{mode.desc}</span>
                     </button>
-                  </Tooltip>
-                ))}
-              </div>
-            </div>
-            <div className="field">
-              <div className="field-label">默认思考强度（Effort）</div>
-              <div className="choice-row choice-wrap">
-                {EFFORT_OPTIONS.map((item) => (
-                  <Tooltip key={item.value} content={item.hint}>
-                    <button
-                      type="button"
-                      className={cn('choice-chip', draft.effort === item.value && 'is-active')}
-                      onClick={() => set('effort', item.value as EffortLevel)}
-                    >
-                      {item.label}
-                    </button>
-                  </Tooltip>
-                ))}
-              </div>
-            </div>
-            <div className="field">
-              <ToggleRow
-                label="Fast mode（新会话默认开启）"
-                desc="输出更快，用量更多；仅 Claude Code 支持 Fast mode 的模型生效。"
-                checked={Boolean(draft.fastMode)}
-                onChange={(value) => set('fastMode', value)}
-              />
-            </div>
-            <div className="field">
-              <ToggleRow
-                label="Ultracode（新会话默认开启）"
-                desc="Claude Code 动态工作流编排；按任务自动派生并行子代理，会明显增加 token 消耗与耗时。"
-                checked={Boolean(draft.ultracode)}
-                onChange={(value) => set('ultracode', value)}
-              />
-            </div>
-            <div className="field">
-              <div className="field-label">默认权限模式</div>
-              <div className="choice-column">
-                {PERMISSION_OPTIONS.map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    className={cn('choice-row-card', draft.permissionMode === item.value && 'is-active', item.danger && 'is-danger')}
-                    onClick={() => set('permissionMode', item.value as PermissionMode)}
-                  >
-                    <span className="choice-radio">{draft.permissionMode === item.value && <Check size={11} />}</span>
-                    <span>
-                      <span className="choice-title">{item.label}</span>
-                      <span className="choice-desc">{item.hint}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="field-grid">
-              <label className="field">
-                <span className="field-label">WSL 发行版</span>
-                <input className="field-input" value={draft.distro} onChange={(event) => set('distro', event.target.value)} placeholder="claude" />
-              </label>
-              <label className="field">
-                <span className="field-label">WSL 中的 Claude CLI 路径</span>
-                <input
-                  className="field-input"
-                  value={draft.claudeBin}
-                  onChange={(event) => set('claudeBin', event.target.value)}
-                  placeholder="/home/claude/.local/bin/claude"
+                  ))}
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <ToggleRow
+                  label="显示思考过程"
+                  desc="在回复上方保留折叠的思考内容"
+                  checked={draft.showThinking}
+                  onChange={(value) => set('showThinking', value)}
                 />
-              </label>
-              <label className="field col-span-2">
-                <span className="field-label">新会话默认工作目录</span>
-                <input
-                  className="field-input"
-                  value={draft.defaultCwd}
-                  onChange={(event) => set('defaultCwd', event.target.value)}
-                  placeholder="/home/claude/projects"
-                />
-                <span className="field-hint">WSL 内任意目录均可使用（已屏蔽 /mnt 等 Windows 挂载和 /proc、/sys 等虚拟目录）；当前 {compactPath(draft.defaultCwd || '/home/claude')}</span>
-              </label>
-            </div>
-            <p className="settings-note">
-              每次发送由 Windows 侧的官方 <code>@anthropic-ai/claude-agent-sdk</code>（<code>query()</code>）经 <code>wsl.exe</code> 启动一个原版 Claude Code 进程，按 SDK 协议传入
-              <code>resume</code>/<code>sessionId</code>、完整模型 ID（如 <code>claude-sonnet-5-6</code>）、思考强度（<code>effort</code>）与权限模式；进程退出即回收，WSL 不留常驻服务、也不安装 SDK 包。模型清单只读复用 WSL 内 Claude Code 自带的原生模型目录，通道协议是官方 Agent SDK 的 Query 协议（<strong>不是 ACP</strong>）。
-            </p>
-          </section>
-        </div>
+              </section>
+            </>
+          )}
 
-        <div className="settings-foot">
-          <span className="settings-foot-note">{dirty ? '有未保存的修改' : '所有修改仅保存在本机 v2-data 中'}</span>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" onClick={() => void save()} disabled={saving || !dirty}>
-              {saving && <LoaderCircle size={13} className="animate-spin" />}
-              {saving ? '保存中…' : '保存设置'}
-            </Button>
-          </div>
+          {tab === 'translation' && (
+            <>
+              <section className="settings-section">
+                <ToggleRow
+                  label="发送前改写为英文"
+                  desc="中文自动改写为英文后再发送"
+                  checked={draft.translateInput}
+                  onChange={(value) => set('translateInput', value)}
+                />
+                <ToggleRow
+                  label="回答翻译为中文"
+                  desc="英文回复自动翻译为中文"
+                  checked={draft.translateOutput}
+                  onChange={(value) => set('translateOutput', value)}
+                />
+              </section>
+
+              <section className="settings-section">
+                <div className="settings-section-title">翻译服务</div>
+                <div className="provider-list">
+                  {translation?.providers?.length ? (
+                    translation.providers.map((provider) => (
+                      <div key={provider.name} className="provider-row">
+                        <span className={cn('runtime-dot', provider.configured ? 'is-ok' : 'is-warn')} />
+                        <span className="provider-name">{provider.name}</span>
+                        <span className="provider-models">{provider.models.slice(0, 3).join(' · ') || '无模型'}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="provider-empty">
+                      <CircleAlert size={13} /> 未配置翻译服务
+                    </div>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'model' && (
+            <>
+              <section className="settings-section">
+                <div className="settings-section-title">默认模型</div>
+                <div className="choice-row choice-wrap">
+                  {buildModelChoices(models).map((item) => (
+                    <Tooltip key={item.value || 'default'} content={item.hint}>
+                      <button
+                        type="button"
+                        className={cn('choice-chip', draft.model === item.value && 'is-active')}
+                        onClick={() => set('model', item.value)}
+                      >
+                        {item.label}
+                      </button>
+                    </Tooltip>
+                  ))}
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <div className="settings-section-title">思考强度</div>
+                <div className="choice-row choice-wrap">
+                  {EFFORT_OPTIONS.map((item) => (
+                    <Tooltip key={item.value} content={item.hint}>
+                      <button
+                        type="button"
+                        className={cn('choice-chip', draft.effort === item.value && 'is-active')}
+                        onClick={() => set('effort', item.value as EffortLevel)}
+                      >
+                        {item.label}
+                      </button>
+                    </Tooltip>
+                  ))}
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <ToggleRow
+                  label="Fast mode"
+                  desc="响应更快，用量更高"
+                  checked={Boolean(draft.fastMode)}
+                  onChange={(value) => set('fastMode', value)}
+                />
+                <ToggleRow
+                  label="Ultracode"
+                  desc="自动并行多个子代理，耗时与用量更高"
+                  checked={Boolean(draft.ultracode)}
+                  onChange={(value) => set('ultracode', value)}
+                />
+              </section>
+
+              <section className="settings-section">
+                <div className="settings-section-title">权限模式</div>
+                <div className="choice-column">
+                  {PERMISSION_OPTIONS.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      className={cn('choice-row-card', draft.permissionMode === item.value && 'is-active', item.danger && 'is-danger')}
+                      onClick={() => set('permissionMode', item.value as PermissionMode)}
+                    >
+                      <span className="choice-radio">{draft.permissionMode === item.value && <Check size={11} />}</span>
+                      <span>
+                        <span className="choice-title">{item.label}</span>
+                        <span className="choice-desc">{item.hint}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </>
+          )}
+
+          {tab === 'advanced' && (
+            <section className="settings-section">
+              <div className="settings-section-title">连接</div>
+              <div className="field-grid">
+                <label className="field">
+                  <span className="field-label">WSL 发行版</span>
+                  <input className="field-input" value={draft.distro} onChange={(event) => set('distro', event.target.value)} placeholder="claude" />
+                </label>
+                <label className="field">
+                  <span className="field-label">Claude CLI 路径</span>
+                  <input
+                    className="field-input"
+                    value={draft.claudeBin}
+                    onChange={(event) => set('claudeBin', event.target.value)}
+                    placeholder="/home/claude/.local/bin/claude"
+                  />
+                </label>
+                <label className="field col-span-2">
+                  <span className="field-label">默认工作目录</span>
+                  <input
+                    className="field-input"
+                    value={draft.defaultCwd}
+                    onChange={(event) => set('defaultCwd', event.target.value)}
+                    placeholder="/home/claude/projects"
+                  />
+                  <span className="field-hint">当前 {compactPath(draft.defaultCwd || '/home/claude')}</span>
+                </label>
+              </div>
+            </section>
+          )}
         </div>
+      </div>
+
+      <div className="settings-foot">
+        <span className="settings-foot-note">{dirty ? '有未保存的修改' : ''}</span>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
+            取消
+          </Button>
+          <Button variant="primary" onClick={() => void save()} disabled={saving || !dirty}>
+            {saving && <LoaderCircle size={13} className="animate-spin" />}
+            {saving ? '保存中…' : '保存'}
+          </Button>
+        </div>
+      </div>
     </DialogShell>
   )
 }

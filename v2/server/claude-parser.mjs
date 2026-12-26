@@ -11,11 +11,15 @@ export class ClaudeTurnParser {
     this.blocks = []
     this.tools = []
     this.indexMap = new Map()
+    this.currentThinkingBlocks = []
+    this.currentMessageBlockStart = 0
     this.sawStreamEvents = false
     this.sawText = false
     this.sessionId = null
     this.model = null
     this.usage = null
+    this.modelUsage = null
+    this.assistantUuid = null
     this.costUsd = null
     this.durationMs = null
     this.resultText = ''
@@ -43,6 +47,7 @@ export class ClaudeTurnParser {
     block = { type: 'thinking', text: '' }
     this.blocks.push(block)
     this.indexMap.set(index, block)
+    this.currentThinkingBlocks.push(block)
     return block
   }
 
@@ -96,6 +101,8 @@ export class ClaudeTurnParser {
 
       if (ev.type === 'message_start') {
         this.indexMap = new Map()
+        this.currentThinkingBlocks = []
+        this.currentMessageBlockStart = this.blocks.length
         if (ev.message?.model) this.model = ev.message.model
         return events
       }
@@ -161,6 +168,7 @@ export class ClaudeTurnParser {
     if (topType === 'assistant') {
       const message = obj.message || {}
       if (obj.session_id) this.sessionId = obj.session_id
+      if (typeof obj.uuid === 'string' && obj.uuid) this.assistantUuid = obj.uuid
       if (message.model) this.model = message.model
       if (message.usage) this.usage = message.usage
       if (obj.error) {
@@ -179,6 +187,7 @@ export class ClaudeTurnParser {
             events.push({ type: 'assistant.delta', messageId: this.messageId, index: this.blocks.length - 1, text: part.text })
           } else if (part?.type === 'thinking' && typeof part.thinking === 'string') {
             this.blocks.push({ type: 'thinking', text: part.thinking })
+            events.push({ type: 'assistant.thinking', messageId: this.messageId, text: part.thinking, replace: true })
           } else if (part?.type === 'tool_use') {
             const tool = {
               id: part.id || `tool_${this.tools.length}`,
@@ -195,7 +204,7 @@ export class ClaudeTurnParser {
           }
         }
       } else {
-        // Full assistant messages carry authoritative tool inputs; use them to fill any gaps.
+        // Full assistant messages carry authoritative tool inputs and complete thinking text.
         for (const part of content) {
           if (part?.type === 'tool_use' && part.id) {
             const tool = this.toolById(part.id)
@@ -205,6 +214,27 @@ export class ClaudeTurnParser {
             }
           }
         }
+        const thinkingParts = content.filter((part) => part?.type === 'thinking' && typeof part.thinking === 'string' && part.thinking)
+        thinkingParts.forEach((part, index) => {
+          const full = part.thinking
+          let block = this.currentThinkingBlocks[index]
+          if (!block) {
+            block = { type: 'thinking', text: '' }
+            const insertAt = Math.min(this.blocks.length, Math.max(0, this.currentMessageBlockStart + index))
+            this.blocks.splice(insertAt, 0, block)
+            this.currentThinkingBlocks[index] = block
+          }
+          const previous = block.text || ''
+          if (full === previous) return
+          const blockIndex = this.blocks.indexOf(block)
+          if (previous && full.startsWith(previous)) {
+            block.text = full
+            events.push({ type: 'assistant.thinking', messageId: this.messageId, index: blockIndex, text: full.slice(previous.length) })
+          } else {
+            block.text = full
+            events.push({ type: 'assistant.thinking', messageId: this.messageId, index: blockIndex, text: full, replace: true })
+          }
+        })
       }
       return events
     }
@@ -306,6 +336,7 @@ export class ClaudeTurnParser {
     if (topType === 'result') {
       if (obj.session_id) this.sessionId = obj.session_id
       this.usage = obj.usage || this.usage
+      this.modelUsage = obj.modelUsage || this.modelUsage
       this.costUsd = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : null
       this.durationMs = typeof obj.duration_ms === 'number' ? obj.duration_ms : null
       this.isError = Boolean(obj.is_error) || (obj.subtype && obj.subtype !== 'success')
@@ -319,6 +350,7 @@ export class ClaudeTurnParser {
         isError: this.isError,
         result: this.resultText,
         usage: this.usage,
+        modelUsage: this.modelUsage,
         costUsd: this.costUsd,
         durationMs: this.durationMs,
       })
@@ -397,6 +429,7 @@ export class ClaudeTurnParser {
       blocks: this.blocks,
       tools: this.tools.map(publicTool),
       usage: this.usage,
+      modelUsage: this.modelUsage,
       costUsd: this.costUsd,
       durationMs: this.durationMs,
       error: failed
@@ -407,6 +440,7 @@ export class ClaudeTurnParser {
             : 'Claude Code returned an empty response.'
         : null,
       claudeSessionId: this.sessionId,
+      assistantUuid: this.assistantUuid,
     }
   }
 }

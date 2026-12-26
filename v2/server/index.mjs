@@ -1236,6 +1236,77 @@ export async function createWorkbenchServer({
       return sendJson(res, 202, { ok: true, ...started })
     }
 
+    const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/)
+    if (forkMatch && method === 'POST') {
+      const session = store.getSession(forkMatch[1])
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
+      if (activeTurns.has(session.id)) {
+        return sendJson(res, 409, { ok: false, error: '当前会话正在执行，请等待完成后再分叉。' })
+      }
+      const body = await readJsonBody(req)
+      const targetId = typeof body.messageId === 'string' ? body.messageId.trim() : ''
+      const messages = Array.isArray(session.messages) ? session.messages : []
+      let cutoff = messages.length - 1
+      if (targetId) {
+        const idx = messages.findIndex((msg) => msg.id === targetId)
+        if (idx < 0) return sendJson(res, 404, { ok: false, error: '未找到要分叉的目标消息' })
+        cutoff = idx
+      }
+      const clonedMessages = JSON.parse(JSON.stringify(messages.slice(0, cutoff + 1)))
+      const targetMsg = messages[cutoff] || null
+      const lastAssistantIdx = (() => {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i]?.role === 'assistant') return i
+        }
+        return -1
+      })()
+      const upToMessageId =
+        typeof body.upToMessageId === 'string' && body.upToMessageId.trim()
+          ? body.upToMessageId.trim()
+          : typeof targetMsg?.assistantUuid === 'string' && targetMsg.assistantUuid.trim()
+            ? targetMsg.assistantUuid.trim()
+            : undefined
+      const baseTitle = sanitizeTitle(body.title) || sanitizeTitle(`${session.title || '会话'} · 分叉`) || '分叉会话'
+      let forkedClaudeSessionId = null
+      let sdkForked = false
+      let warning = null
+      if (session.claudeSessionId && (upToMessageId || cutoff >= lastAssistantIdx)) {
+        try {
+          const sdkRes = await claudeSessionsImpl.forkSession(session.claudeSessionId, {
+            dir: session.cwd,
+            ...(upToMessageId ? { upToMessageId } : {}),
+            title: baseTitle,
+          })
+          if (sdkRes?.sessionId) {
+            forkedClaudeSessionId = sdkRes.sessionId
+            sdkForked = true
+          } else {
+            warning = 'SDK 未返回分叉会话 ID，已仅保留本地消息分支。'
+          }
+        } catch (error) {
+          warning = `SDK 会话分叉失败（已仅保留本地消息分支）：${error.message}`
+        }
+      } else if (session.claudeSessionId) {
+        warning = '该历史消息缺少 SDK 消息 UUID，已创建本地消息分支（继续提问将从新上下文开始）。'
+      }
+      const forked = store.createSession({
+        title: baseTitle,
+        cwd: session.cwd,
+        model: session.model,
+        effort: session.effort,
+        fastMode: session.fastMode,
+        ultracode: session.ultracode,
+        permissionMode: session.permissionMode,
+      })
+      forked.messages = clonedMessages
+      forked.claudeSessionId = forkedClaudeSessionId
+      forked.status = 'idle'
+      forked.updatedAt = Date.now()
+      store.persist()
+      emit(forked.id, { type: 'session.created', session: forked })
+      return sendJson(res, 201, { ok: true, session: forked, sdkForked, ...(warning ? { warning } : {}) })
+    }
+
     const rewindMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/rewind$/)
     if (rewindMatch && method === 'POST') {
       const session = store.getSession(rewindMatch[1])

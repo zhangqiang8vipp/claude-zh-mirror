@@ -33,6 +33,45 @@ export function formatDuration(ms?: number | null) {
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
 }
 
+export function formatTurnDuration(ms?: number | null) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return ''
+  if (ms < 1000) return `用时 ${Math.round(ms)} 毫秒`
+  const sec = Math.round(ms / 1000)
+  if (sec < 60) return `用时 ${sec} 秒`
+  const mins = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem ? `用时 ${mins} 分 ${rem} 秒` : `用时 ${mins} 分钟`
+}
+
+export function formatRelativeTime(ts?: number | null) {
+  if (!ts || !Number.isFinite(ts)) return ''
+  const diff = Date.now() - ts
+  if (diff < 60_000) return '刚刚'
+  const mins = Math.floor(diff / 60_000)
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days} 天前`
+  return formatTime(ts)
+}
+
+export function formatTokenCount(n?: number | null) {
+  if (n == null || !Number.isFinite(n)) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}K`
+  return String(Math.round(n))
+}
+
+export function formatTurnCost(amount?: number | null, estimated = true) {
+  if (amount == null || !Number.isFinite(amount)) return ''
+  const prefix = estimated ? '~$' : '$'
+  if (amount === 0) return `${prefix}0`
+  if (amount < 0.001) return `${prefix}${amount.toFixed(4)}`
+  if (amount < 0.1) return `${prefix}${amount.toFixed(3)}`
+  return `${prefix}${amount.toFixed(2)}`
+}
+
 export function compactPath(posixPath: string) {
   const home = '/home/claude'
   if (posixPath === home) return '~'

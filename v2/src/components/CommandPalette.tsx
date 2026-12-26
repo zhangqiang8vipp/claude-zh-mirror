@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Command } from 'cmdk'
 import {
-  Blocks,
   FolderTree,
   MessageSquarePlus,
   Moon,
@@ -34,7 +33,6 @@ export function CommandPalette() {
   const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const [query, setQuery] = useState('')
 
@@ -119,15 +117,7 @@ export function CommandPalette() {
                 <span>{terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}</span>
                 <kbd>Ctrl `</kbd>
               </Command.Item>
-              <Command.Item
-                value="agent sdk 控制台 console"
-                className="cmdk-item"
-                onSelect={() => run(() => setSdkOpen(true))}
-              >
-                <Blocks size={14} />
-                <span>打开 Agent SDK 控制台</span>
-              </Command.Item>
-              <Command.Item
+                            <Command.Item
                 value="设置 settings"
                 className="cmdk-item"
                 onSelect={() => run(() => setSettingsOpen(true))}

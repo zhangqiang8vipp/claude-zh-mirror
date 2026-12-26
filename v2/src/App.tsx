@@ -16,7 +16,6 @@ import { InspectorPanel } from './components/InspectorPanel'
 import { cn } from './lib/utils'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
-const SdkDialog = lazy(() => import('./components/SdkDialog').then((module) => ({ default: module.SdkDialog })))
 const TerminalPanel = lazy(() => import('./components/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })))
 
@@ -178,8 +177,7 @@ export default function App() {
       </main>
       <Suspense fallback={null}>
         <SettingsDialog />
-        <SdkDialog />
-        <CommandPalette />
+                <CommandPalette />
       </Suspense>
       <Toaster
         position="bottom-right"

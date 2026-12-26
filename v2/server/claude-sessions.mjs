@@ -213,19 +213,28 @@ export class ClaudeSessionManager {
 
   async deleteSession(sessionId, { dir } = {}) {
     const id = requireUuid(sessionId)
-    const options = {}
     const safeDir = cleanDir(dir)
-    if (safeDir) options.dir = safeDir
+    const deleteWithOptions = (withDir) => this._call('deleteSession', { sessionId: id, options: withDir && safeDir ? { dir: safeDir } : {} })
     try {
-      await this._call('deleteSession', { sessionId: id, options })
+      await deleteWithOptions(true)
     } catch (error) {
-      // Only fall back for "still on disk" style partial deletes; missing sessions still surface as 404.
-      if (/still on disk|ENOTEMPTY|EPERM|EACCES|EISDIR|EBUSY/i.test(error?.message || '')) {
+      const message = String(error?.message || '')
+      // On Windows the SDK can mis-map `/tmp`-style project dirs; retry without dir and then clean exact UUID files in WSL.
+      let lastError = error
+      if (safeDir && /not found in project directory/i.test(message)) {
+        try {
+          await deleteWithOptions(false)
+          return { deleted: true, sessionId: id }
+        } catch (retryError) {
+          lastError = retryError
+        }
+      }
+      if (/still on disk|not found in project directory|ENOTEMPTY|EPERM|EACCES|EISDIR|EBUSY/i.test(String(lastError?.message || '')) || /not found in project directory/i.test(message)) {
         const cleared = await this._removeSessionArtifactsInWsl(id).catch(() => false)
-        if (!cleared) throw error
+        if (!cleared) throw lastError
         return { deleted: true, sessionId: id, cleanedResidual: true }
       }
-      throw error
+      throw lastError
     }
     return { deleted: true, sessionId: id }
   }

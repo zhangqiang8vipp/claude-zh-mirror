@@ -13,6 +13,7 @@ session-cache.db-shm
 edge-profile/
 webview2-data/
 app/
+app-v2/
 ocr-bin/
 desktop-shell/bin/
 desktop-shell/obj/
@@ -21,6 +22,11 @@ viewer-shell/obj/
 ocr-tool/bin/
 ocr-tool/obj/
 ocr-tool/.venv/
+
+# v2.0 runtime state & generated frontend bundle
+v2-data/
+v2/node_modules/
+v2/dist/
 
 # Logs & temp files
 *.log

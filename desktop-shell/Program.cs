@@ -58,11 +58,13 @@ static class Program
     static void Main(string[] args)
     {
         bool openViewer = args.Any(a => string.Equals(a, "--viewer", StringComparison.OrdinalIgnoreCase));
+        bool forceLegacy = args.Any(a => string.Equals(a, "--legacy", StringComparison.OrdinalIgnoreCase));
         try { SetCurrentProcessExplicitAppUserModelID("ClaudeZH.Mirror.NativeApp"); } catch { }
 
-        bool createdNew;
-        using var mutex = new Mutex(true, "Local\\ClaudeZH_NativeShell_SingleInstance", out createdNew);
-        if (!createdNew)
+        bool createdNew = true;
+        bool allowMulti = Environment.GetEnvironmentVariable("CLAUDE_ZH_ALLOW_MULTI_INSTANCE") == "1";
+        using Mutex? mutex = allowMulti ? null : new Mutex(true, "Local\\ClaudeZH_NativeShell_SingleInstance", out createdNew);
+        if (!allowMulti && !createdNew)
         {
             IntPtr existing = FindWindow(null, "Claude ZH");
             if (existing != IntPtr.Zero)
@@ -81,7 +83,7 @@ static class Program
         catch { }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(openViewer));
+        Application.Run(new MainForm(openViewer, forceLegacy));
     }
 }
 
@@ -106,12 +108,20 @@ class MainForm : Form
     private CoreWebView2Environment? _webviewEnv;
     private XingyuViewerForm? _viewer;
     private bool _openViewerAfterInit;
+    private readonly bool _useV2;
+    private readonly int _appPort;
+    private readonly string _appUrl;
     private string _lastPageState = "";
 
-    public MainForm(bool openViewerOnStart = false)
+    public MainForm(bool openViewerOnStart = false, bool forceLegacy = false)
     {
         _openViewerAfterInit = openViewerOnStart;
         _rootDir = ResolveRootDir();
+        _useV2 = !forceLegacy
+            && File.Exists(Path.Combine(_rootDir, "v2", "server", "index.mjs"))
+            && File.Exists(Path.Combine(_rootDir, "v2", "dist", "index.html"));
+        _appPort = _useV2 ? 18780 : 18765;
+        _appUrl = $"http://127.0.0.1:{_appPort}/";
         _configPath = Path.Combine(_rootDir, "config.json");
         _iconPath = Path.Combine(_rootDir, "claude-zh.ico");
 
@@ -130,11 +140,23 @@ class MainForm : Form
 
         // System Tray Icon
         var menu = new ContextMenuStrip();
-        menu.Items.Add("打开 Claude ZH", null, (_, _) => ShowAndActivate());
+        menu.Items.Add(_useV2 ? "打开 Claude ZH 2.0 工作台" : "打开 Claude ZH", null, (_, _) => ShowAndActivate());
+        if (_useV2)
+        {
+            menu.Items.Add("切回旧版工作台（v1.9.16 兼容）", null, (_, _) => _ = OpenLegacyWorkbenchAsync());
+        }
         menu.Items.Add("打开 XINGYU View（:99 交互窗口）", null, (_, _) => OpenXingyuViewer());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("仅关镜像服务（保留 VNC / WSL）", null, async (_, _) => await ShutdownAndExit(false));
-        menu.Items.Add("全部彻底关闭（含停止 WSL）", null, async (_, _) => await ShutdownAndExit(true));
+        if (_useV2)
+        {
+            menu.Items.Add("隐藏窗口（保留本地服务）", null, (_, _) => { SaveGeometryToConfig(); Hide(); });
+            menu.Items.Add("彻底关闭 Claude ZH 2.0", null, async (_, _) => await ShutdownAndExit(false));
+        }
+        else
+        {
+            menu.Items.Add("仅关镜像服务（保留 VNC / WSL）", null, async (_, _) => await ShutdownAndExit(false));
+            menu.Items.Add("全部彻底关闭（含停止 WSL）", null, async (_, _) => await ShutdownAndExit(true));
+        }
 
         _tray = new NotifyIcon
         {
@@ -249,16 +271,53 @@ class MainForm : Form
         catch { }
     }
 
-    private async Task EnsureBackendRunningAsync()
+    private async Task<bool> PingAsync(string url, int attempts = 1, int delayMs = 200)
+    {
+        for (int i = 0; i < attempts; i++)
+        {
+            try
+            {
+                using var res = await _http.GetAsync(url);
+                if (res.IsSuccessStatusCode) return true;
+            }
+            catch { }
+            if (i + 1 < attempts) await Task.Delay(delayMs);
+        }
+        return false;
+    }
+
+    private static Process? StartNodeHidden(string scriptPath, string workDir)
     {
         try
         {
-            var r = await _http.GetAsync("http://127.0.0.1:18765/api/vnc-ready");
-            if (r.IsSuccessStatusCode) return;
+            return Process.Start(new ProcessStartInfo("node", $"\"{scriptPath}\"")
+            {
+                WorkingDirectory = workDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            });
         }
-        catch { }
+        catch { return null; }
+    }
 
-        // Start WSL systemd services & local Node.js server cleanly in background
+    private async Task EnsureBackendRunningAsync()
+    {
+        if (_useV2)
+        {
+            if (await PingAsync($"http://127.0.0.1:{_appPort}/api/ping")) return;
+            StartNodeHidden(Path.Combine(_rootDir, "v2", "server", "index.mjs"), _rootDir);
+            await PingAsync($"http://127.0.0.1:{_appPort}/api/ping", attempts: 40, delayMs: 200);
+            return;
+        }
+        await EnsureLegacyBackendAsync();
+    }
+
+    private async Task EnsureLegacyBackendAsync()
+    {
+        if (await PingAsync("http://127.0.0.1:18765/api/vnc-ready")) return;
+
+        // Legacy v1.9.16 path: WSL systemd services + local Node.js server.
         try
         {
             Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-clip-sse")
@@ -270,28 +329,19 @@ class MainForm : Form
         }
         catch { }
 
-        try
-        {
-            Process.Start(new ProcessStartInfo("node", $"\"{Path.Combine(_rootDir, "server.js")}\"")
-            {
-                WorkingDirectory = _rootDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            });
-        }
-        catch { }
+        StartNodeHidden(Path.Combine(_rootDir, "server.js"), _rootDir);
+        await PingAsync("http://127.0.0.1:18765/api/vnc-ready", attempts: 40, delayMs: 200);
+    }
 
-        for (int i = 0; i < 30; i++)
-        {
-            await Task.Delay(200);
-            try
-            {
-                var r = await _http.GetAsync("http://127.0.0.1:18765/api/vnc-ready");
-                if (r.IsSuccessStatusCode) break;
-            }
-            catch { }
-        }
+    private async Task OpenLegacyWorkbenchAsync()
+    {
+        await EnsureLegacyBackendAsync();
+        try { if (_webReady) _webView.CoreWebView2?.Navigate("http://127.0.0.1:18765/"); } catch { }
+    }
+
+    private void OpenV2Workbench()
+    {
+        try { if (_webReady) _webView.CoreWebView2?.Navigate(_appUrl); } catch { }
     }
 
     private async Task InitAsync()
@@ -345,7 +395,7 @@ class MainForm : Form
         };
 
         _webReady = true;
-        _webView.CoreWebView2.Navigate("http://127.0.0.1:18765/");
+        _webView.CoreWebView2.Navigate(_appUrl);
         if (_openViewerAfterInit)
         {
             _openViewerAfterInit = false;
@@ -434,7 +484,7 @@ class MainForm : Form
         {
             if (!Uri.TryCreate(e.Uri ?? "", UriKind.Absolute, out var uri)) return;
             if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
-            bool isLocalApp = uri.IsLoopback && uri.Port == 18765;
+            bool isLocalApp = uri.IsLoopback && (uri.Port == _appPort || uri.Port == 18765);
             if (isLocalApp) return;
             e.Cancel = true;
             OpenLinkByMode(uri.AbsoluteUri);
@@ -472,8 +522,16 @@ class MainForm : Form
         _viewer = null;
         try
         {
-            var body = new StringContent(JsonSerializer.Serialize(new { stopWsl }), Encoding.UTF8, "application/json");
-            await _http.PostAsync("http://127.0.0.1:18765/api/shutdown", body);
+            if (_useV2)
+            {
+                var body = new StringContent(JsonSerializer.Serialize(new { stopWsl = false }), Encoding.UTF8, "application/json");
+                await _http.PostAsync($"http://127.0.0.1:{_appPort}/api/shutdown", body);
+            }
+            else
+            {
+                var body = new StringContent(JsonSerializer.Serialize(new { stopWsl }), Encoding.UTF8, "application/json");
+                await _http.PostAsync("http://127.0.0.1:18765/api/shutdown", body);
+            }
         }
         catch { }
         Close();
@@ -482,6 +540,10 @@ class MainForm : Form
     private void ShowAndActivate()
     {
         if (!Visible) Show();
+        if (_useV2 && _webReady && _webView.CoreWebView2 != null && !_webView.Source.AbsoluteUri.StartsWith(_appUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            OpenV2Workbench();
+        }
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         BringWindowToTop(Handle);
         SetForegroundWindow(Handle);

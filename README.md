@@ -4,6 +4,8 @@
 
 > 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
 
+> **v2.0 React 中文工作台（分支 `v2.0-react-workbench`）**：借鉴 Kettu 的暖色桌面工作台外观，但 WSL 保持纯干净——不安装 Kettu daemon/`kettu.service`、不新增 WSL 服务；Windows 桌面壳（`desktop-shell/Program.cs`）默认在 `127.0.0.1:18780` 启动 `v2/server/index.mjs`，由本地 Node 服务通过 `wsl.exe` 直接调用原版 Claude Code CLI（`--print --output-format stream-json --resume`），翻译和会话状态都在 Windows 侧完成，Inspector 只读访问 `\\wsl.localhost\claude\...`。开发构建：`pnpm --dir v2 install` → `pnpm --dir v2 build` → `dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app`；运行 `app\ClaudeZH.exe`（旧版回退：`app\ClaudeZH.exe --legacy` 或托盘“切回旧版工作台”）。架构细节见 `docs/plans/2026-12-26-v2.0-react-kettu-workbench.md` 第 7 节。
+
 ---
 
 ## 一、实测效果与硬件/资源门槛

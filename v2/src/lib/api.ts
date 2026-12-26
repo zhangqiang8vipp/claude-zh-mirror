@@ -1,0 +1,92 @@
+import type {
+  FilePreview,
+  FileTree,
+  Health,
+  Session,
+  SessionEvent,
+  SessionSummary,
+  Settings,
+  WorkspaceProject,
+} from '../types'
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers: {
+        ...(init?.body ? { 'content-type': 'application/json' } : {}),
+        ...(init?.headers || {}),
+      },
+    })
+  } catch (error) {
+    throw new ApiError(error instanceof Error ? error.message : '无法连接本地服务', 0)
+  }
+  let data: unknown = null
+  const text = await response.text()
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = { error: text.slice(0, 200) }
+    }
+  }
+  if (!response.ok) {
+    const message = (data as { error?: string } | null)?.error || `请求失败 (${response.status})`
+    throw new ApiError(message, response.status)
+  }
+  return data as T
+}
+
+export const api = {
+  health: (force = false) => request<Health>(`/api/health${force ? '?force=1' : ''}`),
+  settings: () => request<{ ok: boolean; settings: Settings; translation: Health['translation'] }>('/api/settings'),
+  updateSettings: (patch: Partial<Settings>) =>
+    request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
+  sessions: () => request<{ ok: boolean; sessions: SessionSummary[] }>('/api/sessions'),
+  createSession: (input: { title?: string; cwd?: string; model?: string; permissionMode?: string } = {}) =>
+    request<{ ok: boolean; session: Session }>('/api/sessions', { method: 'POST', body: JSON.stringify(input) }),
+  session: (id: string) => request<{ ok: boolean; session: Session }>(`/api/sessions/${encodeURIComponent(id)}`),
+  updateSession: (id: string, patch: Record<string, unknown>) =>
+    request<{ ok: boolean; session: Session }>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSession: (id: string) =>
+    request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  sendMessage: (id: string, text: string) =>
+    request<{ ok: boolean; userMessage: unknown; assistantMessageId: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/messages`,
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ),
+  cancel: (id: string) =>
+    request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  workspaces: () => request<{ ok: boolean; projects: WorkspaceProject[]; root: string; defaultCwd: string }>('/api/files/workspaces'),
+  fileTree: (path: string) => request<{ ok: boolean } & FileTree>(`/api/files/tree?path=${encodeURIComponent(path)}`),
+  readFile: (path: string) => request<{ ok: boolean } & FilePreview>(`/api/files/read?path=${encodeURIComponent(path)}`),
+  shutdown: () => request<{ ok: boolean }>('/api/shutdown', { method: 'POST' }),
+}
+
+export function subscribeSessionEvents(sessionId: string, onEvent: (event: SessionEvent) => void, onState?: (state: 'open' | 'error') => void) {
+  const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events`)
+  source.onopen = () => onState?.('open')
+  source.onerror = () => onState?.('error')
+  source.onmessage = (message) => {
+    try {
+      const event = JSON.parse(message.data) as SessionEvent
+      onEvent(event)
+    } catch {
+      // Ignore malformed heartbeats / partial frames.
+    }
+  }
+  return () => source.close()
+}

@@ -1,0 +1,171 @@
+export type DisplayMode = 'zh' | 'en' | 'bilingual'
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
+export type ThemeMode = 'system' | 'light' | 'dark'
+
+export interface Settings {
+  theme: ThemeMode
+  displayMode: DisplayMode
+  translateInput: boolean
+  translateOutput: boolean
+  model: string
+  permissionMode: PermissionMode
+  distro: string
+  claudeBin: string
+  defaultCwd: string
+  showThinking: boolean
+}
+
+export interface ClaudeProbe {
+  available: boolean
+  version: string | null
+  error: string | null
+  distro: string
+  claudeBin: string
+  channel?: string
+}
+
+export interface TranslationSummary {
+  available: boolean
+  providers: Array<{ name: string; baseUrl: string; models: string[]; configured: boolean }>
+  mt: { baidu: boolean; niutrans: boolean; microsoft: boolean }
+}
+
+export interface Health {
+  ok: boolean
+  version: string
+  arch: string
+  channel: string
+  wslClean: boolean
+  claude: ClaudeProbe
+  translation: TranslationSummary
+  settings: Settings
+  activeTurns: number
+}
+
+export interface SessionSummary {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  cwd: string
+  model: string
+  permissionMode: PermissionMode
+  status: string
+  messageCount?: number
+  preview?: string
+}
+
+export interface TextBlock {
+  type: 'text'
+  text: string
+}
+
+export interface ThinkingBlock {
+  type: 'thinking'
+  text: string
+}
+
+export interface ToolUseBlock {
+  type: 'tool_use'
+  toolId: string
+}
+
+export interface MessageBlock extends Record<string, unknown> {
+  type: string
+}
+
+export interface ToolCall {
+  id: string
+  name: string
+  input: Record<string, unknown>
+  status: 'running' | 'done' | 'error'
+  result: string | null
+  isError: boolean
+}
+
+export interface UserMessage {
+  id: string
+  role: 'user'
+  createdAt: number
+  textZh: string
+  textEn: string
+  translationStatus: 'original' | 'translated' | 'failed' | string
+}
+
+export interface AssistantMessage {
+  id: string
+  role: 'assistant'
+  createdAt: number
+  updatedAt: number
+  status: 'streaming' | 'completed' | 'error' | 'cancelled'
+  textEn: string
+  textZh: string | null
+  translationStatus: 'pending' | 'translating' | 'translated' | 'failed' | 'skipped' | string
+  translationError?: string
+  blocks: MessageBlock[]
+  tools: ToolCall[]
+  usage: Record<string, unknown> | null
+  costUsd: number | null
+  durationMs: number | null
+  error: string | null
+  claudeSessionId?: string | null
+  thinkingText?: string
+}
+
+export interface Session {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  cwd: string
+  model: string
+  permissionMode: PermissionMode
+  claudeSessionId: string | null
+  status: string
+  messages: Array<UserMessage | AssistantMessage>
+}
+
+export interface WorkspaceProject {
+  name: string
+  posixPath: string
+  uncPath: string
+}
+
+export interface FileEntry {
+  name: string
+  type: 'directory' | 'file'
+  posixPath: string
+  uncPath: string
+  size: number | null
+  mtime: number | null
+}
+
+export interface FileTree {
+  path: string
+  entries: FileEntry[]
+  truncated: boolean
+}
+
+export interface FilePreview {
+  path: string
+  uncPath: string
+  size: number
+  binary: boolean
+  truncated: boolean
+  text: string
+}
+
+export interface SessionEvent {
+  id: number
+  type: string
+  sessionId?: string
+  ts: number
+  [key: string]: unknown
+}
+
+export type ToastKind = 'info' | 'success' | 'error'
+export interface ToastItem {
+  id: number
+  kind: ToastKind
+  message: string
+}

@@ -1,0 +1,190 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowDown, CircleAlert, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { useWorkbench } from './store/useWorkbench'
+import { Sidebar } from './components/Sidebar'
+import { TopBar } from './components/TopBar'
+import { MessageItem } from './components/MessageItem'
+import { EmptyState } from './components/EmptyState'
+import { Composer } from './components/Composer'
+import { InspectorPanel } from './components/InspectorPanel'
+import { SettingsDialog } from './components/SettingsDialog'
+import { cn } from './lib/utils'
+import type { ToastItem } from './types'
+
+export default function App() {
+  const booted = useWorkbench((state) => state.booted)
+  const loading = useWorkbench((state) => state.loading)
+  const bootError = useWorkbench((state) => state.bootError)
+  const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
+  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
+  const toasts = useWorkbench((state) => state.toasts)
+  const bootstrap = useWorkbench((state) => state.bootstrap)
+  const newSession = useWorkbench((state) => state.newSession)
+  const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
+  const dismissToast = useWorkbench((state) => state.dismissToast)
+  const startedRef = useRef(false)
+
+  useEffect(() => {
+    if (startedRef.current) return
+    startedRef.current = true
+    void bootstrap()
+  }, [bootstrap])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey
+      if (!mod) return
+      if (event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        void newSession()
+      } else if (event.key === ',') {
+        event.preventDefault()
+        setSettingsOpen(true)
+      } else if (event.key.toLowerCase() === 'b') {
+        event.preventDefault()
+        setSidebarOpen(!useWorkbench.getState().sidebarOpen)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [newSession, setSettingsOpen, setSidebarOpen])
+
+  if (loading || !booted) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-mark">
+          <Sparkles size={22} />
+        </div>
+        <div className="boot-title">Claude ZH 2.0</div>
+        <div className="boot-sub">
+          <LoaderCircle size={14} className="animate-spin" />
+          正在检测 WSL 原版 Claude Code 与翻译引擎…
+        </div>
+      </div>
+    )
+  }
+
+  if (bootError) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-mark boot-mark-error">
+          <CircleAlert size={22} />
+        </div>
+        <div className="boot-title">无法启动本地工作台</div>
+        <div className="boot-error">{bootError}</div>
+        <div className="boot-actions">
+          <button type="button" className="btn-primary" onClick={() => void bootstrap()}>
+            <RefreshCw size={13} /> 重试
+          </button>
+        </div>
+        <div className="boot-hint">请确认本地服务已启动：pnpm --dir v2 start，或检查 18780 端口是否被占用。</div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="app-shell">
+      <div className={cn('sidebar-slot', !sidebarOpen && 'is-collapsed')}>
+        <Sidebar />
+      </div>
+      <div className={cn('sidebar-scrim', sidebarOpen && 'is-open')} onClick={() => setSidebarOpen(false)} />
+      <main className="app-main">
+        <TopBar />
+        <div className="workspace-body">
+          <ChatPane />
+          {inspectorOpen && <InspectorPanel />}
+        </div>
+      </main>
+      <SettingsDialog />
+      <div className="toast-stack" aria-live="polite">
+        {toasts.map((toast) => (
+          <ToastView key={toast.id} toast={toast} onClose={() => dismissToast(toast.id)} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function ChatPane() {
+  const session = useWorkbench((state) => state.session)
+  const settings = useWorkbench((state) => state.settings)
+  const toast = useWorkbench((state) => state.toast)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [pinned, setPinned] = useState(true)
+  const sessionId = session?.id
+  const messages = session?.messages || []
+
+  useLayoutEffect(() => {
+    setPinned(true)
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [sessionId, messages.length === 0])
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || !pinned) return
+    el.scrollTop = el.scrollHeight
+  }, [messages, pinned])
+
+  function handleScroll() {
+    const el = scrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    setPinned(distance < 140)
+  }
+
+  function scrollToBottom() {
+    const el = scrollRef.current
+    if (!el) return
+    setPinned(true)
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }
+
+  const isEmpty = messages.length === 0
+  const last = messages[messages.length - 1]
+  const streaming = last?.role === 'assistant' && last.status === 'streaming'
+
+  return (
+    <div className="chat-pane">
+      <div ref={scrollRef} className="chat-scroll" onScroll={handleScroll}>
+        <div className={cn('chat-inner', isEmpty && 'chat-inner-empty')}>
+          {isEmpty ? (
+            <EmptyState />
+          ) : (
+            <div className="message-list">
+              {messages.map((message) => (
+                <MessageItem
+                  key={message.id}
+                  message={message}
+                  displayMode={settings?.displayMode || 'zh'}
+                  showThinking={settings?.showThinking || false}
+                  onToast={toast}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        {!isEmpty && !pinned && (
+          <button type="button" className={cn('scroll-bottom-btn', streaming && 'is-streaming')} onClick={scrollToBottom}>
+            <ArrowDown size={14} />
+            {streaming ? '正在输出' : '回到底部'}
+          </button>
+        )}
+      </div>
+      <Composer />
+    </div>
+  )
+}
+
+function ToastView({ toast, onClose }: { toast: ToastItem; onClose: () => void }) {
+  return (
+    <div className={cn('toast', `toast-${toast.kind}`)} role="status">
+      {toast.kind === 'error' ? <CircleAlert size={14} /> : toast.kind === 'success' ? <Sparkles size={14} /> : <LoaderCircle size={14} />}
+      <span>{toast.message}</span>
+      <button type="button" onClick={onClose} className="toast-close" aria-label="关闭提示">
+        ×
+      </button>
+    </div>
+  )
+}

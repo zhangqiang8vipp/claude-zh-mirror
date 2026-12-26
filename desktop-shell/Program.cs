@@ -320,7 +320,7 @@ class MainForm : Form
         // Legacy v1.9.16 path: WSL systemd services + local Node.js server.
         try
         {
-            Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-clip-sse")
+            Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,

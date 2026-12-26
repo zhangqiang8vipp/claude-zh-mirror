@@ -43,6 +43,44 @@ test('desktop bridge starts legacy server and WSL services on demand', async () 
   }
 })
 
+test('desktop bridge stop tears down legacy bridge and WSL desktop units only', async () => {
+  let legacyKilled = false
+  const spawnCalls = []
+  let legacyStarted = false
+  const fetchImpl = async () => {
+    if (!legacyStarted) throw new Error('ECONNREFUSED')
+    return new Response(JSON.stringify({ vncOk: true, sseOk: true, controlOk: true }), { status: 200 })
+  }
+  const spawnImpl = (command, args) => {
+    spawnCalls.push({ command, args })
+    if (args.some((arg) => String(arg).endsWith('server.js'))) {
+      legacyStarted = true
+      return { killed: false, on() {}, unref() {}, kill() { legacyKilled = true; this.killed = true } }
+    }
+    return { killed: false, on() {}, unref() {} }
+  }
+  const bridge = createDesktopBridge({
+    repoRoot: 'C:/mirror-ui',
+    fetchImpl,
+    spawnImpl,
+    pollIntervalMs: 1,
+    ensureTimeoutMs: 500,
+    log: { warn() {} },
+  })
+  await bridge.ensureLegacy()
+  bridge.stop()
+  assert.equal(legacyKilled, true)
+  if (process.platform === 'win32') {
+    const stopCall = spawnCalls.find((call) => call.command === 'wsl.exe' && call.args.includes('stop'))
+    assert.ok(stopCall)
+    assert.ok(stopCall.args.includes('claude-vnc'))
+    assert.ok(stopCall.args.includes('claude-clip-sse'))
+    assert.ok(stopCall.args.includes('claude-x99-control'))
+    assert.equal(stopCall.args.includes('mihomo'), false)
+    assert.equal(stopCall.args.includes('us-killswitch'), false)
+  }
+})
+
 test('desktop bridge proxy auto-starts legacy once when unreachable', async () => {
   let ready = false
   let requests = 0

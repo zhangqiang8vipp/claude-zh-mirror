@@ -121,6 +121,35 @@ export function createDesktopBridge({
     }
   }
 
+  function stopWslServices() {
+    if (process.platform !== 'win32') return
+    try {
+      // Stop only the desktop-automation units. mihomo / us-killswitch stay running for CLI networking.
+      const child = spawnImpl(
+        'wsl.exe',
+        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-vnc'],
+        { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env } },
+      )
+      child.on?.('error', () => {})
+      child.unref?.()
+    } catch {
+      // Best effort cleanup on shutdown.
+    }
+  }
+
+  /** Stop the desktop channel started on demand: legacy Node bridge + WSL VNC/clipboard/control units. */
+  function stop({ stopDesktop = true } = {}) {
+    if (legacyChild && !legacyChild.killed) {
+      try {
+        legacyChild.kill()
+      } catch {
+        // ignore
+      }
+    }
+    legacyChild = null
+    if (stopDesktop) stopWslServices()
+  }
+
   async function doEnsure() {
     const current = await pingLegacy()
     if (current.ready && current.vncOk && current.sseOk && current.controlOk) {
@@ -271,5 +300,8 @@ export function createDesktopBridge({
     proxy,
     relayEvents,
     actionPath,
+    startWslServices,
+    stopWslServices,
+    stop,
   }
 }

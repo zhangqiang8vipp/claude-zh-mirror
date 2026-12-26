@@ -1336,6 +1336,12 @@ export async function createWorkbenchServer({
     }
 
     if (pathname === '/api/shutdown' && method === 'POST') {
+      let body = {}
+      try {
+        body = await readJsonBody(req)
+      } catch {
+        body = {}
+      }
       sendJson(res, 200, { ok: true })
       setTimeout(() => {
         for (const res of sseClients) {
@@ -1345,8 +1351,12 @@ export async function createWorkbenchServer({
             // ignore
           }
         }
-        server.close(() => process.exit(0))
-        setTimeout(() => process.exit(0), 500).unref?.()
+        Promise.resolve(desktopImpl.stop?.({ stopDesktop: body.stopDesktop !== false }))
+          .catch(() => {})
+          .finally(() => {
+            server.close(() => process.exit(0))
+            setTimeout(() => process.exit(0), 800).unref?.()
+          })
       }, 80)
       return
     }
@@ -1424,6 +1434,11 @@ export async function createWorkbenchServer({
         } catch {
           // ignore
         }
+      }
+      try {
+        desktopImpl.stop?.()
+      } catch {
+        // ignore
       }
       try {
         terminalImpl.close?.()

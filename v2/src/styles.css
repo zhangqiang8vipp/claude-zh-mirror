@@ -7330,6 +7330,59 @@ button:disabled {
   border-radius: 12px;
   background: var(--surface);
 }
+.env-ondemand-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.env-ondemand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.env-ondemand-row:last-child {
+  border-bottom: 0;
+}
+.env-ondemand-browser {
+  align-items: flex-start;
+}
+.env-ondemand-main {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.env-ondemand-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.env-ondemand-desc {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+.env-ondemand-row > .ui-button {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+}
+.env-ondemand-actions {
+  justify-content: flex-end;
+}
+.env-list-optional {
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+}
 .env-item {
   display: flex;
   align-items: flex-start;
@@ -7351,13 +7404,34 @@ button:disabled {
 .env-item.is-fail .env-item-icon {
   color: var(--danger);
 }
+.env-item.is-warn .env-item-icon {
+  color: var(--warn);
+}
+.env-item.is-off .env-item-icon {
+  color: var(--text-muted);
+}
 .env-item-body {
   min-width: 0;
 }
 .env-item-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text);
+}
+.env-off-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 .env-item-detail {
   margin-top: 1px;

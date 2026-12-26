@@ -3491,8 +3491,13 @@ let wslNormalChromeProc = null;
 let wslCdpChromeProc = null;
 function startWslKeepAlive() {
   if (process.platform !== "win32") return;
+  // v2 spawns the legacy bridge lazily for checks (env-check / browser open) without wanting
+  // the ~1.2GB desktop stack to wake up. Desktop units are started explicitly on demand.
+  const keepAliveCmd = process.env.CLAUDE_ZH_NO_DESKTOP_AUTOSTART === "1"
+    ? "sudo systemctl start mihomo 2>/dev/null || true; exec sleep infinity"
+    : "sudo systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null; exec sleep infinity";
   const boot = () => {
-    wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", "sudo systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null; exec sleep infinity"], {
+    wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", keepAliveCmd], {
       windowsHide: true,
       stdio: ["pipe", "ignore", "ignore"],
     });
@@ -3895,7 +3900,7 @@ function bootEnsureCdpBridge(attempt = 0) {
     if (attempt < 8) setTimeout(() => bootEnsureCdpBridge(attempt + 1), 3000);
   });
 }
-setTimeout(() => bootEnsureCdpBridge(0), 1500);
+if (process.env.CLAUDE_ZH_NO_DESKTOP_AUTOSTART !== "1") setTimeout(() => bootEnsureCdpBridge(0), 1500);
 
 // ---------- 环境体检：Claude 三域出口 / DNS 防泄漏 / WSL Chrome 指纹与 WebRTC ----------
 // 通过 base64 传给 WSL bash，避免 Windows execFile → wsl.exe 对嵌套引号的二次转义
@@ -4124,7 +4129,7 @@ async function probeWslBrowserFingerprint(port) {
     return out;
   })()`;
   try {
-    const info = await new Promise((resolve, reject) => {
+    const evaluateOnce = () => new Promise((resolve, reject) => {
       const ws = new WebSocket(target.webSocketDebuggerUrl);
       let settled = false;
       const timer = setTimeout(() => finish(new Error("CDP 评估超时")), 9000);
@@ -4150,6 +4155,18 @@ async function probeWslBrowserFingerprint(port) {
       ws.onerror = () => finish(new Error("CDP WebSocket 连接失败"));
       ws.onclose = () => { if (!settled) finish(new Error("CDP WebSocket 已关闭")); };
     });
+    // 新开的 file:// 标签刚创建时执行上下文可能还没稳定，等一拍并在上下文被替换时重试。
+    await new Promise((r) => setTimeout(r, 300));
+    let info = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        info = await evaluateOnce();
+        break;
+      } catch (e) {
+        if (attempt >= 2 || !/context was destroyed|Cannot find context|Inspected target navigated/i.test(String(e?.message || ""))) throw e;
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
     const langs = String(info.languages || "").split(",").filter(Boolean);
     const langOk = /^en-US/i.test(info.language || "") && (!langs.length || /^en-US/i.test(langs[0]));
     const tzOk = info.tz === "America/New_York" && info.offsetMin === 300;
@@ -4287,12 +4304,13 @@ const server = http.createServer(async (req, res) => {
       'echo "PROXY_EXPOSED=$(ss -ltn 2>/dev/null | grep -E \":(7890|9090) \" | grep -vE \"127\\.0\\.0\\.1:|\\[::1\\]:\" | wc -l)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
+      'echo "CONTROL_SVC=$(systemctl is-active claude-x99-control 2>/dev/null || echo inactive)"',
       'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99_human_core.py ] && [ -x /usr/local/bin/x99-control.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
       'echo "NOVNC_PATCH=$(grep -q hwcursor2 /usr/share/novnc/core/rfb.js 2>/dev/null && [ -f /usr/share/novnc/vnc_clean.html ] && echo ok || echo missing)"',
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
     ].join("; ");
 
-    const [wslRes, netProbe, cdpBridge] = await Promise.all([
+    const [wslRes, netProbe, wslChromeProbe] = await Promise.all([
       runWsl(probeScript, 25000),
       probeWslEgressAndDns().catch((e) => ({
         egressOk: false,
@@ -4300,14 +4318,10 @@ const server = http.createServer(async (req, res) => {
         dnsOk: false,
         dnsDetail: `DNS 探测失败：${e.message}`,
       })),
-      ensureCdpBridge().catch((e) => ({ ok: false, detail: e.message })),
+      // Read-only browser/CDP detection: core health check must never wake the optional Chrome/CDP stack.
+      detectWslChrome().catch((e) => ({ running: false, port: WSL_CHROME_PORT, occupiedByHost: false, error: e.message })),
     ]);
     const kv = wslRes.ok ? parseWslEnvKv(wslRes.out) : {};
-    const cdpBridgeOk = !!cdpBridge.ok;
-    const cdpPort = cdpBridge.chromePort || WSL_CHROME_PORT;
-    const browserProbePromise = (cdpBridgeOk && cdpBridge.chromeRunning)
-      ? probeWslBrowserFingerprint(cdpPort).catch((e) => ({ ok: false, detail: e.message || "浏览器指纹探测失败" }))
-      : Promise.resolve({ ok: false, detail: "WSL Chrome 未启动或 9333 调试口不可用（点「开 9333」拉起后再测）" });
 
     items.push({
       id: "wsl",
@@ -4367,22 +4381,6 @@ const server = http.createServer(async (req, res) => {
       })(),
     ]);
     const novncPatched = kv.NOVNC_PATCH === "ok";
-    items.push({
-      id: "vnc",
-      name: "后台独立虚拟屏 (Xvnc :99 + noVNC)",
-      ok: kv.VNC_SVC === "active" && vncHttpOk && novncPatched,
-      detail: kv.VNC_SVC === "active" && vncHttpOk
-        ? (novncPatched ? "systemd 活跃 · noVNC 6080 就绪 · 硬件光标补丁已生效" : "noVNC 硬件光标补丁被覆盖，点下方一键初始化即可恢复")
-        : `服务=${kv.VNC_SVC || "未知"} · 端口6080=${vncHttpOk ? "通" : "不通"}`,
-    });
-
-    items.push({
-      id: "sse",
-      name: "零轮询 XFixes 内存剪贴板桥接",
-      ok: kv.SSE_SVC === "active" && !!sseMode,
-      detail: sseMode ? `systemd 活跃 · 模式=${sseMode} (18766)` : `服务=${kv.SSE_SVC || "未知"} · 端口18766不通`,
-    });
-
     const keyringOk = kv.LINGER === "yes" && kv.DBUS === "yes";
     items.push({
       id: "keyring",
@@ -4410,28 +4408,66 @@ const server = http.createServer(async (req, res) => {
       detail: `原生壳=${winBinsOk ? "就绪" : "缺失"} · 离线OCR=${ocrOk ? "就绪" : "缺失"} · 大模型池=${llmCount}家 · 免费机翻=${mtCount}家`,
     });
 
-    // 9. Windows 本机 CDP 调试桥：统一 127.0.0.1:9333 -> WSL Chrome 9333（9333 被 Windows 本机 Chrome 占用时避让到 19333）
-    // 先做一次幂等自愈（探测端口、把 9333 转发指到正确端口），再按自愈结果判定
-    items.push({
-      id: "cdp-bridge",
-      name: "Windows 本机 CDP 调试桥 (127.0.0.1:9333 → WSL Chrome 9333)",
-      ok: cdpBridgeOk,
-      detail: cdpBridgeOk
-        ? `${cdpBridge.proxy.detail} · WSL Chrome 调试端口 ${cdpPort}（${cdpBridge.chromeRunning ? "运行中" : "未启动，点「开 9333」拉起"}）${cdpBridge.occupiedByHost ? ` · 9333 被 Windows 本机 Chrome 占用，已自动避让到 ${cdpPort}` : ""}`
-        : `WSL 9333 入口=${cdpBridge.socat?.state || kv.CDP_LISTEN || "未知"} · ${cdpBridge.detail || "未知"} · 点击「开 9333」会自动修复`,
+    // ---- 按需功能：桌面自动化与 WSL Chrome CDP / 指纹检测；不计入全链路体检总分 ----
+    const optional = [];
+    const vncActive = kv.VNC_SVC === "active";
+    const sseActive = kv.SSE_SVC === "active" && !!sseMode;
+    const controlActive = kv.CONTROL_SVC === "active";
+    const desktopActive = vncActive || sseActive || controlActive;
+    const desktopAllOk = vncActive && vncHttpOk && novncPatched && sseActive && controlActive;
+    optional.push({
+      id: "desktop-services",
+      name: "桌面自动化（:99 VNC / 剪贴板桥 / 控制 daemon，按需）",
+      active: desktopActive,
+      state: desktopActive ? (desktopAllOk ? "ok" : "warn") : "off",
+      ok: desktopAllOk,
+      detail: desktopActive
+        ? `VNC=${kv.VNC_SVC || "未知"} · noVNC=${vncHttpOk ? "通" : "不通"} · 剪贴板=${kv.SSE_SVC || "未知"}${sseMode ? `(${sseMode})` : ""} · 控制=${kv.CONTROL_SVC || "未知"}${novncPatched ? "" : " · 光标补丁缺失"}`
+        : "未开启（按需）— 切到桌面通道或点「启动桌面服务」时加载",
     });
 
-    const browserProbe = await browserProbePromise;
-    items.push({
+    const chromeEp = wslChromeProbe || { running: false, port: WSL_CHROME_PORT, occupiedByHost: false };
+    let cdpState = "off";
+    let cdpDetail = "未开启（按需）— 点「开 9333」拉起 WSL Chrome 调试模式后再检测";
+    if (chromeEp.running) {
+      cdpState = "warn";
+      cdpDetail = `WSL Chrome 调试端口 ${chromeEp.port} 运行中`;
+      try {
+        const direct = await probeWindowsBridge();
+        if (/"User-Agent"/.test(direct)) {
+          cdpState = "ok";
+          cdpDetail = `WSL Chrome 调试端口 ${chromeEp.port} 运行中 · Windows 127.0.0.1:${CDP_BRIDGE_PORT} 入口可用`;
+        } else {
+          cdpDetail = `WSL Chrome 调试端口 ${chromeEp.port} 运行中，但 Windows 127.0.0.1:${CDP_BRIDGE_PORT} 入口未直通（点「开 9333」自动修复）`;
+        }
+      } catch {}
+      if (chromeEp.occupiedByHost) cdpDetail += ` · 9333 被 Windows 本机 Chrome 占用，已避让到 ${chromeEp.port}`;
+    }
+    optional.push({
+      id: "cdp-bridge",
+      name: "WSL Chrome CDP 调试桥（9333，按需）",
+      active: !!chromeEp.running,
+      state: cdpState,
+      ok: cdpState === "ok",
+      detail: cdpDetail,
+    });
+
+    let browserProbe = null;
+    if (chromeEp.running) {
+      browserProbe = await probeWslBrowserFingerprint(chromeEp.port).catch((e) => ({ ok: false, detail: e.message || "浏览器指纹探测失败" }));
+    }
+    optional.push({
       id: "browser-fingerprint",
-      name: "WSL Chrome 浏览器指纹与 WebRTC",
-      ok: !!browserProbe.ok,
-      detail: browserProbe.detail,
+      name: "WSL Chrome 浏览器指纹与 WebRTC（按需）",
+      active: !!browserProbe,
+      state: browserProbe ? (browserProbe.ok ? "ok" : "warn") : "off",
+      ok: !!browserProbe?.ok,
+      detail: browserProbe ? browserProbe.detail : "未开启（按需，需要 9333 调试模式）；不影响全链路结果",
     });
 
     const passed = items.filter((x) => x.ok).length;
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items }));
+    return res.end(JSON.stringify({ ok: passed === items.length, passed, total: items.length, items, optional }));
   }
 
   if (req.method === "POST" && url.pathname === "/api/clear-history") {
@@ -5066,6 +5102,32 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(500, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ ok: false, error: e.message }));
     }
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/close-wsl-chrome") {
+    (async () => {
+      try {
+        try { wslCdpChromeProc?.kill(); } catch {}
+        try { wslNormalChromeProc?.kill(); } catch {}
+        wslCdpChromeProc = null;
+        wslNormalChromeProc = null;
+        const script = [
+          "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"",
+          "pkill -f \"^/opt/google/chrome/chrome .*--user-data-dir=/home/claude/.config/chrome-cdp\" 2>/dev/null || true",
+          "sleep 0.5",
+          "pkill -9 -f \"^/opt/google/chrome/chrome .*--user-data-dir=/home/claude/.config/chrome-cdp\" 2>/dev/null || true",
+          "pkill -x socat 2>/dev/null || true",
+          "echo CHROME_CLOSED",
+        ].join("; ");
+        await runWslScript(script, 10000);
+        setStatus("paused", "WSL 美区浏览器与 9333 调试口已关闭");
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, closed: true }));
+      } catch (e) {
+        try { res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify({ ok: false, error: e.message })); } catch {}
+      }
+    })();
+    return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/open-wsl-chrome") {

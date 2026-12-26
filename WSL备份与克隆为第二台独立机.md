@@ -117,7 +117,7 @@ Start-Sleep 8
 # 用统一 chrome-cdp 目录重新拉起 9333 Chrome（会生成全新 profile 和设备标识）
 Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/open-wsl-chrome' -Method Post -ContentType 'application/json' -Body '{"mode":"cdp"}' -UseBasicParsing
 
-# 体检，应 12/12 通过
+# 核心体检，应 8/8 通过（optional 中的桌面自动化 / 9333 / 浏览器指纹按需服务不计入）
 (Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/env-check' -TimeoutSec 150 -UseBasicParsing).Content
 ```
 
@@ -128,7 +128,7 @@ Invoke-WebRequest -Uri 'http://127.0.0.1:18765/api/open-wsl-chrome' -Method Post
 
 ## 4. 关于出口（mihomo）
 
-- **共用第一台的 IPS**：什么都不用改，`/etc/mihomo/config.yaml` 原样即可（本机实测 12/12 通过）。
+- **共用第一台的 IPS**：什么都不用改，`/etc/mihomo/config.yaml` 原样即可（本机实测核心 8/8 通过）。
 - **第二台要独立 IPS**：编辑 `/etc/mihomo/config.yaml` 的 `proxies` 段（`name: US-IPS` 下的 `server` / `port` / `username` / `password`），然后：
 
 ```bash

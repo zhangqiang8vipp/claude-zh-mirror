@@ -803,6 +803,31 @@ export async function createWorkbenchServer({
       const status = await desktopImpl.ensureLegacy()
       return sendJson(res, 200, { ok: Boolean(status.ready), ...status })
     }
+    if (pathname === '/api/desktop/services' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' ? 'start' : 'stop'
+      const waitStatus = async (predicate, timeoutMs) => {
+        const deadline = Date.now() + timeoutMs
+        let last = await desktopImpl.pingLegacy()
+        while (!predicate(last) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 450))
+          last = await desktopImpl.pingLegacy()
+        }
+        return last
+      }
+      let status
+      if (action === 'stop') {
+        desktopImpl.stopWslServices?.()
+        status = await waitStatus((s) => !s.vncOk && !s.sseOk && !s.controlOk, 6000)
+      } else {
+        desktopImpl.startWslServices?.()
+        status = await waitStatus((s) => s.vncOk && s.sseOk && s.controlOk, 20000)
+      }
+      const settled = action === 'stop'
+        ? !status.vncOk && !status.sseOk && !status.controlOk
+        : status.vncOk && status.sseOk && status.controlOk
+      return sendJson(res, 200, { ok: settled, action, status })
+    }
     if (pathname === '/api/desktop/events' && method === 'GET') {
       desktopImpl.relayEvents(req, res)
       return
@@ -866,17 +891,26 @@ export async function createWorkbenchServer({
         'device-reset': 240_000,
         'ai-topic': 60_000,
         'open-wsl-chrome': 45_000,
+        'close-wsl-chrome': 30_000,
         'x99-meta': 20_000,
         'x99-mode': 25_000,
         'x99-rename': 35_000,
         'x99-delete': 35_000,
         'a11y-mode': 45_000,
       }
-      const result = await desktopImpl.proxy(`${target}${qs ? `?${qs}` : ''}`, {
-        method,
-        body,
-        timeoutMs: actionTimeouts[name] || 120_000,
-      })
+      const coreOnlyActions = new Set(['env-check', 'open-wsl-chrome', 'close-wsl-chrome'])
+      const useCoreProxy = coreOnlyActions.has(name) && typeof desktopImpl.coreProxy === 'function'
+      const result = useCoreProxy
+        ? await desktopImpl.coreProxy(`${target}${qs ? `?${qs}` : ''}`, {
+            method,
+            body,
+            timeoutMs: actionTimeouts[name] || 120_000,
+          })
+        : await desktopImpl.proxy(`${target}${qs ? `?${qs}` : ''}`, {
+            method,
+            body,
+            timeoutMs: actionTimeouts[name] || 120_000,
+          })
       return sendJson(res, result.status, result.data)
     }
     if (pathname === '/api/claude/models' && method === 'GET') {

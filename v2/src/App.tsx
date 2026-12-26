@@ -4,8 +4,10 @@ import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Toaster } from 'sonner'
 import { useWorkbench } from './store/useWorkbench'
+import { useDesktop } from './store/useDesktop'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import { DesktopTopBar, DesktopWorkspace } from './components/DesktopWorkspace'
 import { TooltipProvider } from './components/ui/Tooltip'
 import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
@@ -32,6 +34,7 @@ export default function App() {
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
+  const channel = useDesktop((state) => state.channel)
   const startedRef = useRef(false)
 
   useEffect(() => {
@@ -41,14 +44,20 @@ export default function App() {
   }, [bootstrap])
 
   useEffect(() => {
+    if (channel === 'desktop') setCommandOpen(false)
+  }, [channel, setCommandOpen])
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
       if (mod && event.key === '`') {
+        if (channel !== 'cli') return
         event.preventDefault()
         setTerminalOpen(!useWorkbench.getState().terminalOpen)
         return
       }
       if (mod && event.key.toLowerCase() === 'k') {
+        if (channel !== 'cli') return
         event.preventDefault()
         setCommandOpen(!useWorkbench.getState().commandOpen)
         return
@@ -56,7 +65,8 @@ export default function App() {
       if (!mod) return
       if (event.key.toLowerCase() === 'n') {
         event.preventDefault()
-        void newSession()
+        if (channel === 'desktop') void useDesktop.getState().newChat()
+        else void newSession()
       } else if (event.key === ',') {
         event.preventDefault()
         setSettingsOpen(true)
@@ -67,7 +77,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [newSession, setSettingsOpen, setSidebarOpen, setTerminalOpen, setCommandOpen])
+  }, [newSession, setSettingsOpen, setSidebarOpen, setTerminalOpen, setCommandOpen, channel])
 
   if (loading || !booted) {
     return (
@@ -110,52 +120,61 @@ export default function App() {
       </div>
       <div className={cn('sidebar-scrim', sidebarOpen && 'is-open')} onClick={() => setSidebarOpen(false)} />
       <main className="app-main">
-        <TopBar />
-        <Group
-          orientation="vertical"
-          className="app-main-body"
-          style={{ flex: 1, minHeight: 0, height: 'auto' }}
-        >
-          <Panel id="workspace" minSize="28%">
-            <Group orientation="horizontal" className="workspace-body">
-              <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
-                <ChatPane />
+        {channel === 'desktop' ? (
+          <>
+            <DesktopTopBar />
+            <DesktopWorkspace />
+          </>
+        ) : (
+          <>
+            <TopBar />
+            <Group
+              orientation="vertical"
+              className="app-main-body"
+              style={{ flex: 1, minHeight: 0, height: 'auto' }}
+            >
+              <Panel id="workspace" minSize="28%">
+                <Group orientation="horizontal" className="workspace-body">
+                  <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
+                    <ChatPane />
+                  </Panel>
+                  {inspectorOpen && (
+                    <>
+                      <Separator className="resize-sep resize-sep-vertical" />
+                      <Panel
+                        id="inspector"
+                        defaultSize="306px"
+                        minSize="220px"
+                        maxSize="560px"
+                        className="app-panel-inspector"
+                        style={{ overflow: 'hidden' }}
+                      >
+                        <InspectorPanel />
+                      </Panel>
+                    </>
+                  )}
+                </Group>
               </Panel>
-              {inspectorOpen && (
+              {terminalOpen && (
                 <>
-                  <Separator className="resize-sep resize-sep-vertical" />
+                  <Separator className="resize-sep resize-sep-horizontal" />
                   <Panel
-                    id="inspector"
-                    defaultSize="306px"
-                    minSize="220px"
-                    maxSize="560px"
-                    className="app-panel-inspector"
+                    id="terminal"
+                    defaultSize="286px"
+                    minSize="150px"
+                    maxSize="70%"
+                    className="app-panel-terminal"
                     style={{ overflow: 'hidden' }}
                   >
-                    <InspectorPanel />
+                    <Suspense fallback={null}>
+                      <TerminalPanel onClose={() => setTerminalOpen(false)} />
+                    </Suspense>
                   </Panel>
                 </>
               )}
             </Group>
-          </Panel>
-          {terminalOpen && (
-            <>
-              <Separator className="resize-sep resize-sep-horizontal" />
-              <Panel
-                id="terminal"
-                defaultSize="286px"
-                minSize="150px"
-                maxSize="70%"
-                className="app-panel-terminal"
-                style={{ overflow: 'hidden' }}
-              >
-                <Suspense fallback={null}>
-                  <TerminalPanel onClose={() => setTerminalOpen(false)} />
-                </Suspense>
-              </Panel>
-            </>
-          )}
-        </Group>
+          </>
+        )}
       </main>
       <Suspense fallback={null}>
         <SettingsDialog />

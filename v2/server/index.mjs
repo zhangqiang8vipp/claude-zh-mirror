@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { DIST_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
+import { DIST_DIR, ROOT_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
 import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS, normalizePermissionMode } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
 import { Translator, TranslationError, requiresOutgoingTranslation, takeStableMarkdownChunk } from './translate.mjs'
@@ -19,6 +19,7 @@ import { normalizeSdkOptions } from './sdk-options.mjs'
 import { WorkspaceFiles } from './files.mjs'
 import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
+import { createDesktopBridge } from './desktop-bridge.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 const V2_VERSION = '2.0.0'
@@ -50,6 +51,7 @@ export async function createWorkbenchServer({
   claudeSessions,
   openTerminal = defaultOpenWslTerminal,
   terminal,
+  desktopBridge,
   distDir = DIST_DIR,
   log = console,
 } = {}) {
@@ -61,6 +63,7 @@ export async function createWorkbenchServer({
   const filesImpl = files || new WorkspaceFiles({ distro: settings.distro || DEFAULT_DISTRO })
   const claudeSessionsImpl = claudeSessions || new ClaudeSessionManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const terminalImpl = terminal || createTerminalManager({ distro: settings.distro || DEFAULT_DISTRO, log })
+  const desktopImpl = desktopBridge || createDesktopBridge({ repoRoot: ROOT_DIR, log })
   const activeTurns = new Map()
   const sseClients = new Set()
   const slashCommandCache = new Map()
@@ -789,6 +792,76 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, await probeHealth({ force: url.searchParams.get('force') === '1' }))
+    }
+
+    // ---------- Desktop channel (legacy Claude Desktop automation on :99) ----------
+    if (pathname === '/api/desktop/status' && method === 'GET') {
+      const status = await desktopImpl.pingLegacy()
+      return sendJson(res, 200, { ok: true, ...status })
+    }
+    if (pathname === '/api/desktop/ensure' && method === 'POST') {
+      const status = await desktopImpl.ensureLegacy()
+      return sendJson(res, 200, { ok: Boolean(status.ready), ...status })
+    }
+    if (pathname === '/api/desktop/events' && method === 'GET') {
+      desktopImpl.relayEvents(req, res)
+      return
+    }
+    if (pathname === '/api/desktop/sessions' && method === 'GET') {
+      const params = new URLSearchParams()
+      for (const key of ['refresh', 'force', 'local']) {
+        const value = url.searchParams.get(key)
+        if (value) params.set(key, value)
+      }
+      const qs = params.toString()
+      const result = await desktopImpl.proxy(`/api/sessions${qs ? `?${qs}` : ''}`, { timeoutMs: 45_000 })
+      return sendJson(res, result.status, result.data)
+    }
+    if (pathname === '/api/desktop/sessions/select' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const result = await desktopImpl.proxy('/api/sessions/select', { method: 'POST', body, timeoutMs: 90_000 })
+      return sendJson(res, result.status, result.data)
+    }
+    const desktopMessagesMatch = pathname.match(/^\/api\/desktop\/sessions\/([^/]+)\/messages$/)
+    if (desktopMessagesMatch && method === 'GET') {
+      const uuid = decodeURIComponent(desktopMessagesMatch[1])
+      if (!uuid || uuid.includes('/')) return sendJson(res, 400, { ok: false, error: 'invalid session id' })
+      const params = new URLSearchParams()
+      for (const key of ['refresh', 'force']) {
+        const value = url.searchParams.get(key)
+        if (value) params.set(key, value)
+      }
+      const qs = params.toString()
+      const result = await desktopImpl.proxy(`/api/sessions/${encodeURIComponent(uuid)}/messages${qs ? `?${qs}` : ''}`, { timeoutMs: 60_000 })
+      return sendJson(res, result.status, result.data)
+    }
+    if (pathname === '/api/desktop/send' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const result = await desktopImpl.proxy('/api/send', { method: 'POST', body, timeoutMs: 180_000 })
+      return sendJson(res, result.status, result.data)
+    }
+    if (pathname === '/api/desktop/new-chat' && method === 'POST') {
+      const result = await desktopImpl.proxy('/api/x99-new-chat', { method: 'POST', body: {}, timeoutMs: 60_000 })
+      return sendJson(res, result.status, result.data)
+    }
+    const desktopActionMatch = pathname.match(/^\/api\/desktop\/action\/([^/]+)$/)
+    if (desktopActionMatch && (method === 'POST' || method === 'GET')) {
+      const name = decodeURIComponent(desktopActionMatch[1])
+      const target = desktopImpl.actionPath(name)
+      if (!target) return sendJson(res, 404, { ok: false, error: 'Unknown desktop action' })
+      const params = new URLSearchParams()
+      for (const key of ['engine', 't']) {
+        const value = url.searchParams.get(key)
+        if (value) params.set(key, value)
+      }
+      const qs = params.toString()
+      const body = method === 'POST' ? await readJsonBody(req) : undefined
+      const result = await desktopImpl.proxy(`${target}${qs ? `?${qs}` : ''}`, {
+        method,
+        body,
+        timeoutMs: name === 'ocr-read' ? 300_000 : 120_000,
+      })
+      return sendJson(res, result.status, result.data)
     }
     if (pathname === '/api/claude/models' && method === 'GET') {
       const catalog = await filesImpl.readModelCatalog()

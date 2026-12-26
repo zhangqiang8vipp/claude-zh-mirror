@@ -1,0 +1,265 @@
+import { spawn } from 'node:child_process'
+import http from 'node:http'
+import path from 'node:path'
+
+const LEGACY_ACTIONS = new Map([
+  ['paste-to-x99', '/api/paste-to-x99'],
+  ['vnc-restart', '/api/vnc-restart'],
+  ['translate-clipboard', '/api/translate-clipboard'],
+  ['auto-copy-now', '/api/auto-copy-now'],
+  ['live-ocr', '/api/live-ocr'],
+  ['translate-blocks', '/api/translate-blocks'],
+  ['ocr-read', '/api/ocr-read'],
+  ['x99-zoom', '/api/x99-zoom'],
+  ['reply-mode', '/api/reply-mode'],
+  ['watch-mode', '/api/watch-mode'],
+  ['toggle-watch', '/api/toggle-watch'],
+  ['toggle-wsl-only', '/api/toggle-wsl-only'],
+  ['x99-new-chat', '/api/x99-new-chat'],
+  ['x99-activate', '/api/x99-activate'],
+  ['x99-launch', '/api/x99-launch'],
+  ['open-native-vnc-viewer', '/api/open-native-vnc-viewer'],
+  ['open-wslg-viewer', '/api/open-wslg-viewer'],
+  ['clear-history', '/api/clear-history'],
+])
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function joinUrl(base, pathname) {
+  return `${base.replace(/\/+$/, '')}${pathname.startsWith('/') ? pathname : `/${pathname}`}`
+}
+
+/**
+ * Adapter around the legacy v1 Claude Desktop bridge (server.js on 18765).
+ * The legacy service keeps owning :99 automation, VNC, AT-SPI, clipboard and OCR.
+ * This module only starts it on demand and relays HTTP/SSE for the v2 desktop channel.
+ */
+export function createDesktopBridge({
+  repoRoot,
+  legacyPort = Number(process.env.CLAUDE_ZH_LEGACY_PORT || 18765),
+  legacyHost = '127.0.0.1',
+  fetchImpl = fetch,
+  spawnImpl = spawn,
+  log = console,
+  pollIntervalMs = 350,
+  ensureTimeoutMs = 30_000,
+  wslDistro = 'claude',
+} = {}) {
+  const legacyBase = `http://${legacyHost}:${legacyPort}`
+  let ensurePromise = null
+  let legacyChild = null
+
+  async function pingLegacy(timeoutMs = 1800) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetchImpl(joinUrl(legacyBase, '/api/vnc-ready'), {
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!response.ok) return { ready: false, vncOk: false, sseOk: false, controlOk: false }
+      const data = await response.json().catch(() => ({}))
+      return {
+        ready: true,
+        vncOk: Boolean(data.vncOk),
+        sseOk: Boolean(data.sseOk),
+        controlOk: Boolean(data.controlOk),
+      }
+    } catch {
+      return { ready: false, vncOk: false, sseOk: false, controlOk: false }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  function startLegacyProcess() {
+    if (!repoRoot) return false
+    if (legacyChild && !legacyChild.killed) return true
+    try {
+      const entry = path.join(repoRoot, 'server.js')
+      const child = spawnImpl(process.execPath, [entry], {
+        cwd: repoRoot,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env },
+      })
+      child.on?.('error', (error) => {
+        log.warn?.(`[desktop-bridge] legacy server spawn failed: ${error.message}`)
+      })
+      child.unref?.()
+      legacyChild = child
+      return true
+    } catch (error) {
+      log.warn?.(`[desktop-bridge] legacy server spawn failed: ${error.message}`)
+      return false
+    }
+  }
+
+  function startWslServices() {
+    if (process.platform !== 'win32') return
+    try {
+      const child = spawnImpl(
+        'wsl.exe',
+        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'mihomo', 'claude-vnc', 'claude-clip-sse'],
+        { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env } },
+      )
+      child.on?.('error', () => {})
+      child.unref?.()
+    } catch {
+      // Best effort: the legacy server can still start and report what is missing.
+    }
+  }
+
+  async function doEnsure() {
+    const current = await pingLegacy()
+    if (current.ready && current.vncOk && current.sseOk && current.controlOk) {
+      return { ...current, attempted: false }
+    }
+    startWslServices()
+    if (!current.ready) startLegacyProcess()
+    const deadline = Date.now() + ensureTimeoutMs
+    let last = current
+    while (Date.now() < deadline) {
+      await sleep(pollIntervalMs)
+      last = await pingLegacy(1200)
+      if (last.ready) {
+        // Give the freshly started WSL units a short window to become reachable too.
+        if (last.vncOk && last.sseOk && last.controlOk) break
+      }
+    }
+    return { ...last, attempted: true }
+  }
+
+  function ensureLegacy() {
+    if (!ensurePromise) {
+      ensurePromise = doEnsure().finally(() => {
+        ensurePromise = null
+      })
+    }
+    return ensurePromise
+  }
+
+  async function legacyFetch(legacyPath, { method = 'GET', body, timeoutMs = 60_000 } = {}) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const init = {
+        method,
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {},
+      }
+      if (body !== undefined) {
+        init.headers['content-type'] = 'application/json'
+        init.body = typeof body === 'string' ? body : JSON.stringify(body)
+      }
+      const response = await fetchImpl(joinUrl(legacyBase, legacyPath), init)
+      const text = await response.text()
+      let data
+      try {
+        data = text ? JSON.parse(text) : null
+      } catch {
+        data = { ok: response.ok, raw: text.slice(0, 500) }
+      }
+      return { status: response.status, data }
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        return { status: 504, data: { ok: false, error: '桌面桥应答超时，请稍后重试' } }
+      }
+      return {
+        status: 502,
+        data: {
+          ok: false,
+          error: '旧版桌面桥未运行，请先点击“启动桌面桥”',
+          code: 'LEGACY_UNREACHABLE',
+        },
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Proxy a legacy path, auto-starting the legacy service once when unreachable. */
+  async function proxy(legacyPath, options = {}) {
+    let result = await legacyFetch(legacyPath, options)
+    if (result.data?.code === 'LEGACY_UNREACHABLE') {
+      const status = await ensureLegacy()
+      if (status.ready) result = await legacyFetch(legacyPath, options)
+    }
+    return result
+  }
+
+  /** Relay the legacy /api/events SSE stream verbatim to a v2 HTTP response. */
+  function relayEvents(req, res) {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.write(': desktop-bridge connected\n\n')
+
+    let upstream = null
+    let closed = false
+
+    const cleanup = () => {
+      closed = true
+      try {
+        upstream?.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    req.on('close', cleanup)
+    res.on('error', cleanup)
+
+    const connect = () => {
+      if (closed) return
+      upstream = http.get(
+        {
+          host: legacyHost,
+          port: legacyPort,
+          path: '/api/events',
+          headers: { accept: 'text/event-stream', ...(req.headers['last-event-id'] ? { 'last-event-id': String(req.headers['last-event-id']) } : {}) },
+          timeout: 0,
+        },
+        (upstreamRes) => {
+          if (upstreamRes.statusCode !== 200) {
+            upstreamRes.resume()
+            res.write('event: bridge_error\ndata: {"ok":false,"error":"legacy events unavailable"}\n\n')
+            return
+          }
+          upstreamRes.on('data', (chunk) => {
+            if (!closed) res.write(chunk)
+          })
+          upstreamRes.on('end', () => {
+            if (!closed) {
+              res.write('event: bridge_end\ndata: {}\n\n')
+            }
+          })
+          upstreamRes.on('error', () => {})
+        },
+      )
+      upstream.on('error', () => {
+        if (closed) return
+        res.write('event: bridge_error\ndata: {"ok":false,"error":"legacy events unreachable"}\n\n')
+      })
+    }
+
+    connect()
+  }
+
+  function actionPath(name) {
+    return LEGACY_ACTIONS.get(name) || null
+  }
+
+  return {
+    legacyBase,
+    pingLegacy,
+    ensureLegacy,
+    proxy,
+    relayEvents,
+    actionPath,
+  }
+}

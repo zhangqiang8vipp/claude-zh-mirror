@@ -1,4 +1,4 @@
-import type { EffortLevel, PermissionMode } from '../types'
+import type { ClaudeModelInfo, EffortLevel, PermissionMode } from '../types'
 
 export interface ModelOption {
   value: string
@@ -6,15 +6,51 @@ export interface ModelOption {
   short: string
   hint: string
   badge?: string
+  section?: string
+  efforts?: EffortLevel[]
+  defaultEffort?: EffortLevel
 }
 
-export const MODEL_OPTIONS: ModelOption[] = [
-  { value: '', label: '默认模型', short: '默认模型', hint: '跟随 Claude Code 当前配置' },
-  { value: 'fable', label: 'Claude Fable', short: 'Fable', hint: '最新前沿模型', badge: 'NEW' },
-  { value: 'opus', label: 'Claude Opus', short: 'Opus', hint: '最强推理与复杂任务', badge: 'PRO' },
-  { value: 'sonnet', label: 'Claude Sonnet', short: 'Sonnet', hint: '速度与质量均衡' },
-  { value: 'haiku', label: 'Claude Haiku', short: 'Haiku', hint: '轻快响应' },
+export const ALL_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+const FAMILY_HINTS: Record<string, string> = {
+  opus: '旗舰推理与复杂任务',
+  sonnet: '高效均衡，适合大多数工作',
+  fable: '面向最困难的挑战',
+  haiku: '最快响应，适合轻量任务',
+}
+
+/** Used only if the CLI catalog cache cannot be read; IDs match real Claude Code models. */
+export const FALLBACK_MODEL_OPTIONS: ModelOption[] = [
+  { value: '', label: '默认模型', short: '默认模型', hint: '跟随 WSL 中 Claude Code 当前配置' },
+  { value: 'claude-opus-5-6', label: 'Opus 5.6', short: 'Opus 5.6', hint: '旗舰推理与复杂任务', section: 'main', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
+  { value: 'claude-sonnet-5-6', label: 'Sonnet 5.6', short: 'Sonnet 5.6', hint: '高效均衡，适合大多数工作', section: 'main', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
+  { value: 'claude-fable-5-2', label: 'Fable 5.2', short: 'Fable 5.2', hint: '面向最困难的挑战', section: 'main', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
+  { value: 'claude-haiku-5-5', label: 'Haiku 5.5', short: 'Haiku 5.5', hint: '最快响应，适合轻量任务', section: 'main', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
+  { value: 'claude-opus-5-5', label: 'Opus 5.5', short: 'Opus 5.5', hint: '旗舰推理与复杂任务', section: 'overflow', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
+  { value: 'claude-sonnet-5-5', label: 'Sonnet 5.5', short: 'Sonnet 5.5', hint: '高效均衡，适合大多数工作', section: 'overflow', efforts: ALL_EFFORTS, defaultEffort: 'medium' },
 ]
+
+export function modelOptionFromInfo(info: ClaudeModelInfo): ModelOption {
+  const family = (info.family || info.id.split('-')[1] || '').toLowerCase()
+  const efforts = Array.isArray(info.efforts) && info.efforts.length ? info.efforts : ALL_EFFORTS
+  const hint = FAMILY_HINTS[family] || info.description || 'Claude Code 模型'
+  return {
+    value: info.id,
+    label: info.name || formatActualModel(info.id) || info.id,
+    short: info.name || formatActualModel(info.id) || info.id,
+    hint: info.section === 'overflow' ? `${hint} · 仍可切换` : hint,
+    section: info.section || 'overflow',
+    efforts,
+    defaultEffort: (info.defaultEffort || (efforts.includes('high') ? 'high' : efforts[0]) || undefined) as EffortLevel | undefined,
+  }
+}
+
+export function buildModelChoices(models?: ClaudeModelInfo[] | null): ModelOption[] {
+  const fallbackDefault = FALLBACK_MODEL_OPTIONS[0]
+  if (!models || models.length === 0) return FALLBACK_MODEL_OPTIONS
+  return [fallbackDefault, ...models.map(modelOptionFromInfo)]
+}
 
 export const EFFORT_OPTIONS: Array<{ value: EffortLevel; label: string; hint: string }> = [
   { value: 'low', label: '低', hint: '最快响应' },
@@ -57,17 +93,39 @@ export function formatActualModel(actual?: string | null) {
   return actual
 }
 
-export function modelLabel(model?: string | null, modelActual?: string | null) {
-  if (model) {
-    const option = MODEL_OPTIONS.find((item) => item.value === model)
-    if (option?.value) {
-      if (modelActual && modelActual.toLowerCase().includes(model.toLowerCase())) {
-        return formatActualModel(modelActual) || option.short
-      }
-      return option.short
-    }
-    return formatActualModel(model) || model
+export function resolveModelValue(model: string | null | undefined, models?: ClaudeModelInfo[] | null) {
+  const raw = (model || '').trim()
+  if (!raw) return ''
+  const lower = raw.toLowerCase()
+  if (!['fable', 'opus', 'sonnet', 'haiku'].includes(lower)) return raw
+  if (!models || models.length === 0) {
+    return FALLBACK_MODEL_OPTIONS.find((item) => item.value.startsWith(`claude-${lower}-`) && item.section === 'main')?.value || raw
   }
-  if (modelActual) return formatActualModel(modelActual) || '默认模型'
+  const candidate = models.find((item) => {
+    const family = (item.family || item.id.split('-')[1] || '').toLowerCase()
+    return item.section === 'main' && family === lower
+  })
+  return candidate?.id || raw
+}
+
+export function modelLabel(model?: string | null, modelActual?: string | null, models?: ClaudeModelInfo[] | null) {
+  const choices = buildModelChoices(models)
+  const actualChoice = modelActual ? choices.find((item) => item.value === modelActual) : null
+  if (model) {
+    const resolved = resolveModelValue(model, models)
+    const exact = choices.find((item) => item.value === resolved)
+    if (exact?.value) return exact.label
+    return actualChoice?.label || formatActualModel(resolved) || resolved
+  }
+  if (modelActual) return actualChoice?.label || formatActualModel(modelActual) || '默认模型'
   return '默认模型'
+}
+
+export function effortsForModel(models: ClaudeModelInfo[] | null | undefined, model?: string | null, modelActual?: string | null) {
+  if (!models || models.length === 0) return EFFORT_OPTIONS
+  const targetId = model ? resolveModelValue(model, models) : modelActual || ''
+  if (!targetId) return EFFORT_OPTIONS
+  const info = models.find((item) => item.id === targetId) || (modelActual ? models.find((item) => item.id === modelActual) : null)
+  if (!info || !Array.isArray(info.efforts) || info.efforts.length === 0) return EFFORT_OPTIONS
+  return EFFORT_OPTIONS.filter((option) => info.efforts.includes(option.value))
 }

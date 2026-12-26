@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { compactPath, cn } from '../lib/utils'
-import { EFFORT_OPTIONS, MODEL_OPTIONS, PERMISSION_OPTIONS } from '../lib/agent-options'
+import { buildModelChoices, EFFORT_OPTIONS, PERMISSION_OPTIONS, resolveModelValue } from '../lib/agent-options'
 import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
 
 const THEMES: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [
@@ -34,6 +34,8 @@ export function SettingsDialog() {
   const open = useWorkbench((state) => state.settingsOpen)
   const settings = useWorkbench((state) => state.settings)
   const health = useWorkbench((state) => state.health)
+  const models = useWorkbench((state) => state.models)
+  const modelsSource = useWorkbench((state) => state.modelsSource)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const refreshHealth = useWorkbench((state) => state.refreshHealth)
@@ -42,8 +44,10 @@ export function SettingsDialog() {
   const [probing, setProbing] = useState(false)
 
   useEffect(() => {
-    if (open) setDraft(settings)
-  }, [open, settings])
+    if (open) {
+      setDraft(settings ? { ...settings, model: resolveModelValue(settings.model, models) } : settings)
+    }
+  }, [open, settings, models])
 
   useEffect(() => {
     if (!open) return
@@ -223,9 +227,12 @@ export function SettingsDialog() {
               <TerminalSquare size={14} className="mr-1.5 inline" /> Claude Code 通道
             </div>
             <div className="field">
-              <div className="field-label">默认模型</div>
+              <div className="field-label">
+                默认模型
+                <span className="field-inline-hint">{modelsSource === 'wsl-cli-catalog' ? 'WSL Claude Code 原生目录' : 'Claude Code 模型'}</span>
+              </div>
               <div className="choice-row choice-wrap">
-                {MODEL_OPTIONS.map((item) => (
+                {buildModelChoices(models).map((item) => (
                   <button
                     key={item.value || 'default'}
                     type="button"
@@ -295,13 +302,13 @@ export function SettingsDialog() {
                   onChange={(event) => set('defaultCwd', event.target.value)}
                   placeholder="/home/claude/projects"
                 />
-                <span className="field-hint">只允许 /home/claude 或 /home/claude/projects 下的目录；当前 {compactPath(draft.defaultCwd || '/home/claude')}</span>
+                <span className="field-hint">WSL 内任意目录均可使用（已屏蔽 /mnt 等 Windows 挂载和 /proc、/sys 等虚拟目录）；当前 {compactPath(draft.defaultCwd || '/home/claude')}</span>
               </label>
             </div>
             <p className="settings-note">
               每次发送都会通过 wsl.exe 启动一个原版 Claude Code 进程，使用 <code>--print --output-format stream-json --resume</code>{' '}
-              延续会话，并把当前模型、思考强度（<code>--effort</code>）与权限模式原样传给 CLI；进程退出即回收，不在 WSL 留下常驻服务。通道协议是 Claude Code CLI 原生
-              stream-json（不是 ACP，不需要额外适配器）。
+              延续会话，并把当前完整模型 ID（如 <code>claude-sonnet-5-6</code>）、思考强度（<code>--effort</code>）与权限模式原样传给 CLI；进程退出即回收，不在 WSL 留下常驻服务。模型清单只读复用 WSL 内 Claude Code 自带的原生模型目录（与官方 SDK 同源），通道协议仍是 CLI 原生
+              stream-json（不是 ACP，不需要额外适配器或安装 SDK 包）。
             </p>
           </section>
         </div>

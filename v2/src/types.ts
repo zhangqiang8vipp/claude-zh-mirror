@@ -174,6 +174,26 @@ export interface FilePreview {
   text: string
 }
 
+export interface ClaudeModelInfo {
+  id: string
+  name: string
+  shortName: string
+  description: string
+  section: 'main' | 'overflow' | string
+  efforts: EffortLevel[]
+  defaultEffort: EffortLevel | ''
+  family?: string
+}
+
+export interface ModelCatalogResponse {
+  ok: boolean
+  source: string
+  models: ClaudeModelInfo[]
+  fetchedAt?: number | null
+  cacheFile?: string
+  warning?: string
+}
+
 export interface SessionEvent {
   id: number
   type: string

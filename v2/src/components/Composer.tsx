@@ -16,6 +16,8 @@ function folderTitle(posixPath: string) {
 export function Composer() {
   const session = useWorkbench((state) => state.session)
   const settings = useWorkbench((state) => state.settings)
+  const models = useWorkbench((state) => state.models)
+  const modelsSource = useWorkbench((state) => state.modelsSource)
   const sending = useWorkbench((state) => state.sending)
   const draft = useWorkbench((state) => state.composerDraft)
   const composerError = useWorkbench((state) => state.composerError)
@@ -117,6 +119,8 @@ export function Composer() {
                   model={model}
                   effort={effort}
                   modelActual={session?.modelActual}
+                  models={models}
+                  modelsSource={modelsSource}
                   disabled={busy || !session}
                   onModelChange={(next) => void updateActiveSession({ model: next })}
                   onEffortChange={(next) => void updateActiveSession({ effort: next })}

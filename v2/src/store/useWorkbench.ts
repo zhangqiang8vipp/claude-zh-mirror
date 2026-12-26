@@ -3,6 +3,7 @@ import { api, subscribeSessionEvents } from '../lib/api'
 import { applyTheme } from '../lib/utils'
 import type {
   AssistantMessage,
+  ClaudeModelInfo,
   FilePreview,
   FileTree,
   Health,
@@ -26,6 +27,8 @@ interface WorkbenchState {
   bootError: string | null
   health: Health | null
   settings: Settings | null
+  models: ClaudeModelInfo[]
+  modelsSource: string
   sessions: SessionSummary[]
   activeId: string | null
   session: Session | null
@@ -44,6 +47,7 @@ interface WorkbenchState {
 
   bootstrap: () => Promise<void>
   refreshHealth: (force?: boolean) => Promise<void>
+  refreshModels: () => Promise<void>
   refreshSessions: () => Promise<void>
   refreshWorkspaces: () => Promise<void>
   openSession: (id: string) => Promise<void>
@@ -90,6 +94,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   bootError: null,
   health: null,
   settings: null,
+  models: [],
+  modelsSource: '',
   sessions: [],
   activeId: null,
   session: null,
@@ -119,18 +125,21 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   async bootstrap() {
     set({ loading: true, bootError: null })
     try {
-      const [health, sessionsRes, workspacesRes] = await Promise.all([
+      const [health, sessionsRes, workspacesRes, modelsRes] = await Promise.all([
         api.health(true).catch((error) => {
           throw error
         }),
         api.sessions(),
         api.workspaces().catch(() => ({ ok: true, projects: [], root: '/home/claude/projects', defaultCwd: '/home/claude' })),
+        api.claudeModels().catch(() => ({ ok: false, source: 'fallback', models: [] as ClaudeModelInfo[] })),
       ])
       const settings = health.settings
       applyTheme(settings.theme)
       set({
         health,
         settings,
+        models: modelsRes.models,
+        modelsSource: modelsRes.source,
         sessions: sessionsRes.sessions,
         workspaces: workspacesRes.projects,
         booted: true,
@@ -154,6 +163,15 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       set({ health })
     } catch (error) {
       get().toast(error instanceof Error ? error.message : '健康检查失败', 'error')
+    }
+  },
+
+  async refreshModels() {
+    try {
+      const res = await api.claudeModels()
+      set({ models: res.models, modelsSource: res.source })
+    } catch {
+      // Keep the current list; the compose picker falls back to built-in model IDs.
     }
   },
 

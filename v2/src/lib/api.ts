@@ -4,6 +4,7 @@ import type {
   FolderEntry,
   FolderListing,
   Health,
+  ModelCatalogResponse,
   Session,
   SessionEvent,
   SessionSummary,
@@ -51,6 +52,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: (force = false) => request<Health>(`/api/health${force ? '?force=1' : ''}`),
+  claudeModels: () => request<ModelCatalogResponse>('/api/claude/models'),
   settings: () => request<{ ok: boolean; settings: Settings; translation: Health['translation'] }>('/api/settings'),
   updateSettings: (patch: Partial<Settings>) =>
     request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),

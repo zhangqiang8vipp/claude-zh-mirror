@@ -4,7 +4,7 @@ import {
   ALLOWED_HOME,
   ALLOWED_PROJECTS,
   DEFAULT_DISTRO,
-  isInsideProjects,
+  isBlockedPosix,
   isSafeCwd,
   normalizePosix,
   toUncFilePath,
@@ -12,8 +12,18 @@ import {
 } from './paths.mjs'
 
 const SKIP_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', 'dist', 'build'])
-const MAX_ENTRIES = 250
+const MAX_ENTRIES = 500
 const MAX_PREVIEW_BYTES = 256 * 1024
+const MODEL_CATALOG_DIR = '/home/claude/.claude/cache/model-catalog'
+
+const FALLBACK_MODELS = [
+  { id: 'claude-opus-5-6', name: 'Opus 5.6', shortName: 'Opus', description: 'For complex work and everyday tasks', section: 'main', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+  { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', shortName: 'Sonnet', description: 'Most efficient for simpler tasks', section: 'main', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+  { id: 'claude-fable-5-2', name: 'Fable 5.2', shortName: 'Fable', description: 'For your toughest challenges', section: 'main', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+  { id: 'claude-haiku-5-5', name: 'Haiku 5.5', shortName: 'Haiku', description: 'Fastest for quick answers', section: 'main', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+  { id: 'claude-opus-5-5', name: 'Opus 5.5', shortName: 'Opus', description: 'Previous flagship Opus', section: 'overflow', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+  { id: 'claude-sonnet-5-5', name: 'Sonnet 5.5', shortName: 'Sonnet', description: 'Previous balanced Sonnet', section: 'overflow', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'medium' },
+]
 
 export class WorkspaceFiles {
   constructor({ distro = DEFAULT_DISTRO } = {}) {
@@ -42,28 +52,12 @@ export class WorkspaceFiles {
     }
   }
 
-  /** Browse WSL folders for the session cwd picker (only /home/claude and /home/claude/projects/**). */
+  /** Browse WSL folders for the session cwd picker: any accessible real directory in the distro. */
   async listFolders(posixPath = ALLOWED_HOME) {
     const normalized = normalizePosix(posixPath)
-    if (!normalized || !isSafeCwd(normalized)) throw new Error('folder must stay inside /home/claude/projects')
-
-    if (normalized === ALLOWED_HOME) {
-      const projectsUnc = toWslUnc(ALLOWED_PROJECTS, this.distro)
-      let hasProjects = false
-      try {
-        hasProjects = (await fsp.stat(projectsUnc)).isDirectory()
-      } catch {
-        hasProjects = false
-      }
-      return {
-        path: ALLOWED_HOME,
-        parent: null,
-        entries: hasProjects
-          ? [{ name: 'projects', posixPath: ALLOWED_PROJECTS, uncPath: projectsUnc }]
-          : [],
-      }
+    if (!normalized || !isSafeCwd(normalized)) {
+      throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
     }
-
     const unc = toWslUnc(normalized, this.distro)
     let dirents = []
     try {
@@ -72,36 +66,44 @@ export class WorkspaceFiles {
       if (error.code === 'ENOENT') {
         return { path: normalized, parent: parentOf(normalized), entries: [] }
       }
+      if (error.code === 'EACCES' || error.code === 'EPERM') {
+        throw Object.assign(new Error(`没有权限读取该目录：${normalized}`), { statusCode: 403 })
+      }
       throw error
     }
     const entries = dirents
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !SKIP_NAMES.has(entry.name))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map((entry) => ({ entry, child: normalized === '/' ? `/${entry.name}` : `${normalized}/${entry.name}` }))
+      .filter(({ entry }) => normalized !== '/' || !entry.name.startsWith('.'))
+      .filter(({ child }) => !isBlockedPosix(child))
+      .sort((a, b) => a.entry.name.localeCompare(b.entry.name))
       .slice(0, MAX_ENTRIES)
-      .map((entry) => {
-        const child = `${normalized}/${entry.name}`
-        return { name: entry.name, posixPath: child, uncPath: toWslUnc(child, this.distro) }
-      })
+      .map(({ entry, child }) => ({ name: entry.name, posixPath: child, uncPath: toWslUnc(child, this.distro) }))
     return { path: normalized, parent: parentOf(normalized), entries }
   }
 
-  /** Create a new folder inside /home/claude/projects (never outside the project root). */
+  /** Create a new folder in any writable WSL directory (never root). */
   async createFolder(parentPath, rawName) {
     const parent = normalizePosix(parentPath || ALLOWED_PROJECTS)
-    if (!parent || !isInsideProjects(parent)) throw new Error('new folders must be created inside /home/claude/projects')
+    if (!parent || !isSafeCwd(parent) || parent === '/') {
+      throw Object.assign(new Error('请先进入一个可写目录再新建文件夹'), { statusCode: 400 })
+    }
     const name = String(rawName ?? '').trim()
     if (!name || name.length > 80) throw new Error('folder name must be 1-80 characters')
     if (name === '.' || name === '..' || name.startsWith('.') || /[\/\\\0]/.test(name)) {
       throw new Error('invalid folder name')
     }
-    const posixPath = parent === ALLOWED_PROJECTS ? `${ALLOWED_PROJECTS}/${name}` : `${parent}/${name}`
+    const posixPath = `${parent}/${name}`
     const normalized = normalizePosix(posixPath)
-    if (!normalized || !isInsideProjects(normalized)) throw new Error('invalid folder path')
+    if (!normalized || !isSafeCwd(normalized)) throw new Error('invalid folder path')
     const uncPath = toUncFilePath(normalized, this.distro)
     try {
       await fsp.mkdir(uncPath, { recursive: false })
     } catch (error) {
-      if (error.code === 'EEXIST') throw Object.assign(new Error('folder already exists'), { statusCode: 409 })
+      if (error.code === 'EEXIST') throw Object.assign(new Error('文件夹已存在'), { statusCode: 409 })
+      if (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'EROFS') {
+        throw Object.assign(new Error('当前目录没有写入权限'), { statusCode: 403 })
+      }
       throw error
     }
     return { name, posixPath: normalized, uncPath, parent }
@@ -109,16 +111,17 @@ export class WorkspaceFiles {
 
   async listTree(posixPath = ALLOWED_PROJECTS) {
     const normalized = normalizePosix(posixPath)
-    if (!normalized || !isInsideProjects(normalized)) throw new Error('path must stay inside /home/claude/projects')
+    if (!normalized || !isSafeCwd(normalized)) throw new Error('path must be an accessible WSL directory')
     const unc = toUncFilePath(normalized, this.distro)
     const entries = await fsp.readdir(unc, { withFileTypes: true })
     const mapped = entries
-      .filter((entry) => !SKIP_NAMES.has(entry.name))
-      .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+      .map((entry) => ({ entry, childPosix: normalized === '/' ? `/${entry.name}` : `${normalized}/${entry.name}` }))
+      .filter(({ childPosix }) => !isBlockedPosix(childPosix))
+      .filter(({ entry }) => !SKIP_NAMES.has(entry.name))
+      .sort((a, b) => Number(b.entry.isDirectory()) - Number(a.entry.isDirectory()) || a.entry.name.localeCompare(b.entry.name))
       .slice(0, MAX_ENTRIES)
     const result = []
-    for (const entry of mapped) {
-      const childPosix = normalized === ALLOWED_PROJECTS ? `${ALLOWED_PROJECTS}/${entry.name}` : `${normalized}/${entry.name}`
+    for (const { entry, childPosix } of mapped) {
       let size = null
       let mtime = null
       try {
@@ -142,7 +145,7 @@ export class WorkspaceFiles {
 
   async readText(posixPath) {
     const normalized = normalizePosix(posixPath)
-    if (!normalized || !isInsideProjects(normalized)) throw new Error('path must stay inside /home/claude/projects')
+    if (!normalized || !isSafeCwd(normalized)) throw new Error('path must be an accessible WSL directory')
     const unc = toUncFilePath(normalized, this.distro)
     const stat = await fsp.stat(unc)
     if (!stat.isFile()) throw new Error('not a regular file')
@@ -160,13 +163,63 @@ export class WorkspaceFiles {
       text: binary ? '' : buffer.toString('utf8'),
     }
   }
+
+  /**
+   * Read Claude Code's own cached model catalog (the same catalog the CLI/SDK uses for /model).
+   * Read-only from WSL: nothing is installed or modified in the distro.
+   */
+  async readModelCatalog() {
+    const dirUnc = toWslUnc(MODEL_CATALOG_DIR, this.distro)
+    try {
+      const names = await fsp.readdir(dirUnc)
+      const candidates = names.filter((name) => name.endsWith('-cc.json') && !name.endsWith('.badges.json'))
+      let newest = null
+      for (const name of candidates) {
+        try {
+          const stat = await fsp.stat(`${dirUnc}\\${name}`)
+          if (!newest || stat.mtimeMs > newest.mtimeMs) newest = { name, mtimeMs: stat.mtimeMs }
+        } catch {
+          // ignore unreadable cache file
+        }
+      }
+      if (!newest) return { source: 'fallback', models: FALLBACK_MODELS, fetchedAt: null }
+      const raw = await fsp.readFile(`${dirUnc}\\${newest.name}`, 'utf8')
+      const parsed = JSON.parse(raw)
+      const catalogModels = parsed?.catalog?.config?.models
+      if (!Array.isArray(catalogModels) || catalogModels.length === 0) {
+        return { source: 'fallback', models: FALLBACK_MODELS, fetchedAt: parsed?.fetchedAt || null }
+      }
+      const models = catalogModels
+        .filter((model) => model && typeof model.id === 'string' && model.section !== 'deprecated')
+        .map((model) => {
+          const effortOptions = Array.isArray(model.thinking?.effort_options)
+            ? model.thinking.effort_options.map((item) => item?.id).filter((id) => typeof id === 'string')
+            : []
+          const efforts = Array.isArray(model.runtime?.effort_levels) && model.runtime.effort_levels.length
+            ? model.runtime.effort_levels.filter((id) => typeof id === 'string')
+            : effortOptions
+          return {
+            id: model.id,
+            name: model.name || model.id,
+            shortName: model.short_name || model.name || model.id,
+            description: model.description || '',
+            section: model.section || 'overflow',
+            efforts,
+            defaultEffort: model.runtime?.default_effort || (efforts.includes('high') ? 'high' : efforts[0] || ''),
+            family: model.runtime?.family || model.id.split('-')[1] || '',
+          }
+        })
+      return { source: 'wsl-cli-catalog', cacheFile: newest.name, fetchedAt: parsed?.fetchedAt || null, models }
+    } catch (error) {
+      return { source: 'fallback', models: FALLBACK_MODELS, fetchedAt: null, warning: error.message }
+    }
+  }
 }
 
 function parentOf(posixPath) {
-  if (posixPath === ALLOWED_HOME) return null
-  if (posixPath === ALLOWED_PROJECTS) return ALLOWED_HOME
-  if (posixPath.startsWith(`${ALLOWED_PROJECTS}/`)) return path.posix.dirname(posixPath)
-  return ALLOWED_HOME
+  if (posixPath === '/') return null
+  const parent = path.posix.dirname(posixPath)
+  return parent === '.' ? '/' : parent
 }
 
 export function looksBinary(buffer) {

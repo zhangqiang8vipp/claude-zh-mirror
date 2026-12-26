@@ -32,6 +32,7 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
   const summary = summarizeToolInput(tool.input)
   const running = tool.status === 'running'
   const failed = tool.status === 'error' || tool.isError
+  const elapsed = tool.progress?.elapsedSeconds != null ? `${Math.max(0, Math.floor(tool.progress.elapsedSeconds))}s` : ''
 
   async function copyResult() {
     try {
@@ -52,7 +53,7 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
         <span className="tool-card-name">{tool.name}</span>
         <span className="tool-card-summary">{summary || '无参数'}</span>
         <span className={cn('tool-card-status', running && 'is-running', failed && 'is-failed')}>
-          {running ? '运行中' : failed ? '失败' : <Check size={13} />}
+          {running ? (elapsed ? `运行中 ${elapsed}` : '运行中') : failed ? '失败' : <Check size={13} />}
         </span>
         <ChevronDown size={14} className={cn('tool-card-chevron', open && 'rotate-180')} />
       </button>

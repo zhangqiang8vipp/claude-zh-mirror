@@ -7,7 +7,18 @@ export const CLAUDE_BRIDGE_CHANNEL = 'wsl-claude-cli'
 const VALID_PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions']
 const VALID_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
 
-export function buildWslArgs({ distro = DEFAULT_DISTRO, cwd = '/home/claude', claudeBin = DEFAULT_CLAUDE_BIN, args = [] } = {}) {
+export function buildWslArgs({ distro = DEFAULT_DISTRO, cwd = '/home/claude', claudeBin = DEFAULT_CLAUDE_BIN, args = [], env = null } = {}) {
+  const envArgs = []
+  if (env && typeof env === 'object') {
+    for (const [key, value] of Object.entries(env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+      if (typeof value !== 'string' || value.includes('\0')) continue
+      envArgs.push(`${key}=${value}`)
+    }
+  }
+  if (envArgs.length) {
+    return ['-d', distro, '--cd', cwd, '--exec', '/usr/bin/env', ...envArgs, claudeBin, ...args]
+  }
   return ['-d', distro, '--cd', cwd, '--exec', claudeBin, ...args]
 }
 

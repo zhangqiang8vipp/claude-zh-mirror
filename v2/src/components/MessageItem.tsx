@@ -15,6 +15,7 @@ import type { AssistantMessage, DisplayMode, ToolCall, UserMessage } from '../ty
 import { cn, copyText, formatDuration } from '../lib/utils'
 import { MarkdownView } from './MarkdownView'
 import { ToolCard } from './ToolCard'
+import { PermissionCard } from './PermissionCard'
 
 interface MessageItemProps {
   message: UserMessage | AssistantMessage
@@ -193,6 +194,14 @@ function AssistantMessageView({
             </>
           )}
         </div>
+
+        {(message.permissions?.length ?? 0) > 0 && (
+          <div className="permission-list">
+            {message.permissions!.map((permission) => (
+              <PermissionCard key={permission.requestId} permission={permission} />
+            ))}
+          </div>
+        )}
 
         {message.status === 'error' && message.error && (
           <div className="assistant-error">

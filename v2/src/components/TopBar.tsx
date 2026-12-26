@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   Check,
+  Command as CommandIcon,
   FolderTree,
   Languages,
   PanelLeftClose,
@@ -22,8 +23,10 @@ export function TopBar() {
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const sdkOpen = useWorkbench((state) => state.sdkOpen)
-  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
+  const terminalOpen = useWorkbench((state) => state.terminalOpen)
+  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
+  const commandOpen = useWorkbench((state) => state.commandOpen)
+  const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const updateActiveSession = useWorkbench((state) => state.updateActiveSession)
   const [editingTitle, setEditingTitle] = useState(false)
@@ -119,6 +122,14 @@ export function TopBar() {
 
         <button
           type="button"
+          className={cn('icon-btn', commandOpen && 'is-active')}
+          title="命令面板 (Ctrl K)"
+          onClick={() => setCommandOpen(true)}
+        >
+          <CommandIcon size={16} />
+        </button>
+        <button
+          type="button"
           className={cn('icon-btn', inspectorOpen && 'is-active')}
           title={inspectorOpen ? '关闭文件面板' : '打开 WSL 文件面板'}
           onClick={() => setInspectorOpen(!inspectorOpen)}
@@ -127,9 +138,9 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          className={cn('icon-btn', sdkOpen && 'is-active')}
-          title="SDK 控制台：Options / 权限审批 / MCP / Hooks / Query 控制"
-          onClick={() => setSdkOpen(true)}
+          className={cn('icon-btn', terminalOpen && 'is-active')}
+          title={terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}
+          onClick={() => setTerminalOpen(!terminalOpen)}
         >
           <TerminalSquare size={16} />
         </button>

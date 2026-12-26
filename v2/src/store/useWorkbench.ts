@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { toast as sonnerToast } from 'sonner'
 import { api, subscribeSessionEvents } from '../lib/api'
 import { applyTheme } from '../lib/utils'
 import type {
@@ -14,7 +15,6 @@ import type {
   SessionEvent,
   SessionSummary,
   Settings,
-  ToastItem,
   ToastKind,
   ToolCall,
   UserMessage,
@@ -23,7 +23,6 @@ import type {
 
 let closeEvents: (() => void) | null = null
 let subscribedSession: string | null = null
-let toastSeq = 1
 
 interface WorkbenchState {
   booted: boolean
@@ -43,6 +42,8 @@ interface WorkbenchState {
   inspectorOpen: boolean
   settingsOpen: boolean
   sdkOpen: boolean
+  terminalOpen: boolean
+  commandOpen: boolean
   sdkCapabilities: SdkCapabilities | null
   sdkLoading: boolean
   sdkError: string | null
@@ -51,7 +52,6 @@ interface WorkbenchState {
   files: FileTree | null
   filePreview: FilePreview | null
   fileLoading: boolean
-  toasts: ToastItem[]
 
   bootstrap: () => Promise<void>
   refreshHealth: (force?: boolean) => Promise<void>
@@ -70,6 +70,8 @@ interface WorkbenchState {
   setInspectorOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
   setSdkOpen: (open: boolean) => void
+  setTerminalOpen: (open: boolean) => void
+  setCommandOpen: (open: boolean) => void
   loadSdkCapabilities: () => Promise<void>
   sdkControl: (action: string, args?: unknown[]) => Promise<{ ok: boolean; result?: unknown; deferred?: boolean; error?: string }>
   resolvePermission: (requestId: string, decision: PermissionDecision) => Promise<boolean>
@@ -78,7 +80,6 @@ interface WorkbenchState {
   openFile: (path: string) => Promise<void>
   closeFile: () => void
   toast: (message: string, kind?: ToastKind) => void
-  dismissToast: (id: number) => void
   applyEvent: (event: SessionEvent) => void
 }
 
@@ -124,6 +125,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   inspectorOpen: false,
   settingsOpen: false,
   sdkOpen: false,
+  terminalOpen: false,
+  commandOpen: false,
   sdkCapabilities: null,
   sdkLoading: false,
   sdkError: null,
@@ -132,16 +135,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   files: null,
   filePreview: null,
   fileLoading: false,
-  toasts: [],
 
   toast(message, kind = 'info') {
-    const id = toastSeq++
-    set((state) => ({ toasts: [...state.toasts.slice(-3), { id, kind, message }] }))
-    window.setTimeout(() => get().dismissToast(id), kind === 'error' ? 7000 : 3600)
-  },
-
-  dismissToast(id) {
-    set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) }))
+    if (kind === 'error') sonnerToast.error(message)
+    else if (kind === 'success') sonnerToast.success(message)
+    else sonnerToast(message)
   },
 
   async bootstrap() {
@@ -384,6 +382,14 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   setSdkOpen(open) {
     set({ sdkOpen: open })
     if (open) void get().loadSdkCapabilities()
+  },
+
+  setTerminalOpen(open) {
+    set({ terminalOpen: open })
+  },
+
+  setCommandOpen(open) {
+    set({ commandOpen: open })
   },
 
   async loadSdkCapabilities() {

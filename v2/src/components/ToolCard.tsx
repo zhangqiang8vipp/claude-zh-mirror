@@ -14,6 +14,8 @@ import {
 } from 'lucide-react'
 import type { ToolCall } from '../types'
 import { cn, summarizeToolInput } from '../lib/utils'
+import { extractToolDiffs } from '../lib/tool-diffs'
+import { DiffView } from './DiffView'
 
 function ToolIcon({ name }: { name: string }) {
   const lower = name.toLowerCase()
@@ -30,6 +32,7 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const summary = summarizeToolInput(tool.input)
+  const diffs = extractToolDiffs(tool.name, tool.input)
   const running = tool.status === 'running'
   const failed = tool.status === 'error' || tool.isError
   const elapsed = tool.progress?.elapsedSeconds != null ? `${Math.max(0, Math.floor(tool.progress.elapsedSeconds))}s` : ''
@@ -52,11 +55,26 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
         </span>
         <span className="tool-card-name">{tool.name}</span>
         <span className="tool-card-summary">{summary || '无参数'}</span>
+        {diffs.length > 0 && <span className="tool-card-diff-badge">{diffs.length > 1 ? `${diffs.length} 处 diff` : 'diff'}</span>}
         <span className={cn('tool-card-status', running && 'is-running', failed && 'is-failed')}>
           {running ? (elapsed ? `运行中 ${elapsed}` : '运行中') : failed ? '失败' : <Check size={13} />}
         </span>
         <ChevronDown size={14} className={cn('tool-card-chevron', open && 'rotate-180')} />
       </button>
+      {diffs.length > 0 && (
+        <div className="tool-diff-list">
+          {diffs.map((block) => (
+            <div key={block.key} className="tool-diff-block">
+              <div className="tool-diff-head">
+                <FilePenLine size={12} />
+                <span className="tool-diff-label">{block.label}</span>
+                <code title={block.filePath}>{block.filePath}</code>
+              </div>
+              <DiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
+            </div>
+          ))}
+        </div>
+      )}
       {open && (
         <div className="tool-card-body">
           <div className="tool-card-section">

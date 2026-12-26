@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { toast as sonnerToast } from 'sonner'
-import { api, subscribeSessionEvents } from '../lib/api'
+import { api, ApiError, subscribeSessionEvents } from '../lib/api'
 import { applyTheme } from '../lib/utils'
 import type {
   AssistantMessage,
@@ -24,6 +24,11 @@ import type {
 
 let closeEvents: (() => void) | null = null
 let subscribedSession: string | null = null
+
+function detachSessionEvents() {
+  closeEvents?.()
+  closeEvents = null
+}
 
 interface WorkbenchState {
   booted: boolean
@@ -253,7 +258,18 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       if (get().activeId !== id) return
       set({ session: res.session })
     } catch (error) {
-      get().toast(error instanceof Error ? error.message : '打开会话失败', 'error')
+      const message = error instanceof Error ? error.message : '打开会话失败'
+      if ((error instanceof ApiError && error.status === 404) || /session not found/i.test(message)) {
+        detachSessionEvents()
+        subscribedSession = null
+        set({ session: null, activeId: null, filePreview: null, sseState: 'closed' })
+        await get().refreshSessions()
+        const next = get().sessions[0]
+        if (next) await get().openSession(next.id)
+        else await get().newSession()
+        return
+      }
+      get().toast(message, 'error')
       return
     }
     closeEvents = subscribeSessionEvents(
@@ -268,6 +284,11 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   async newSession(cwd) {
     try {
       const current = get().session
+      // Reuse an unspoken draft instead of replacing its session id (which breaks other open views).
+      if (current && !current.messages.some((message) => message.role === 'user')) {
+        set({ composerDraft: '', composerError: null })
+        return
+      }
       const targetCwd = cwd || current?.cwd || get().workspaces[0]?.posixPath || get().settings?.defaultCwd || '/home/claude'
       const res = await api.createSession({
         cwd: targetCwd,
@@ -277,8 +298,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         ultracode: current?.ultracode ?? get().settings?.ultracode ?? false,
         permissionMode: current?.permissionMode ?? get().settings?.permissionMode ?? 'acceptEdits',
       })
-      closeEvents?.()
-      closeEvents = null
+      detachSessionEvents()
       subscribedSession = null
       // A blank draft stays out of the sidebar until the first user message is sent.
       set({ sessions: get().sessions.filter((item) => item.id !== res.session.id) })
@@ -295,8 +315,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       const remaining = get().sessions.filter((item) => item.id !== id)
       set({ sessions: remaining })
       if (get().activeId === id) {
-        closeEvents?.()
-        closeEvents = null
+        detachSessionEvents()
         subscribedSession = null
         const next = remaining[0]
         if (next) await get().openSession(next.id)
@@ -350,6 +369,14 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       void get().refreshSessions()
     } catch (error) {
       const message = error instanceof Error ? error.message : '发送失败'
+      if ((error instanceof ApiError && error.status === 404) || /session not found/i.test(message)) {
+        set({ composerError: null })
+        await get().refreshSessions()
+        const next = get().sessions[0]
+        if (next) await get().openSession(next.id)
+        else await get().newSession()
+        return
+      }
       set({ composerError: message })
       get().toast(message, 'error')
     } finally {

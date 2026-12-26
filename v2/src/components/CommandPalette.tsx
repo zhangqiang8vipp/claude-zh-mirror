@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react'
 import { Command } from 'cmdk'
 import {
+  FolderTree,
   MessageSquarePlus,
   Moon,
   PanelLeft,
   Search,
   Settings2,
   Sun,
+  TerminalSquare,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
+import { useDesktop } from '../store/useDesktop'
 import { cn, formatTime } from '../lib/utils'
 import { DialogShell } from './ui/DialogShell'
 
@@ -23,11 +26,22 @@ export function CommandPalette() {
   const activeId = useWorkbench((state) => state.activeId)
   const settings = useWorkbench((state) => state.settings)
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
+  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
+  const terminalOpen = useWorkbench((state) => state.terminalOpen)
   const newSession = useWorkbench((state) => state.newSession)
   const openSession = useWorkbench((state) => state.openSession)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
+  const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
+  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
+
+  const channel = useDesktop((state) => state.channel)
+  const desktopSessions = useDesktop((state) => state.sessions)
+  const desktopActiveUuid = useDesktop((state) => state.activeUuid)
+  const desktopNewChat = useDesktop((state) => state.newChat)
+  const desktopOpenSession = useDesktop((state) => state.openSession)
+  const isDesktop = channel === 'desktop'
   const [query, setQuery] = useState('')
 
   useEffect(() => {
@@ -79,10 +93,10 @@ export function CommandPalette() {
               <Command.Item
                 value="新建会话 new session"
                 className={cn('cmdk-item')}
-                onSelect={() => run(() => void newSession())}
+                onSelect={() => run(() => { if (isDesktop) void desktopNewChat(); else void newSession() })}
               >
                 <MessageSquarePlus size={14} />
-                <span>新建会话</span>
+                <span>{isDesktop ? '新建桌面对话' : '新建会话'}</span>
                 <kbd>Ctrl N</kbd>
               </Command.Item>
               <Command.Item
@@ -93,6 +107,23 @@ export function CommandPalette() {
                 <PanelLeft size={14} />
                 <span>{sidebarOpen ? '收起侧栏' : '展开侧栏'}</span>
                 <kbd>Ctrl B</kbd>
+              </Command.Item>
+              <Command.Item
+                value="切换工作区 workspace files"
+                className="cmdk-item"
+                onSelect={() => run(() => setInspectorOpen(!inspectorOpen))}
+              >
+                <FolderTree size={14} />
+                <span>{inspectorOpen ? '关闭 WSL 工作区' : '打开 WSL 工作区'}</span>
+              </Command.Item>
+              <Command.Item
+                value="切换终端 terminal"
+                className="cmdk-item"
+                onSelect={() => run(() => setTerminalOpen(!terminalOpen))}
+              >
+                <TerminalSquare size={14} />
+                <span>{terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}</span>
+                <kbd>Ctrl `</kbd>
               </Command.Item>
               <Command.Item
                 value="设置 settings"
@@ -117,7 +148,7 @@ export function CommandPalette() {
               </Command.Item>
             </Command.Group>
 
-            {sessions.length > 0 && (
+            {!isDesktop && sessions.length > 0 && (
               <Command.Group heading="会话" className="cmdk-group">
                 {sessions.map((session) => (
                   <Command.Item
@@ -132,6 +163,24 @@ export function CommandPalette() {
                       <span className="cmdk-item-sub">{session.cwd}</span>
                     </span>
                     <time>{formatTime(session.updatedAt)}</time>
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            )}
+
+            {isDesktop && desktopSessions.length > 0 && (
+              <Command.Group heading="桌面会话" className="cmdk-group">
+                {desktopSessions.map((item) => (
+                  <Command.Item
+                    key={item.uuid}
+                    value={`${item.nameZh || item.name || '新对话'} ${item.uuid}`}
+                    className={cn('cmdk-item', item.uuid === desktopActiveUuid && 'is-active')}
+                    onSelect={() => run(() => void desktopOpenSession(item.uuid))}
+                  >
+                    <span className="cmdk-session-dot" />
+                    <span className="cmdk-item-main">
+                      <span className="cmdk-item-title">{item.nameZh || item.name || '新对话'}</span>
+                    </span>
                   </Command.Item>
                 ))}
               </Command.Group>

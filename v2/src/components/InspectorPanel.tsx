@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Check, Copy, FolderOpen, GitBranch, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Check, Copy, FolderOpen, GitBranch, RefreshCw, X } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn, copyText, formatBytes } from '../lib/utils'
 import { WslFolderTree } from './WslFolderTree'
@@ -14,6 +14,7 @@ export function InspectorPanel() {
   const openFile = useWorkbench((state) => state.openFile)
   const closeFile = useWorkbench((state) => state.closeFile)
   const refreshWorkspaces = useWorkbench((state) => state.refreshWorkspaces)
+  const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const toast = useWorkbench((state) => state.toast)
   const [copied, setCopied] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -59,8 +60,13 @@ export function InspectorPanel() {
         </div>
         <div className="inspector-actions">
           <Tooltip content="刷新">
-            <button type="button" className="mini-icon-btn" onClick={refresh}>
+            <button type="button" className="mini-icon-btn" aria-label="刷新文件面板" onClick={refresh}>
               <RefreshCw size={13} className={fileLoading ? 'animate-spin' : ''} />
+            </button>
+          </Tooltip>
+          <Tooltip content="关闭工作区">
+            <button type="button" className="mini-icon-btn" aria-label="关闭工作区" onClick={() => setInspectorOpen(false)}>
+              <X size={14} />
             </button>
           </Tooltip>
           </div>

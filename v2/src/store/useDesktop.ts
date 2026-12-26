@@ -422,7 +422,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
     sendError: null,
     actionBusy: null,
     newChatBusy: false,
-    screenOpen: true,
+    screenOpen: initialChannel() === 'desktop',
     screenExpanded: false,
     screenScale: initialScale(),
     vncNonce: Date.now(),
@@ -444,7 +444,12 @@ export const useDesktop = create<DesktopState>((set, get) => {
       } catch {
         // ignore persistence failures
       }
-      set((state) => ({ channel, screenExpanded: channel === 'desktop' ? state.screenExpanded : false }))
+      set((state) => ({
+        channel,
+        // Switching channels only swaps the chat pane; keep the shared :99 panel
+        // and panel layout untouched. Opening the desktop channel shows :99 by default.
+        screenOpen: channel === 'desktop' ? true : state.screenOpen,
+      }))
     },
 
     setDraft: (draft) => set({ draft }),

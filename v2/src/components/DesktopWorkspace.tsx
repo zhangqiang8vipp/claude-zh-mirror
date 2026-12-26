@@ -457,6 +457,57 @@ export function DesktopTopBar() {
   )
 }
 
+export function DesktopRuntimeBridge() {
+  const channel = useDesktop((state) => state.channel)
+  const screenOpen = useDesktop((state) => state.screenOpen)
+  const activate = useDesktop((state) => state.activate)
+  const deactivate = useDesktop((state) => state.deactivate)
+  const bridgeReady = useDesktop((state) => state.bridge.ready)
+  const bridgeVncOk = useDesktop((state) => state.bridge.vncOk)
+  const screenExpanded = useDesktop((state) => state.screenExpanded)
+  const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
+  // The desktop bridge is shared by both channels: desktop chat needs it, and
+  // CLI keeps working as soon as the shared :99 screen panel is open.
+  const active = channel === 'desktop' || screenOpen
+
+  useEffect(() => {
+    if (!active) return
+    void activate()
+    return () => deactivate()
+  }, [active, activate, deactivate])
+
+  useEffect(() => {
+    if (!active || !bridgeReady) return
+    const statusTimer = window.setInterval(() => {
+      const state = useDesktop.getState()
+      if (!state.bridge.vncOk || !state.bridge.sseOk || !state.bridge.controlOk) {
+        void state.refreshBridgeStatus()
+      }
+    }, 2000)
+    const sessionsTimer = window.setInterval(() => {
+      const state = useDesktop.getState()
+      if (!state.sessionsLoading && !state.sending && document.visibilityState !== 'hidden') {
+        void state.refreshSessions({ local: true, silent: true })
+      }
+    }, 8000)
+    return () => {
+      window.clearInterval(statusTimer)
+      window.clearInterval(sessionsTimer)
+    }
+  }, [active, bridgeReady, bridgeVncOk])
+
+  useEffect(() => {
+    if (!screenExpanded) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setScreenExpanded(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [screenExpanded, setScreenExpanded])
+
+  return screenOpen && screenExpanded ? <ExpandedScreenOverlay /> : null
+}
+
 export function DesktopWorkspace() {
   const activate = useDesktop((state) => state.activate)
   const deactivate = useDesktop((state) => state.deactivate)
@@ -523,7 +574,7 @@ export function DesktopWorkspace() {
   )
 }
 
-function DesktopChatPane() {
+export function DesktopChatPane() {
   const messages = useDesktop((state) => state.messages)
   const activeUuid = useDesktop((state) => state.activeUuid)
   const activeTitle = useDesktop((state) => state.activeTitle)
@@ -1356,7 +1407,7 @@ function DesktopLiveOcrOverlay({
   )
 }
 
-function DesktopScreenPane() {
+export function DesktopScreenPane() {
   const bridge = useDesktop((state) => state.bridge)
   const actionBusy = useDesktop((state) => state.actionBusy)
   const screenExpanded = useDesktop((state) => state.screenExpanded)

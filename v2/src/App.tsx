@@ -7,7 +7,7 @@ import { useWorkbench } from './store/useWorkbench'
 import { useDesktop } from './store/useDesktop'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
-import { DesktopTopBar, DesktopWorkspace } from './components/DesktopWorkspace'
+import { DesktopChatPane, DesktopRuntimeBridge, DesktopScreenPane } from './components/DesktopWorkspace'
 import { TooltipProvider } from './components/ui/Tooltip'
 import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
@@ -30,7 +30,11 @@ export default function App() {
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
+  const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
+  const terminalOpen = useWorkbench((state) => state.terminalOpen)
+  const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const channel = useDesktop((state) => state.channel)
+  const screenOpen = useDesktop((state) => state.screenOpen)
   const startedRef = useRef(false)
 
   useEffect(() => {
@@ -40,14 +44,9 @@ export default function App() {
   }, [bootstrap])
 
   useEffect(() => {
-    if (channel === 'desktop') setCommandOpen(false)
-  }, [channel, setCommandOpen])
-
-  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
       if (mod && event.key.toLowerCase() === 'k') {
-        if (channel !== 'cli') return
         event.preventDefault()
         setCommandOpen(!useWorkbench.getState().commandOpen)
         return
@@ -63,11 +62,14 @@ export default function App() {
       } else if (event.key.toLowerCase() === 'b') {
         event.preventDefault()
         setSidebarOpen(!useWorkbench.getState().sidebarOpen)
+      } else if (event.key === '`') {
+        event.preventDefault()
+        setTerminalOpen(!useWorkbench.getState().terminalOpen)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [newSession, setSettingsOpen, setSidebarOpen, setCommandOpen, channel])
+  }, [newSession, setSettingsOpen, setSidebarOpen, setCommandOpen, setTerminalOpen, channel])
 
   if (loading || !booted) {
     return (
@@ -105,28 +107,75 @@ export default function App() {
   return (
     <TooltipProvider delayDuration={320} skipDelayDuration={120}>
       <div className="app-shell">
+      <DesktopRuntimeBridge />
       <div className={cn('sidebar-slot', !sidebarOpen && 'is-collapsed')}>
         <Sidebar />
       </div>
       <div className={cn('sidebar-scrim', sidebarOpen && 'is-open')} onClick={() => setSidebarOpen(false)} />
       <main className={cn('app-main', channel === 'desktop' && 'is-desktop-channel')}>
-        {channel === 'desktop' ? <DesktopTopBar /> : <TopBar />}
+        <TopBar />
         <Group
-          orientation="vertical"
+          orientation="horizontal"
           className="app-main-body"
-          style={{ flex: 1, minHeight: 0, height: 'auto' }}
+          style={{ flex: 1, minHeight: 0, minWidth: 0, height: 'auto' }}
         >
-          <Panel id="workspace" minSize="28%">
-            <Group orientation="horizontal" className="workspace-body">
-              <Panel id="chat" minSize="42%" style={{ overflow: 'hidden' }}>
-                {channel === 'desktop' ? (
-                  <div className="chat-pane">
-                    <DesktopWorkspace />
-                  </div>
-                ) : (
-                  <ChatPane />
-                )}
+          <Panel id="main-column" minSize="30%" style={{ overflow: 'hidden' }}>
+            <Group
+              orientation="vertical"
+              className="main-column-stack"
+              style={{ height: '100%', minHeight: 0, minWidth: 0 }}
+            >
+              <Panel id="workspace" minSize="28%" style={{ overflow: 'hidden' }}>
+                <Group orientation="horizontal" className="workspace-body">
+                  <Panel id="chat" minSize="34%" style={{ overflow: 'hidden' }}>
+                    {channel === 'desktop' ? (
+                      <div className="chat-pane">
+                        <DesktopChatPane />
+                      </div>
+                    ) : (
+                      <ChatPane />
+                    )}
+                  </Panel>
+                  {screenOpen && (
+                    <>
+                      <Separator
+                        className="resize-sep resize-sep-vertical"
+                        title="拖动调整对话 / :99 画面宽度（原生最大 1600px）"
+                      />
+                      <Panel
+                        id="desktop-screen"
+                        defaultSize="56%"
+                        minSize="24%"
+                        maxSize="1600px"
+                        style={{ overflow: 'hidden' }}
+                      >
+                        <DesktopScreenPane />
+                      </Panel>
+                    </>
+                  )}
+                </Group>
               </Panel>
+              {terminalOpen && (
+                <>
+                  <Separator className="resize-sep resize-sep-horizontal" />
+                  <Panel
+                    id="terminal"
+                    defaultSize="286px"
+                    minSize="150px"
+                    maxSize="70%"
+                    className="app-panel-terminal"
+                    style={{ overflow: 'hidden' }}
+                  >
+                    <Suspense fallback={null}>
+                      <TerminalPanel />
+                    </Suspense>
+                  </Panel>
+                </>
+              )}
+            </Group>
+          </Panel>
+          {inspectorOpen && (
+            <>
               <Separator className="resize-sep resize-sep-vertical" />
               <Panel
                 id="inspector"
@@ -138,21 +187,8 @@ export default function App() {
               >
                 <InspectorPanel />
               </Panel>
-            </Group>
-          </Panel>
-          <Separator className="resize-sep resize-sep-horizontal" />
-          <Panel
-            id="terminal"
-            defaultSize="286px"
-            minSize="150px"
-            maxSize="70%"
-            className="app-panel-terminal"
-            style={{ overflow: 'hidden' }}
-          >
-            <Suspense fallback={null}>
-              <TerminalPanel />
-            </Suspense>
-          </Panel>
+            </>
+          )}
         </Group>
       </main>
       <Suspense fallback={null}>

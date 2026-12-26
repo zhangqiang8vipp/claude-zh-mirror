@@ -11,6 +11,7 @@ import {
   ShieldOff,
   Sparkles,
   Workflow,
+  Zap,
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
 import {
@@ -21,6 +22,7 @@ import {
   permissionOption,
   PERMISSION_OPTIONS,
   resolveModelValue,
+  supportsFastModeForModel,
   type ModelOption,
 } from '../lib/agent-options'
 import { cn } from '../lib/utils'
@@ -104,6 +106,7 @@ export function PermissionPicker({
 export function ModelPicker({
   model,
   effort,
+  fastMode,
   ultracode,
   modelActual,
   models,
@@ -111,10 +114,12 @@ export function ModelPicker({
   disabled,
   onModelChange,
   onEffortChange,
+  onFastModeChange,
   onUltracodeChange,
 }: {
   model: string
   effort: EffortLevel
+  fastMode: boolean
   ultracode: boolean
   modelActual?: string | null
   models: ClaudeModelInfo[]
@@ -122,6 +127,7 @@ export function ModelPicker({
   disabled?: boolean
   onModelChange: (model: string) => void
   onEffortChange: (effort: EffortLevel) => void
+  onFastModeChange: (fastMode: boolean) => void
   onUltracodeChange: (ultracode: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -132,9 +138,13 @@ export function ModelPicker({
   const effortOptions = effortsForModel(models, model, modelActual)
   const currentLabel = modelLabel(model, modelActual, models)
   const selectedValue = model ? resolveModelValue(model, models) : ''
+  const fastModeSupported = supportsFastModeForModel(models, model, modelActual)
 
   function chooseModel(option: ModelOption) {
     onModelChange(option.value)
+    if (fastMode && !supportsFastModeForModel(models, option.value, option.value ? null : modelActual)) {
+      onFastModeChange(false)
+    }
     if (option.value && option.efforts?.length && !option.efforts.includes(effort)) {
       const next = option.defaultEffort && option.efforts.includes(option.defaultEffort)
         ? option.defaultEffort
@@ -178,11 +188,12 @@ export function ModelPicker({
           className={cn('tool-pill model-pill', open && 'is-open')}
           onClick={() => setOpen((next) => !next)}
           disabled={disabled}
-          title="选择模型版本、思考强度与 Ultracode"
+          title="选择模型版本、思考强度、Fast mode 与 Ultracode"
         >
           <Asterisk size={14} strokeWidth={2.4} className="model-star" />
           <span className="tool-pill-label">{currentLabel}</span>
           <span className="effort-chip">{effortLabel(effort)}</span>
+          {fastMode && <Zap size={13} className="fast-trigger-icon" aria-label="Fast mode 已开启" />}
           {ultracode && <Workflow size={13} className="ultracode-trigger-icon" aria-label="Ultracode 已开启" />}
           <ChevronDown size={12} className="tool-chevron" />
         </button>
@@ -219,18 +230,36 @@ export function ModelPicker({
             </button>
           ))}
         </div>
+        {fastModeSupported && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={fastMode}
+            className={cn('feature-row fast-row', fastMode && 'is-on')}
+            onClick={() => onFastModeChange(!fastMode)}
+            title="Fast mode：输出更快，用量更多（仅 Claude Code 支持该模式的模型可用）"
+          >
+            <span className="feature-row-icon">
+              <Zap size={16} />
+            </span>
+            <span className="feature-row-title">Fast mode</span>
+            <span className={cn('toggle-track', fastMode && 'is-on')} aria-hidden="true">
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+        )}
         <button
           type="button"
           role="switch"
           aria-checked={ultracode}
-          className={cn('ultracode-row', ultracode && 'is-on')}
+          className={cn('feature-row ultra-row', ultracode && 'is-on')}
           onClick={() => onUltracodeChange(!ultracode)}
           title="Ultracode：Claude Code 动态工作流编排，按任务自动派生并行子代理（消耗更多 token）"
         >
-          <span className="ultracode-row-icon">
+          <span className="feature-row-icon">
             <Workflow size={16} />
           </span>
-          <span className="ultracode-row-title">Ultracode</span>
+          <span className="feature-row-title">Ultracode</span>
           <span className={cn('toggle-track', ultracode && 'is-on')} aria-hidden="true">
             <span className="toggle-thumb" />
           </span>

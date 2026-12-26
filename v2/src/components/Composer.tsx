@@ -47,6 +47,7 @@ export function Composer() {
   const cwd = session?.cwd || settings?.defaultCwd || '/home/claude'
   const model = session?.model ?? settings?.model ?? ''
   const effort = (session?.effort ?? settings?.effort ?? 'high') as EffortLevel
+  const fastMode = Boolean(session?.fastMode ?? settings?.fastMode ?? false)
   const ultracode = Boolean(session?.ultracode ?? settings?.ultracode ?? false)
   const permissionMode = (session?.permissionMode ?? settings?.permissionMode ?? 'acceptEdits') as PermissionMode
   const hasMessages = (session?.messages.length || 0) > 0
@@ -195,6 +196,7 @@ export function Composer() {
                 <ModelPicker
                   model={model}
                   effort={effort}
+                  fastMode={fastMode}
                   ultracode={ultracode}
                   modelActual={session?.modelActual}
                   models={models}
@@ -202,6 +204,7 @@ export function Composer() {
                   disabled={busy || !session}
                   onModelChange={(next) => void updateActiveSession({ model: next })}
                   onEffortChange={(next) => void updateActiveSession({ effort: next })}
+                  onFastModeChange={(next) => void updateActiveSession({ fastMode: next })}
                   onUltracodeChange={(next) => void updateActiveSession({ ultracode: next })}
                 />
                 {canStop ? (

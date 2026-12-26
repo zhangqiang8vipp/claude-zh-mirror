@@ -63,6 +63,8 @@ export async function createWorkbenchServer({
   const slashCommandCache = new Map()
   const slashCommandInflight = new Map()
   const SLASH_COMMAND_TTL_MS = 5 * 60_000
+  let fastModeSupportCache = null
+  const FAST_MODE_SUPPORT_TTL_MS = 10 * 60_000
 
   function normalizeSlashCommands(raw) {
     if (!Array.isArray(raw)) return []
@@ -127,6 +129,41 @@ export async function createWorkbenchServer({
     }
   }
 
+  /**
+   * Read which models support Claude Code's Fast mode from the live SDK (`supportedModels()`).
+   * The CLI's on-disk catalog does not always carry `supportsFastMode`, so this is the source of
+   * truth for showing the Fast mode switch. Cached per distro/claudeBin/cwd; failures are non-fatal.
+   */
+  async function getFastModeSupport() {
+    const cwd = isSafeCwd(settings.defaultCwd) ? settings.defaultCwd : '/home/claude'
+    const key = `${settings.distro}|${settings.claudeBin}|${cwd}`
+    if (fastModeSupportCache && fastModeSupportCache.key === key && Date.now() - fastModeSupportCache.at < FAST_MODE_SUPPORT_TTL_MS) {
+      return fastModeSupportCache
+    }
+    if (typeof bridgeImpl.inspectSdk !== 'function') return null
+    try {
+      const result = await bridgeImpl.inspectSdk({
+        cwd,
+        sdk: settings.sdk || {},
+        methods: ['supportedModels'],
+        timeoutMs: 15_000,
+      })
+      const entry = result?.methods?.supportedModels
+      if (!entry?.ok || !Array.isArray(entry.value)) return null
+      const fastIds = new Set()
+      for (const item of entry.value) {
+        if (!item || !item.supportsFastMode) continue
+        if (typeof item.value === 'string' && item.value) fastIds.add(item.value)
+        if (typeof item.resolvedModel === 'string' && item.resolvedModel) fastIds.add(item.resolvedModel)
+      }
+      const record = { key, at: Date.now(), modelIds: [...fastIds] }
+      fastModeSupportCache = record
+      return record
+    } catch {
+      return null
+    }
+  }
+
   async function probeHealth({ force = false } = {}) {
     const claude = await bridgeImpl.probe({ force })
     const translation = await translatorImpl.describe()
@@ -152,6 +189,7 @@ export async function createWorkbenchServer({
       translateOutput: value.translateOutput,
       model: value.model,
       effort: value.effort,
+      fastMode: Boolean(value.fastMode),
       ultracode: Boolean(value.ultracode),
       permissionMode: value.permissionMode,
       distro: value.distro,
@@ -335,6 +373,7 @@ export async function createWorkbenchServer({
       cwd: session.cwd,
       model: session.model || '',
       effort: session.effort || settings.effort || 'high',
+      fastMode: session.fastMode ?? settings.fastMode ?? false,
       ultracode: session.ultracode ?? settings.ultracode ?? false,
       permissionMode: session.permissionMode || 'acceptEdits',
       resumeSessionId: session.claudeSessionId || '',
@@ -579,6 +618,14 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/claude/models' && method === 'GET') {
       const catalog = await filesImpl.readModelCatalog()
+      const support = await getFastModeSupport()
+      if (support) {
+        const fastIds = new Set(support.modelIds)
+        catalog.models = catalog.models.map((model) => ({ ...model, supportsFastMode: fastIds.has(model.id) }))
+        catalog.fastModeSource = 'sdk-supported-models'
+      } else {
+        catalog.fastModeSource = catalog.models.some((model) => model.supportsFastMode) ? 'cli-catalog' : null
+      }
       return sendJson(res, 200, { ok: true, ...catalog })
     }
     if (pathname === '/api/claude/commands' && method === 'GET') {
@@ -722,6 +769,7 @@ export async function createWorkbenchServer({
         cwd,
         model: body.model !== undefined ? String(body.model) : settings.model,
         effort: body.effort || settings.effort,
+        fastMode: typeof body.fastMode === 'boolean' ? body.fastMode : Boolean(settings.fastMode),
         ultracode: typeof body.ultracode === 'boolean' ? body.ultracode : Boolean(settings.ultracode),
         permissionMode: body.permissionMode || settings.permissionMode,
       })
@@ -743,6 +791,9 @@ export async function createWorkbenchServer({
         if (body.effort !== undefined && !EFFORT_LEVELS.includes(body.effort)) {
           throw Object.assign(new Error('Invalid effort level'), { statusCode: 400 })
         }
+        if (body.fastMode !== undefined && typeof body.fastMode !== 'boolean') {
+          throw Object.assign(new Error('fastMode must be a boolean'), { statusCode: 400 })
+        }
         if (body.ultracode !== undefined && typeof body.ultracode !== 'boolean') {
           throw Object.assign(new Error('ultracode must be a boolean'), { statusCode: 400 })
         }
@@ -762,6 +813,7 @@ export async function createWorkbenchServer({
         }
         if (body.model !== undefined) patch.model = String(body.model)
         if (body.effort !== undefined) patch.effort = body.effort
+        if (body.fastMode !== undefined) patch.fastMode = body.fastMode
         if (body.ultracode !== undefined) patch.ultracode = body.ultracode
         if (body.permissionMode !== undefined) patch.permissionMode = body.permissionMode
         if (body.sdk !== undefined) patch.sdk = body.sdk

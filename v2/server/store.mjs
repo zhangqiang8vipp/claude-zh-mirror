@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   translateOutput: true,
   model: '',
   effort: 'high',
+  fastMode: false,
   ultracode: false,
   permissionMode: 'acceptEdits',
   distro: DEFAULT_DISTRO,
@@ -95,7 +96,7 @@ export class WorkbenchStore {
     return this.state.sessions.find((session) => session.id === id) || null
   }
 
-  createSession({ title, cwd, model, effort, ultracode, permissionMode } = {}) {
+  createSession({ title, cwd, model, effort, fastMode, ultracode, permissionMode } = {}) {
     const now = this.now()
     const session = {
       id: createId('sess'),
@@ -105,6 +106,7 @@ export class WorkbenchStore {
       cwd: cwd || this.state.settings.defaultCwd || ALLOWED_HOME,
       model: model ?? this.state.settings.model ?? '',
       effort: normalizeEffort(effort ?? this.state.settings.effort),
+      fastMode: normalizeBoolean(fastMode, this.state.settings.fastMode),
       ultracode: normalizeBoolean(ultracode, this.state.settings.ultracode),
       permissionMode: normalizePermissionMode(permissionMode || this.state.settings.permissionMode),
       modelActual: null,
@@ -124,12 +126,13 @@ export class WorkbenchStore {
   updateSession(id, patch) {
     const session = this.getSession(id)
     if (!session) return null
-    const allowed = ['title', 'cwd', 'model', 'effort', 'ultracode', 'permissionMode', 'status', 'claudeSessionId', 'modelActual', 'sdk']
+    const allowed = ['title', 'cwd', 'model', 'effort', 'fastMode', 'ultracode', 'permissionMode', 'status', 'claudeSessionId', 'modelActual', 'sdk']
     for (const key of allowed) {
       if (!patch || !Object.prototype.hasOwnProperty.call(patch, key)) continue
       if (patch[key] === undefined) continue
       if (key === 'permissionMode') session[key] = normalizePermissionMode(patch[key])
       else if (key === 'effort') session[key] = normalizeEffort(patch[key])
+      else if (key === 'fastMode') session[key] = normalizeBoolean(patch[key], false)
       else if (key === 'ultracode') session[key] = normalizeBoolean(patch[key], false)
       else if (key === 'sdk') session[key] = normalizeSdkOptions(patch[key], { strict: true })
       else session[key] = patch[key]
@@ -176,6 +179,7 @@ export function summarizeSession(session) {
     cwd: session.cwd,
     model: session.model || '',
     effort: normalizeEffort(session.effort),
+    fastMode: Boolean(session.fastMode),
     ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: normalizePermissionMode(session.permissionMode),
@@ -216,6 +220,7 @@ function normalizeSettings(settings) {
     ...settings,
     permissionMode: normalizePermissionMode(settings.permissionMode),
     effort: normalizeEffort(settings.effort),
+    fastMode: normalizeBoolean(settings.fastMode, DEFAULT_SETTINGS.fastMode),
     ultracode: normalizeBoolean(settings.ultracode, DEFAULT_SETTINGS.ultracode),
     sdk,
   }
@@ -228,6 +233,7 @@ function normalizeSession(session) {
     cwd: session.cwd || ALLOWED_HOME,
     model: session.model || '',
     effort: normalizeEffort(session.effort),
+    fastMode: Boolean(session.fastMode),
     ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
     permissionMode: normalizePermissionMode(session.permissionMode),

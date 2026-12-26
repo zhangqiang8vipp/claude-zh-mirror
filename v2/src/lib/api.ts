@@ -62,7 +62,7 @@ export const api = {
   updateSettings: (patch: Partial<Settings>) =>
     request<{ ok: boolean; settings: Settings }>('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) }),
   sessions: () => request<{ ok: boolean; sessions: SessionSummary[] }>('/api/sessions'),
-  createSession: (input: { title?: string; cwd?: string; model?: string; effort?: string; ultracode?: boolean; permissionMode?: string } = {}) =>
+  createSession: (input: { title?: string; cwd?: string; model?: string; effort?: string; fastMode?: boolean; ultracode?: boolean; permissionMode?: string } = {}) =>
     request<{ ok: boolean; session: Session }>('/api/sessions', { method: 'POST', body: JSON.stringify(input) }),
   session: (id: string) => request<{ ok: boolean; session: Session }>(`/api/sessions/${encodeURIComponent(id)}`),
   updateSession: (id: string, patch: Record<string, unknown>) =>

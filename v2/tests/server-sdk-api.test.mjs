@@ -344,3 +344,102 @@ test('server protects leading slash commands and translates only their arguments
     await app.stop()
   }
 })
+
+test('server enriches models with SDK Fast mode support and forwards fastMode per session', async () => {
+  const dataDir = await tempDir()
+  const turnOptions = []
+  const bridge = new ClaudeSdkBridge({
+    spawnImpl: () => new FakeChild(),
+    platform: 'linux',
+    sdkQueryImpl: ({ prompt, options }) => {
+      if (typeof prompt !== 'string') {
+        return {
+          async supportedModels() {
+            return [
+              { value: 'fable', resolvedModel: 'claude-fable-5-2', supportsFastMode: true },
+              { value: 'opus', resolvedModel: 'claude-opus-5-6', supportsEffort: true },
+            ]
+          },
+          async return() {},
+        }
+      }
+      turnOptions.push(options)
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'sdk-fast-1', result: 'OK' }
+      })()
+    },
+  })
+  const files = {
+    setDistro() {},
+    async readModelCatalog() {
+      return {
+        source: 'test-catalog',
+        models: [
+          { id: 'claude-fable-5-2', name: 'Fable 5.2', shortName: 'Fable', description: '', section: 'main', efforts: ['high'], defaultEffort: 'medium', supportsFastMode: false },
+          { id: 'claude-opus-5-6', name: 'Opus 5.6', shortName: 'Opus', description: '', section: 'main', efforts: ['high'], defaultEffort: 'medium', supportsFastMode: false },
+        ],
+      }
+    },
+  }
+  const translator = {
+    async describe() {
+      return { available: true, providers: [], mt: { baidu: false, niutrans: false, microsoft: false } }
+    },
+    async outgoing(text) {
+      return { translated: false, text }
+    },
+    async incoming(text) {
+      return { translated: false, text }
+    },
+  }
+  const app = await createWorkbenchServer({ port: 0, host: '127.0.0.1', dataDir, bridge, files, translator, log: { log() {}, warn() {}, error() {} } })
+  await app.start()
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  const request = async (urlPath, init) => {
+    const response = await fetch(base + urlPath, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
+    })
+    return { status: response.status, data: await response.json() }
+  }
+  try {
+    let res = await request('/api/claude/models')
+    assert.equal(res.status, 200)
+    assert.equal(res.data.fastModeSource, 'sdk-supported-models')
+    assert.equal(res.data.models.find((model) => model.id === 'claude-fable-5-2').supportsFastMode, true)
+    assert.equal(res.data.models.find((model) => model.id === 'claude-opus-5-6').supportsFastMode, false)
+
+    res = await request('/api/settings')
+    assert.equal(res.data.settings.fastMode, false)
+    res = await request('/api/settings', { method: 'PATCH', body: JSON.stringify({ fastMode: true }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.settings.fastMode, true)
+
+    res = await request('/api/sessions', { method: 'POST', body: JSON.stringify({ cwd: '/tmp', model: 'claude-fable-5-2' }) })
+    assert.equal(res.status, 201)
+    const inheritedId = res.data.session.id
+    assert.equal(res.data.session.fastMode, true)
+
+    res = await request('/api/sessions', { method: 'POST', body: JSON.stringify({ cwd: '/tmp', model: 'claude-fable-5-2', fastMode: false }) })
+    assert.equal(res.status, 201)
+    const offId = res.data.session.id
+    assert.equal(res.data.session.fastMode, false)
+
+    res = await request(`/api/sessions/${offId}`, { method: 'PATCH', body: JSON.stringify({ fastMode: 'yes' }) })
+    assert.equal(res.status, 400)
+    res = await request(`/api/sessions/${offId}`, { method: 'PATCH', body: JSON.stringify({ fastMode: true }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.session.fastMode, true)
+    res = await request('/api/sessions')
+    assert.equal(res.data.sessions.find((session) => session.id === inheritedId).fastMode, true)
+    assert.equal(res.data.sessions.find((session) => session.id === offId).fastMode, true)
+
+    res = await request(`/api/sessions/${offId}/messages`, { method: 'POST', body: JSON.stringify({ text: 'Hello' }) })
+    assert.equal(res.status, 202)
+    await waitFor(() => turnOptions.length === 1)
+    assert.equal(turnOptions[0].settings.fastMode, true)
+    assert.equal(turnOptions[0].settings.ultracode, false)
+  } finally {
+    await app.stop()
+  }
+})

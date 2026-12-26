@@ -58,3 +58,33 @@ test('persists ultracode defaults, per-session toggles and validation', async ()
   assert.equal(reloaded.getSession(inherited.id).ultracode, true)
   assert.equal(reloaded.getSession(overridden.id).ultracode, false)
 })
+
+test('persists fastMode defaults, per-session toggles and validation', async () => {
+  const dir = await tempDir()
+  const store = await new WorkbenchStore({ dataDir: dir }).load()
+  assert.equal(store.settings.fastMode, false)
+
+  store.updateSettings({ fastMode: true })
+  assert.equal(store.settings.fastMode, true)
+  store.updateSettings({ fastMode: 'yes' })
+  assert.equal(store.settings.fastMode, true)
+
+  const inherited = store.createSession({ title: 'Fast inherited' })
+  assert.equal(inherited.fastMode, true)
+
+  const overridden = store.createSession({ title: 'Fast off', fastMode: false })
+  assert.equal(overridden.fastMode, false)
+  assert.equal(store.listSessions().find((item) => item.id === inherited.id).fastMode, true)
+  assert.equal(store.listSessions().find((item) => item.id === overridden.id).fastMode, false)
+
+  store.updateSession(overridden.id, { fastMode: true })
+  assert.equal(store.getSession(overridden.id).fastMode, true)
+  store.updateSession(overridden.id, { fastMode: 'invalid' })
+  assert.equal(store.getSession(overridden.id).fastMode, false)
+
+  await store.flush()
+  const reloaded = await new WorkbenchStore({ dataDir: dir }).load()
+  assert.equal(reloaded.settings.fastMode, true)
+  assert.equal(reloaded.getSession(inherited.id).fastMode, true)
+  assert.equal(reloaded.getSession(overridden.id).fastMode, false)
+})

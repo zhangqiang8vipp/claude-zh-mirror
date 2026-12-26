@@ -461,17 +461,18 @@ test('official SDK bridge forwards ultracode through the inline settings layer',
     cwd: '/tmp',
     model: 'claude-opus-5-6',
     effort: 'high',
+    fastMode: true,
     ultracode: true,
     sdk: { settings: { outputStyle: 'concise' }, interactivePermissions: false },
     permissionMode: 'manual',
   })
   assert.ok(capturedOptions)
   assert.equal(capturedOptions.effort, 'high')
-  assert.deepEqual(capturedOptions.settings, { outputStyle: 'concise', ultracode: true })
+  assert.deepEqual(capturedOptions.settings, { outputStyle: 'concise', ultracode: true, fastMode: true })
   await run.done
 
   const offRun = bridge.runTurn({ prompt: 'Hello', messageId: 'm-sdk-ultra-off', cwd: '/tmp' })
-  assert.deepEqual(capturedOptions.settings, { ultracode: false })
+  assert.deepEqual(capturedOptions.settings, { ultracode: false, fastMode: false })
   await offRun.done
 })
 
@@ -493,6 +494,7 @@ test('official SDK bridge keeps a settings file path and warns when ultracode ca
     prompt: 'Hello',
     messageId: 'm-sdk-ultra-path',
     cwd: '/tmp',
+    fastMode: true,
     ultracode: true,
     sdk: { settings: '/tmp/custom-settings.json', interactivePermissions: false },
     permissionMode: 'manual',
@@ -500,5 +502,6 @@ test('official SDK bridge keeps a settings file path and warns when ultracode ca
   })
   assert.equal(capturedOptions.settings, '/tmp/custom-settings.json')
   assert.match(stderr.join(''), /Ultracode toggle ignored/)
+  assert.match(stderr.join(''), /Fast mode toggle ignored/)
   await run.done
 })

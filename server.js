@@ -4402,6 +4402,8 @@ const server = http.createServer(async (req, res) => {
           blocks = parseMarkdownToBlocks(text);
           await translateBlocks(blocks);
           saveTranslationBlocks(text, blocks);
+          // Backfill cached session messages immediately so subsequent history refreshes keep the translation.
+          applyTranslationToCachedSessions(text, blocks);
         } else {
           // Even a cache hit may need to backfill history entries loaded before the translation existed.
           applyTranslationToCachedSessions(text, blocks);
@@ -5202,6 +5204,11 @@ const server = http.createServer(async (req, res) => {
     handleClipboardChange(clip, "manual", true);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/reply-mode") {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    return res.end(JSON.stringify({ ok: true, mode: replyMode, replyMode }));
   }
 
   if (req.method === "POST" && url.pathname === "/api/reply-mode") {

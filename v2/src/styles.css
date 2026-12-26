@@ -6302,6 +6302,72 @@ button:disabled {
   color: var(--text-soft);
 }
 
+.desktop-text-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 120ms, color 120ms, background 120ms;
+}
+.desktop-text-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface);
+}
+.desktop-text-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.desktop-grab-mode {
+  display: inline-flex;
+  align-items: center;
+}
+.desktop-grab-select {
+  height: 30px;
+  min-width: 118px;
+  max-width: 142px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: var(--surface-2);
+}
+.desktop-scale-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 3px;
+  margin-right: 4px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.desktop-scale-btn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.desktop-scale-btn.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+}
 .desktop-workspace {
   flex: 1;
   min-width: 0;
@@ -6560,6 +6626,7 @@ button:disabled {
 }
 .desktop-vnc-frame-expanded {
   display: block;
+  flex: 0 0 auto;
   border: 0;
   border-radius: 8px;
   background: #0f0e0d;
@@ -6638,10 +6705,8 @@ button:disabled {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   padding: 16px;
-  overflow: hidden;
+  overflow: auto;
   background: #0d0c0b;
 }
 @media (max-width: 980px) {

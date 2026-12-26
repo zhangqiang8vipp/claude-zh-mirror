@@ -39,6 +39,9 @@ export interface DesktopMessage {
   [key: string]: unknown
 }
 
+export type DesktopScreenScale = 'fit' | 'actual'
+export type DesktopGrabMode = 'off' | 'sse' | 'auto-copy' | 'vision' | 'rapid+llm' | 'rapid'
+
 export interface DesktopBridgeStatus {
   ready: boolean
   vncOk: boolean
@@ -213,7 +216,12 @@ export function messageText(message: DesktopMessage, lang: 'zh' | 'en') {
 export function messageTranslationReady(message: DesktopMessage) {
   if (message.role === 'user') return Boolean(String(message.zhText || '').trim())
   if (message.blocks && blocksHaveZh(message.blocks)) return true
-  return !message.streaming && Boolean(String(message.rawEn || '').trim())
+  const raw = String(message.rawEn || '').trim()
+  if (!raw) return true
+  // Mirror the legacy server's auto-translation gate: short / non-English replies are left as-is.
+  const latin = (raw.match(/[A-Za-z]/g) || []).length
+  const cjk = (raw.match(/[\u4e00-\u9fff]/g) || []).length
+  return !(latin >= 6 && latin > cjk * 2)
 }
 
 export function formatDesktopTime(value?: string | null) {
@@ -222,9 +230,9 @@ export function formatDesktopTime(value?: string | null) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-export function buildVncUrl(nonce: number) {
-  // Always use noVNC's internal adaptive scale: it maps pointer coordinates 1:1 to the
-  // visible canvas rect. The old 1:1 split view clipped the 1600x900 desktop and used
-  // edge auto-pan, which made targets drift under the cursor and clicks feel offset.
-  return `http://127.0.0.1:6080/vnc_clean.html?scale=true&compression=0&quality=9&v=hwcursor2&t=${nonce}`
+export function buildVncUrl(nonce: number, scale: DesktopScreenScale = 'fit') {
+  // fit: noVNC scales the whole 1600x900 canvas into the pane.
+  // actual: 1:1 pixels; the screen stays still and is panned only by wheel/scrollbar,
+  // so pointer coordinates under the cursor never drift before a click.
+  return `http://127.0.0.1:6080/vnc_clean.html?scale=${scale === 'fit' ? 'true' : 'false'}&compression=0&quality=9&v=hwcursor2&t=${nonce}`
 }

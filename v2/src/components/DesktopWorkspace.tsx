@@ -6,6 +6,7 @@ import {
   Check,
   CircleAlert,
   ClipboardPaste,
+  Eraser,
   Languages,
   LoaderCircle,
   Maximize2,
@@ -30,14 +31,41 @@ import {
   buildVncUrl,
   messageText,
   messageTranslationReady,
+  type DesktopGrabMode,
   type DesktopMessage,
 } from '../lib/desktop'
 import { cn } from '../lib/utils'
 import type { DisplayMode } from '../types'
 import { Button } from './ui/Button'
+import { Select } from './ui/Select'
 import { Tooltip } from './ui/Tooltip'
 
 const MarkdownView = lazy(() => import('./MarkdownView').then((module) => ({ default: module.MarkdownView })))
+
+const GRAB_MODE_OPTIONS: Array<{ value: DesktopGrabMode; label: string }> = [
+  { value: 'off', label: '关闭自动抓取' },
+  { value: 'sse', label: 'SSE 自动同步' },
+  { value: 'auto-copy', label: '自动复制' },
+  { value: 'vision', label: '静默读屏' },
+  { value: 'rapid+llm', label: 'OCR 整理' },
+  { value: 'rapid', label: '纯 OCR' },
+]
+
+function grabButtonLabel(mode: DesktopGrabMode) {
+  if (mode === 'auto-copy') return '立即复制'
+  if (mode === 'vision') return '静默读屏'
+  if (mode === 'rapid+llm') return 'OCR 整理'
+  if (mode === 'rapid') return '纯 OCR'
+  return '拉取历史'
+}
+
+function grabButtonTitle(mode: DesktopGrabMode) {
+  if (mode === 'auto-copy') return '立即滚到底并拟人点击复制最新回复'
+  if (mode === 'vision') return '滚动截长图 → 视觉模型还原 Markdown'
+  if (mode === 'rapid+llm') return '滚动截长图 → 本地 OCR + 语言模型整理 Markdown'
+  if (mode === 'rapid') return '滚动截长图 → 纯本地 RapidOCR 识别'
+  return '从 :99 重新拉取当前会话完整消息（恢复漏抓的回复）'
+}
 
 function desktopBusyState(state?: string) {
   return state === 'typing' || state === 'generating' || state === 'switching'
@@ -66,8 +94,15 @@ export function DesktopTopBar() {
   const setScreenOpen = useDesktop((state) => state.setScreenOpen)
   const pasteToX99 = useDesktop((state) => state.pasteToX99)
   const translateClipboard = useDesktop((state) => state.translateClipboard)
-  const ocrRead = useDesktop((state) => state.ocrRead)
   const ensureBridge = useDesktop((state) => state.ensureBridge)
+  const grabMode = useDesktop((state) => state.grabMode)
+  const setGrabMode = useDesktop((state) => state.setGrabMode)
+  const grabReply = useDesktop((state) => state.grabReply)
+  const translatingAll = useDesktop((state) => state.translatingAll)
+  const translateProgress = useDesktop((state) => state.translateProgress)
+  const translateAllMessages = useDesktop((state) => state.translateAllMessages)
+  const clearTranslationHistory = useDesktop((state) => state.clearTranslationHistory)
+  const hasActiveSession = useDesktop((state) => Boolean(state.activeUuid))
 
   if (!settings) return <header className="topbar" />
 
@@ -165,14 +200,63 @@ export function DesktopTopBar() {
             <Languages size={16} />
           </button>
         </Tooltip>
-        <Tooltip content="读屏 OCR：从 :99 滚动截长图并整理回复">
+        <Tooltip content="把当前会话里的英文回复逐条翻译为中文">
+          <button
+            type="button"
+            className="desktop-text-btn"
+            disabled={!bridge.ready || !hasActiveSession || translatingAll || Boolean(actionBusy)}
+            onClick={() => void translateAllMessages()}
+          >
+            {translatingAll ? (
+              <LoaderCircle size={13} className="animate-spin" />
+            ) : (
+              <Languages size={13} />
+            )}
+            <span>{translatingAll ? translateProgress || '翻译中…' : '译中文'}</span>
+          </button>
+        </Tooltip>
+        <Tooltip content="清空右侧中文翻译记录（不删除 :99 会话）">
           <button
             type="button"
             className="icon-btn"
             disabled={!bridge.ready || Boolean(actionBusy)}
-            onClick={() => void ocrRead()}
+            onClick={() => void clearTranslationHistory()}
           >
-            {actionBusy === 'ocr-read' ? <LoaderCircle size={16} className="animate-spin" /> : <ScanText size={16} />}
+            {actionBusy === 'clear-history' ? (
+              <LoaderCircle size={16} className="animate-spin" />
+            ) : (
+              <Eraser size={16} />
+            )}
+          </button>
+        </Tooltip>
+
+        <span className="topbar-divider" />
+
+        <Tooltip content="选择从 :99 获取 Claude 回复的方式（沿用 v1 回复获取引擎）">
+          <div className="desktop-grab-mode">
+            <Select
+              value={grabMode}
+              onValueChange={(value) => void setGrabMode(value as DesktopGrabMode)}
+              options={GRAB_MODE_OPTIONS}
+              ariaLabel="回复抓取方式"
+              className="desktop-grab-select"
+              disabled={!bridge.ready || Boolean(actionBusy)}
+            />
+          </div>
+        </Tooltip>
+        <Tooltip content={grabButtonTitle(grabMode)}>
+          <button
+            type="button"
+            className="desktop-text-btn desktop-grab-btn"
+            disabled={!bridge.ready || Boolean(actionBusy) || (grabMode !== 'off' && grabMode !== 'sse' && !hasActiveSession)}
+            onClick={() => void grabReply()}
+          >
+            {actionBusy === 'ocr-read' || actionBusy === 'auto-copy-now' || actionBusy === 'reload-messages' ? (
+              <LoaderCircle size={13} className="animate-spin" />
+            ) : (
+              <ScanText size={13} />
+            )}
+            <span>{grabButtonLabel(grabMode)}</span>
           </button>
         </Tooltip>
 
@@ -696,6 +780,7 @@ function DesktopComposer() {
 
 function VncFrame({ className, style }: { className?: string; style?: CSSProperties }) {
   const nonce = useDesktop((state) => state.vncNonce)
+  const scale = useDesktop((state) => state.screenScale)
   const frameRef = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
@@ -714,7 +799,7 @@ function VncFrame({ className, style }: { className?: string; style?: CSSPropert
       key={nonce}
       className={cn('desktop-vnc-frame', className)}
       style={style}
-      src={buildVncUrl(nonce)}
+      src={buildVncUrl(nonce, scale)}
       title="Claude Desktop :99"
       allow="clipboard-read; clipboard-write"
     />
@@ -726,6 +811,8 @@ function DesktopScreenPane() {
   const actionBusy = useDesktop((state) => state.actionBusy)
   const screenExpanded = useDesktop((state) => state.screenExpanded)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
+  const screenScale = useDesktop((state) => state.screenScale)
+  const setScreenScale = useDesktop((state) => state.setScreenScale)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const ensureBridge = useDesktop((state) => state.ensureBridge)
   const refreshBridgeStatus = useDesktop((state) => state.refreshBridgeStatus)
@@ -738,9 +825,29 @@ function DesktopScreenPane() {
         <div className="desktop-screen-title">
           <span className={cn('runtime-dot', vncReady ? 'is-ok' : 'is-warn')} />
           <span>:99 后台屏</span>
-          <span className="desktop-screen-note">{vncReady ? '1600×900 · 自适应 · noVNC' : '等待 VNC 就绪…'}</span>
+          <span className="desktop-screen-note">
+            {vncReady ? `1600×900 · ${screenScale === 'fit' ? '自适应' : '1:1（滚轮平移）'} · noVNC` : '等待 VNC 就绪…'}
+          </span>
         </div>
         <div className="desktop-screen-actions">
+          <div className="desktop-scale-switch" role="group" aria-label="画面比例">
+            {(
+              [
+                ['fit', '自适应', '整屏缩放到面板，适合快速浏览'],
+                ['actual', '1:1', '原始像素；画面静止，用滚轮或滚动条平移，点击位置不漂移'],
+              ] as const
+            ).map(([value, label, tip]) => (
+              <Tooltip key={value} content={tip}>
+                <button
+                  type="button"
+                  className={cn('desktop-scale-btn', screenScale === value && 'is-active')}
+                  onClick={() => setScreenScale(value)}
+                >
+                  {label}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
           <Tooltip content="重启 VNC 服务并重连">
             <button
               type="button"
@@ -813,6 +920,8 @@ function ExpandedScreenOverlay() {
   const bridge = useDesktop((state) => state.bridge)
   const actionBusy = useDesktop((state) => state.actionBusy)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
+  const screenScale = useDesktop((state) => state.screenScale)
+  const setScreenScale = useDesktop((state) => state.setScreenScale)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const stageRef = useRef<HTMLDivElement>(null)
   const [box, setBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
@@ -822,8 +931,12 @@ function ExpandedScreenOverlay() {
     const el = stageRef.current
     if (!el) return
     const update = () => {
+      if (screenScale === 'actual') {
+        setBox({ width: 1600, height: 900 })
+        return
+      }
       const rect = el.getBoundingClientRect()
-      const scale = Math.min(1, rect.width / 1600, rect.height / 900)
+      const scale = Math.min(1, Math.max(0, rect.width - 32) / 1600, Math.max(0, rect.height - 32) / 900)
       setBox({
         width: Math.max(160, Math.round(1600 * scale)),
         height: Math.max(90, Math.round(900 * scale)),
@@ -837,7 +950,7 @@ function ExpandedScreenOverlay() {
       observer.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [])
+  }, [screenScale])
 
   return (
     <div className="desktop-screen-overlay" role="dialog" aria-modal="true" aria-label=":99 大屏">
@@ -850,6 +963,24 @@ function ExpandedScreenOverlay() {
           </span>
         </div>
         <div className="desktop-screen-actions">
+          <div className="desktop-scale-switch" role="group" aria-label="画面比例">
+            {(
+              [
+                ['fit', '自适应', '整屏缩放到窗口，适合快速浏览'],
+                ['actual', '1:1', '原始像素；画面静止，用滚轮或滚动条平移，点击位置不漂移'],
+              ] as const
+            ).map(([value, label, tip]) => (
+              <Tooltip key={value} content={tip}>
+                <button
+                  type="button"
+                  className={cn('desktop-scale-btn', screenScale === value && 'is-active')}
+                  onClick={() => setScreenScale(value)}
+                >
+                  {label}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
           <Tooltip content="重启 VNC 并重连">
             <button
               type="button"

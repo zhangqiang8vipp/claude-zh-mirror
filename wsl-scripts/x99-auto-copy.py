@@ -17,6 +17,12 @@ x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
 x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
 x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+x11.XDefaultScreen.restype = ctypes.c_int
+x11.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XDisplayWidth.restype = ctypes.c_int
+x11.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XDisplayHeight.restype = ctypes.c_int
 x11.XGetImage.argtypes = [
     ctypes.c_void_p,
     ctypes.c_ulong,
@@ -83,12 +89,15 @@ def grab_gray():
         return None
     try:
         root = x11.XDefaultRootWindow(dpy)
-        ptr = x11.XGetImage(dpy, root, 0, 0, W, H, 0xFFFFFFFF, 2)
+        scr = x11.XDefaultScreen(dpy)
+        gw = int(x11.XDisplayWidth(dpy, scr)) or W
+        gh = int(x11.XDisplayHeight(dpy, scr)) or H
+        ptr = x11.XGetImage(dpy, root, 0, 0, gw, gh, 0xFFFFFFFF, 2)
         if not ptr:
             return None
         try:
             ximg = ctypes.cast(ptr, ctypes.POINTER(XImage)).contents
-            buf = np.ctypeslib.as_array(ximg.data, shape=(H, W, 4))
+            buf = np.ctypeslib.as_array(ximg.data, shape=(gh, gw, 4))
             return (
                 0.114 * buf[:, :, 0]
                 + 0.587 * buf[:, :, 1]
@@ -103,9 +112,12 @@ def grab_gray():
 def chat_changed_pixels(a, b):
     # Count pixels with intensity change > 12 inside the main chat column.
     # Catches even a 1-line short reply or subtle streaming/thinking updates.
-    if a is None or b is None:
+    if a is None or b is None or a.shape != b.shape:
         return 0
-    diff = np.abs(a[65:885, 160:1180] - b[65:885, 160:1180])
+    gh, gw = a.shape
+    y0, y1 = min(65, gh), max(min(65, gh), gh - 75)
+    x0, x1 = min(160, gw), max(min(160, gw), gw - 100)
+    diff = np.abs(a[y0:y1, x0:x1] - b[y0:y1, x0:x1])
     return int(np.count_nonzero(diff > 12.0))
 
 
@@ -144,9 +156,12 @@ def _ncc_fft(roi, tpl):
 
 
 def find_bottom_copy_button(gray, min_score=0.76):
-    # Exclude left sidebar (x < 240) and right user-message copy button (x > 880)
+    # Exclude left sidebar (x < 240) and right user-message copy button area
+    gh, gw = gray.shape
     x_off, y_off = 240, 80
-    roi = gray[y_off:910, x_off:880]
+    x_end = min(gw - 40, max(880, int(gw * 0.72)))
+    y_end = max(y_off + 1, gh - 50)
+    roi = gray[y_off:y_end, x_off:x_end]
     base_tpl = get_base_tpl()
     best_pt = None
 

@@ -123,8 +123,8 @@ async function humanMouseMoveAndClick(win) {
   }
   const entry = info && Array.isArray(info.entry) ? info.entry : null;
   const cur = getMousePos();
-  let sx = cur.x > 0 && cur.x < 1275 ? cur.x : rand(520, 760);
-  let sy = cur.y > 0 && cur.y < 955 ? cur.y : rand(420, 680);
+  let sx = cur.x > 0 && cur.x < wx + ww - 5 ? cur.x : rand(Math.round(px(520)), Math.round(px(760)));
+  let sy = cur.y > 0 && cur.y < wy + wh - 5 ? cur.y : rand(Math.round(py(420)), Math.round(py(680)));
 
   // If cursor is already inside the bottom Reply input box, NEVER jump/drift away — just click gently!
   const alreadyInBox = entry
@@ -143,8 +143,8 @@ async function humanMouseMoveAndClick(win) {
 
   // Only when cursor is far away/parked, occasionally (~30%) enter from left/right edge
   if (Math.random() < 0.30) {
-    if (Math.random() < 0.5) { sx = rand(24, 110); sy = rand(540, 860); }
-    else { sx = rand(1160, 1255); sy = rand(540, 860); }
+    if (Math.random() < 0.5) { sx = rand(wx + 24, wx + 110); sy = rand(Math.round(py(540)), Math.round(py(860))); }
+    else { sx = rand(Math.max(wx + 200, wx + ww - 120), Math.max(wx + 240, wx + ww - 25)); sy = rand(Math.round(py(540)), Math.round(py(860))); }
     xdo(["mousemove", String(sx), String(sy)]);
     await sleep(rand(20, 45));
   }

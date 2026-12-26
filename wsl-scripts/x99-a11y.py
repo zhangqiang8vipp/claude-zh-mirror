@@ -265,7 +265,7 @@ def find_control_rect(kind, value=None):
     frame = find_main_frame(app) or app
     if kind == "new":
         for node in iter_nodes(frame, 2500):
-            if role_of(node) == "link" and normalize_text(name_of(node)).lower() == "new":
+            if role_of(node) in ("link", "push button") and normalize_text(name_of(node)).lower() == "new":
                 rect = _node_visible_rect(node)
                 if rect:
                     return {"name": "New", "rect": rect}
@@ -1064,7 +1064,7 @@ def _scan_composer(frame):
             continue
         if role == "entry":
             nm = (name_of(n) or "").strip().lower()
-            if entry is None and ("write your prompt" in nm or "reply" in nm or "message" in nm):
+            if entry is None and (nm == "prompt" or "write your prompt" in nm or "reply" in nm or "message" in nm):
                 entry_acc = n
                 entry = rect
                 entry_focused = _is_focused(n)

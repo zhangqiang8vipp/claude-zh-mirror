@@ -12,6 +12,7 @@ import {
 } from './paths.mjs'
 
 const SKIP_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', 'dist', 'build'])
+const SKIP_SEARCH_NAMES = new Set([...SKIP_NAMES, 'colab-cli-venv', 'site-packages', 'include', 'snap'])
 const MAX_ENTRIES = 500
 const MAX_PREVIEW_BYTES = 256 * 1024
 const MODEL_CATALOG_DIR = '/home/claude/.claude/cache/model-catalog'
@@ -80,6 +81,82 @@ export class WorkspaceFiles {
       .slice(0, MAX_ENTRIES)
       .map(({ entry, child }) => ({ name: entry.name, posixPath: child, uncPath: toWslUnc(child, this.distro) }))
     return { path: normalized, parent: parentOf(normalized), entries }
+  }
+
+  /** Bounded, breadth-first folder search for fast keyboard navigation in the cwd picker. */
+  async searchFolders(rawQuery, { root = ALLOWED_HOME, limit = 30 } = {}) {
+    const query = String(rawQuery ?? '').trim().toLowerCase()
+    const normalizedRoot = normalizePosix(root || ALLOWED_HOME) || ALLOWED_HOME
+    if (!isSafeCwd(normalizedRoot)) {
+      throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
+    }
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 30, 60))
+    if (!query) return { root: normalizedRoot, results: [], truncated: false, scanned: 0 }
+
+    const startedAt = Date.now()
+    const maxDepth = 5
+    const maxScanned = 1800
+    const timeBudgetMs = 1400
+    const queue = [{ dir: normalizedRoot, depth: 0 }]
+    const results = []
+    let scanned = 0
+    let truncated = false
+
+    while (queue.length) {
+      if (Date.now() - startedAt > timeBudgetMs || scanned >= maxScanned) {
+        truncated = true
+        break
+      }
+      const { dir, depth } = queue.shift()
+      let dirents
+      try {
+        dirents = await fsp.readdir(toWslUnc(dir, this.distro), { withFileTypes: true })
+      } catch {
+        continue
+      }
+      scanned += 1
+      const dirs = dirents
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !SKIP_SEARCH_NAMES.has(entry.name))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .slice(0, 250)
+      for (const entry of dirs) {
+        const child = dir === '/' ? `/${entry.name}` : `${dir}/${entry.name}`
+        if (isBlockedPosix(child)) continue
+        const lower = entry.name.toLowerCase()
+        const index = lower.indexOf(query)
+        if (index >= 0) {
+          const rootDepth = normalizedRoot === '/' ? 0 : normalizedRoot.split('/').length
+          const depthDelta = child.split('/').length - rootDepth - 1
+          const score =
+            lower === query
+              ? 1000
+              : lower.startsWith(query)
+                ? 700 - Math.min(lower.length - query.length, 50)
+                : 500 - Math.min(index, 60) - Math.max(depthDelta, 0) * 8
+          results.push({
+            name: entry.name,
+            posixPath: child,
+            uncPath: toWslUnc(child, this.distro),
+            score,
+            depth: Math.max(depthDelta, 0),
+          })
+        }
+        if (depth + 1 < maxDepth && dirs.length <= 200) queue.push({ dir: child, depth: depth + 1 })
+      }
+    }
+
+    results.sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.posixPath.length - b.posixPath.length ||
+        a.posixPath.localeCompare(b.posixPath),
+    )
+    return {
+      root: normalizedRoot,
+      results: results.slice(0, safeLimit).map(({ score, ...rest }) => rest),
+      truncated: truncated || results.length > safeLimit,
+      scanned,
+    }
   }
 
   /** Create a new folder in any writable WSL directory (never root). */

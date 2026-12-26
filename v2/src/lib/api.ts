@@ -93,6 +93,15 @@ export const api = {
     }),
   workspaces: () => request<{ ok: boolean; projects: WorkspaceProject[]; root: string; defaultCwd: string }>('/api/files/workspaces'),
   folders: (path: string) => request<{ ok: boolean } & FolderListing>(`/api/files/folders?path=${encodeURIComponent(path)}`),
+  searchFolders: (query: string, root: string, limit = 30) =>
+    request<{
+      ok: boolean
+      root: string
+      results: Array<FolderEntry & { depth?: number }>
+      truncated: boolean
+    }>(
+      `/api/files/folders/search?q=${encodeURIComponent(query)}&root=${encodeURIComponent(root)}&limit=${limit}`,
+    ),
   createFolder: (parent: string, name: string) =>
     request<{ ok: boolean } & FolderEntry & { parent: string }>('/api/files/mkdir', {
       method: 'POST',

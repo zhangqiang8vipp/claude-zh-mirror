@@ -162,7 +162,7 @@ export function WslFolderTree({
         const instance = tree.getItemInstance(focusPath)
         if (instance) {
           instance.select?.()
-          void instance.scrollTo?.({ block: 'nearest' })
+          void instance.scrollTo?.({ block: 'center' })
         }
       } catch {
         // item may not be loaded yet; expanded state will load it

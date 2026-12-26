@@ -1,16 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Asterisk,
   Check,
   ChevronDown,
   FilePenLine,
   ListTree,
+  Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
   Sparkles,
   Workflow,
+  X,
   Zap,
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
@@ -26,6 +28,7 @@ import {
   type ModelOption,
 } from '../lib/agent-options'
 import { cn } from '../lib/utils'
+import { type TypeaheadItem, useTypeahead } from '../lib/useTypeahead'
 import { useWorkbench } from '../store/useWorkbench'
 import type { ClaudeModelInfo, EffortLevel, PermissionMode } from '../types'
 
@@ -37,6 +40,50 @@ const PERMISSION_ICONS = {
   dontAsk: ShieldOff,
   bypassPermissions: ShieldAlert,
 } as const
+
+type PermissionOption = (typeof PERMISSION_OPTIONS)[number]
+
+function useCenteredActive(open: boolean, searching: boolean, activeId: string | undefined) {
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>())
+  useEffect(() => {
+    if (!open || !searching || !activeId) return
+    const element = itemRefs.current.get(activeId)
+    element?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [open, searching, activeId])
+  return itemRefs
+}
+
+function PickerSearchBox({
+  query,
+  setQuery,
+  placeholder,
+  ariaLabel,
+}: {
+  query: string
+  setQuery: (value: string) => void
+  placeholder: string
+  ariaLabel: string
+}) {
+  return (
+    <div className="picker-search">
+      <Search size={12} />
+      <input
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        spellCheck={false}
+      />
+      {query ? (
+        <button type="button" className="picker-search-clear" onClick={() => setQuery('')} aria-label="清除搜索">
+          <X size={11} />
+        </button>
+      ) : (
+        <span className="picker-search-hint">直接输入搜索</span>
+      )}
+    </div>
+  )
+}
 
 export function PermissionPicker({
   value,
@@ -50,6 +97,28 @@ export function PermissionPicker({
   const [open, setOpen] = useState(false)
   const current = permissionOption(value)
   const Icon = PERMISSION_ICONS[current.value]
+  const items = useMemo<Array<TypeaheadItem & { option: PermissionOption }>>(
+    () =>
+      PERMISSION_OPTIONS.map((option) => ({
+        id: option.value,
+        label: option.label,
+        hint: option.hint,
+        keywords: option.value,
+        option,
+      })),
+    [],
+  )
+  const typeahead = useTypeahead({
+    open,
+    items,
+    onChoose: (item) => {
+      onChange(item.option.value)
+      setOpen(false)
+    },
+  })
+  const searching = typeahead.query.trim().length > 0
+  const itemRefs = useCenteredActive(open, searching, typeahead.activeItem?.id)
+  const shown = searching ? typeahead.matches : items
 
   return (
     <PickerShell
@@ -73,31 +142,52 @@ export function PermissionPicker({
         <span>权限模式</span>
         <span className="picker-head-hint">Claude Code · 原版权限</span>
       </div>
+      <PickerSearchBox
+        query={typeahead.query}
+        setQuery={typeahead.setQuery}
+        placeholder="搜索权限模式…"
+        ariaLabel="搜索权限模式"
+      />
       <div className="picker-list">
-        {PERMISSION_OPTIONS.map((option) => {
-          const OptionIcon = PERMISSION_ICONS[option.value]
-          const active = option.value === value
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={cn('picker-item', active && 'is-selected', option.danger && 'is-danger')}
-              onClick={() => {
-                onChange(option.value)
-                setOpen(false)
-              }}
-            >
-              <span className="picker-icon">
-                <OptionIcon size={15} />
-              </span>
-              <span className="picker-copy">
-                <span className="picker-title">{option.label}</span>
-                <span className="picker-desc">{option.hint}</span>
-              </span>
-              {active && <Check size={14} className="picker-check" />}
-            </button>
-          )
-        })}
+        {shown.length === 0 ? (
+          <div className="picker-empty">没有匹配的权限模式</div>
+        ) : (
+          shown.map((item, index) => {
+            const option = item.option
+            const OptionIcon = PERMISSION_ICONS[option.value]
+            const selected = option.value === value
+            const active = searching && index === typeahead.activeIndex
+            return (
+              <button
+                key={option.value}
+                type="button"
+                ref={(element) => {
+                  if (element) itemRefs.current.set(item.id, element)
+                  else itemRefs.current.delete(item.id)
+                }}
+                className={cn(
+                  'picker-item',
+                  selected && 'is-selected',
+                  active && 'is-active',
+                  option.danger && 'is-danger',
+                )}
+                onClick={() => {
+                  onChange(option.value)
+                  setOpen(false)
+                }}
+              >
+                <span className="picker-icon">
+                  <OptionIcon size={15} />
+                </span>
+                <span className="picker-copy">
+                  <span className="picker-title">{option.label}</span>
+                  <span className="picker-desc">{option.hint}</span>
+                </span>
+                {selected && <Check size={14} className="picker-check" />}
+              </button>
+            )
+          })
+        )}
       </div>
       <div className="picker-foot-note">切换后立即作用于当前会话，并沿用到后续新会话。</div>
     </PickerShell>
@@ -132,7 +222,7 @@ export function ModelPicker({
   onUltracodeChange: (ultracode: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
-  const choices = buildModelChoices(models)
+  const choices = useMemo(() => buildModelChoices(models), [models])
   const defaultChoice = choices[0]
   const currentChoices = choices.filter((option) => option.value && option.section === 'main')
   const legacyChoices = choices.filter((option) => option.value && option.section !== 'main')
@@ -147,20 +237,49 @@ export function ModelPicker({
       onFastModeChange(false)
     }
     if (option.value && option.efforts?.length && !option.efforts.includes(effort)) {
-      const next = option.defaultEffort && option.efforts.includes(option.defaultEffort)
-        ? option.defaultEffort
-        : option.efforts[0]
+      const next =
+        option.defaultEffort && option.efforts.includes(option.defaultEffort)
+          ? option.defaultEffort
+          : option.efforts[0]
       if (next) onEffortChange(next)
     }
   }
 
+  const items = useMemo<Array<TypeaheadItem & { option: ModelOption }>>(
+    () =>
+      choices.map((option) => ({
+        id: option.value || '__default__',
+        label: option.label,
+        hint: option.hint,
+        keywords: `${option.value || 'default'} ${option.badge || ''} ${option.efforts?.join(' ') || ''}`,
+        option,
+      })),
+    [choices],
+  )
+  const typeahead = useTypeahead({
+    open,
+    items,
+    onChoose: (item) => {
+      chooseModel(item.option)
+      typeahead.setQuery('')
+    },
+  })
+  const searching = typeahead.query.trim().length > 0
+  const itemRefs = useCenteredActive(open, searching, typeahead.activeItem?.id)
+
   function renderOption(option: ModelOption) {
-    const active = option.value ? option.value === selectedValue : !model
+    const id = option.value || '__default__'
+    const selected = option.value ? option.value === selectedValue : !model
+    const active = searching && typeahead.activeItem?.id === id
     return (
       <button
-        key={option.value || 'default'}
+        key={id}
         type="button"
-        className={cn('picker-item', active && 'is-selected')}
+        ref={(element) => {
+          if (element) itemRefs.current.set(id, element)
+          else itemRefs.current.delete(id)
+        }}
+        className={cn('picker-item', selected && 'is-selected', active && 'is-active')}
         onClick={() => chooseModel(option)}
       >
         <span className="picker-icon picker-icon-model">
@@ -173,7 +292,7 @@ export function ModelPicker({
           </span>
           <span className="picker-desc">{option.hint}</span>
         </span>
-        {active && <Check size={14} className="picker-check" />}
+        {selected && <Check size={14} className="picker-check" />}
       </button>
     )
   }
@@ -206,13 +325,32 @@ export function ModelPicker({
           {modelsSource === 'wsl-cli-catalog' ? 'WSL Claude Code 原生目录' : 'Claude Code 模型列表'}
         </span>
       </div>
-      <div className="picker-list model-picker-list">
-        {renderOption(defaultChoice)}
-        {currentChoices.length > 0 && <div className="picker-group-label">当前版本</div>}
-        {currentChoices.map(renderOption)}
-        {legacyChoices.length > 0 && <div className="picker-group-label">更多版本（5.5 / 5.1 / 上一代）</div>}
-        {legacyChoices.map(renderOption)}
-      </div>
+      <PickerSearchBox
+        query={typeahead.query}
+        setQuery={typeahead.setQuery}
+        placeholder="搜索模型…"
+        ariaLabel="搜索模型"
+      />
+      {searching ? (
+        <div className="picker-list model-picker-list">
+          <div className="picker-group-label">搜索结果 · {typeahead.matches.length}</div>
+          {typeahead.matches.length === 0 ? (
+            <div className="picker-empty">没有匹配的模型</div>
+          ) : (
+            typeahead.matches.map((item) => renderOption(item.option))
+          )}
+        </div>
+      ) : (
+        <div className="picker-list model-picker-list">
+          {renderOption(defaultChoice)}
+          {currentChoices.length > 0 && <div className="picker-group-label">当前版本</div>}
+          {currentChoices.map(renderOption)}
+          {legacyChoices.length > 0 && (
+            <div className="picker-group-label">更多版本（5.5 / 5.1 / 上一代）</div>
+          )}
+          {legacyChoices.map(renderOption)}
+        </div>
+      )}
       <div className="effort-panel">
         <div className="effort-head">
           <span>思考强度</span>
@@ -236,15 +374,25 @@ export function ModelPicker({
           role="switch"
           aria-checked={fastMode && fastModeSupported}
           aria-disabled={!fastModeSupported || undefined}
-          className={cn('feature-row fast-row', fastMode && fastModeSupported && 'is-on', !fastModeSupported && 'is-disabled')}
+          className={cn(
+            'feature-row fast-row',
+            fastMode && fastModeSupported && 'is-on',
+            !fastModeSupported && 'is-disabled',
+          )}
           onClick={() => {
             if (!fastModeSupported) {
-              useWorkbench.getState().toast('当前模型不支持 Fast mode，可切换 Fable 5.2 / Opus 5.5 等支持模型', 'info')
+              useWorkbench
+                .getState()
+                .toast('当前模型不支持 Fast mode，可切换 Fable 5.2 / Opus 5.5 等支持模型', 'info')
               return
             }
             onFastModeChange(!fastMode)
           }}
-          title={fastModeSupported ? 'Fast mode：输出更快，用量更多' : 'Fast mode：当前模型不支持（可选 Fable 5.2 / Opus 5.5 等）'}
+          title={
+            fastModeSupported
+              ? 'Fast mode：输出更快，用量更多'
+              : 'Fast mode：当前模型不支持（可选 Fable 5.2 / Opus 5.5 等）'
+          }
         >
           <span className="feature-row-icon">
             <Zap size={16} />

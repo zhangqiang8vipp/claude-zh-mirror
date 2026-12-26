@@ -75,6 +75,11 @@ while true; do
   if ! pgrep -x tint2 >/dev/null 2>&1; then
     tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
   fi
-  /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret --force-renderer-accessibility >/tmp/claude-desktop99.log 2>&1 || true
+  # Launch Claude only when the main process is not running. Re-running the
+  # single-instance binary while it is alive steals focus back to Claude every
+  # loop iteration and makes the :99 window switcher appear broken.
+  if ! pgrep -u "$(id -u)" -f '^/usr/lib/claude-desktop/claude-desktop --disable-gpu' >/dev/null 2>&1; then
+    /usr/bin/claude-desktop --disable-gpu --password-store=gnome-libsecret --force-renderer-accessibility >>/tmp/claude-desktop99.log 2>&1 || true
+  fi
   sleep 1.2
 done

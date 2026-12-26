@@ -50,7 +50,9 @@ export class WorkbenchStore {
       const parsed = JSON.parse(raw)
       if (parsed && parsed.version === STATE_VERSION) {
         this.state.settings = normalizeSettings({ ...DEFAULT_SETTINGS, ...(parsed.settings || {}) })
-        this.state.sessions = Array.isArray(parsed.sessions) ? parsed.sessions.map(normalizeSession) : []
+        this.state.sessions = Array.isArray(parsed.sessions)
+          ? parsed.sessions.map(normalizeSession).filter((session) => hasConversation(session) || session.status === 'running')
+          : []
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('[store] failed to read state:', error.message)
@@ -88,6 +90,7 @@ export class WorkbenchStore {
 
   listSessions() {
     return [...this.state.sessions]
+      .filter((session) => hasConversation(session))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .map((session) => summarizeSession(session))
   }
@@ -115,6 +118,8 @@ export class WorkbenchStore {
       status: 'idle',
       messages: [],
     }
+    // Discard unreachable blank drafts so they never crowd real sessions out of MAX_SESSIONS.
+    this.state.sessions = this.state.sessions.filter((item) => hasConversation(item) || item.status === 'running')
     this.state.sessions.unshift(session)
     if (this.state.sessions.length > MAX_SESSIONS) {
       this.state.sessions.splice(MAX_SESSIONS)
@@ -167,6 +172,12 @@ export class WorkbenchStore {
     await this.saveChain
     return this
   }
+}
+
+export function hasConversation(session) {
+  if (!session || !Array.isArray(session.messages)) return false
+  // A created-but-unspoken draft is not a real session yet.
+  return session.messages.some((message) => message && message.role === 'user')
 }
 
 export function summarizeSession(session) {

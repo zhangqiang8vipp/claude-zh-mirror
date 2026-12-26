@@ -419,6 +419,7 @@ test('server enriches models with SDK Fast mode support and forwards fastMode pe
     assert.equal(res.status, 201)
     const inheritedId = res.data.session.id
     assert.equal(res.data.session.fastMode, true)
+    app.store.getSession(inheritedId).messages.push({ id: 'm-inherited', role: 'user', createdAt: Date.now(), textZh: 'Hello', textEn: 'Hello' })
 
     res = await request('/api/sessions', { method: 'POST', body: JSON.stringify({ cwd: '/tmp', model: 'claude-fable-5-2', fastMode: false }) })
     assert.equal(res.status, 201)
@@ -432,6 +433,11 @@ test('server enriches models with SDK Fast mode support and forwards fastMode pe
     assert.equal(res.data.session.fastMode, true)
     res = await request('/api/sessions')
     assert.equal(res.data.sessions.find((session) => session.id === inheritedId).fastMode, true)
+    assert.equal(res.data.sessions.some((session) => session.id === offId), false)
+
+    // A blank draft becomes a real session once its first user message exists.
+    app.store.getSession(offId).messages.push({ id: 'm-off', role: 'user', createdAt: Date.now(), textZh: 'Hello', textEn: 'Hello' })
+    res = await request('/api/sessions')
     assert.equal(res.data.sessions.find((session) => session.id === offId).fastMode, true)
 
     res = await request(`/api/sessions/${offId}/messages`, { method: 'POST', body: JSON.stringify({ text: 'Hello' }) })

@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   CircleAlert,
+  CircleStop,
   Copy,
   CornerDownRight,
   FileText,
@@ -10,7 +11,6 @@ import {
   Languages,
   LoaderCircle,
   RotateCcw,
-  Square,
   X,
 } from 'lucide-react'
 import type { AssistantMessage, DisplayMode, RewindFilesResult, ToolCall, UserMessage } from '../types'
@@ -257,7 +257,7 @@ function AssistantMessageView({
           <span className="assistant-name">Claude</span>
           {message.status === 'cancelled' && (
             <span className="assistant-state assistant-state-muted">
-              <Square size={11} /> 已停止
+              <CircleStop size={12} /> 已停止
             </span>
           )}
           {message.status === 'error' && (

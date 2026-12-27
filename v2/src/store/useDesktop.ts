@@ -1451,6 +1451,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
           engine?: string
           elapsedMs?: number
           pending?: number
+          unchanged?: boolean
           items?: DesktopLiveOcrItem[]
         }>(
           '/api/desktop/action/live-ocr',
@@ -1470,15 +1471,55 @@ export const useDesktop = create<DesktopState>((set, get) => {
           }))
           return
         }
+        const prev = get().liveOcr
+        const nextPending = typeof data.pending === 'number' ? data.pending : 0
+        if (
+          data.unchanged === true &&
+          nextPending === 0 &&
+          prev.error === null &&
+          prev.pending === 0 &&
+          prev.items.length > 0
+        ) {
+          // Keep existing overlay array reference intact to avoid idle DOM churn/flicker.
+          return
+        }
+        const nextItems = Array.isArray(data.items) ? data.items : []
+        const nextWidth = typeof data.width === 'number' && data.width > 0 ? data.width : frame.width || 1600
+        const nextHeight = typeof data.height === 'number' && data.height > 0 ? data.height : frame.height || 900
+        const nextEngine = typeof data.engine === 'string' ? data.engine : 'ppocrv6'
+        const itemsIdentical =
+          prev.items.length === nextItems.length &&
+          prev.items.every((a, i) => {
+            const b = nextItems[i]
+            return (
+              b &&
+              a.id === b.id &&
+              a.zh === b.zh &&
+              a.x0 === b.x0 &&
+              a.y0 === b.y0 &&
+              a.x1 === b.x1 &&
+              a.y1 === b.y1
+            )
+          })
+        if (
+          itemsIdentical &&
+          prev.error === null &&
+          prev.pending === nextPending &&
+          prev.width === nextWidth &&
+          prev.height === nextHeight &&
+          prev.engine === nextEngine
+        ) {
+          return
+        }
         set({
           liveOcr: {
-            width: typeof data.width === 'number' && data.width > 0 ? data.width : frame.width || 1600,
-            height: typeof data.height === 'number' && data.height > 0 ? data.height : frame.height || 900,
-            engine: typeof data.engine === 'string' ? data.engine : 'ppocrv6',
+            width: nextWidth,
+            height: nextHeight,
+            engine: nextEngine,
             elapsedMs: typeof data.elapsedMs === 'number' ? data.elapsedMs : 0,
-            pending: typeof data.pending === 'number' ? data.pending : 0,
+            pending: nextPending,
             error: null,
-            items: Array.isArray(data.items) ? data.items : [],
+            items: itemsIdentical ? prev.items : nextItems,
           },
         })
       } catch (error) {

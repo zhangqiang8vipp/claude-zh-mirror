@@ -252,27 +252,34 @@ function DesktopLiveOcrOverlay({
         className="desktop-live-ocr-overlay"
         style={{ left, top, width: fittedW, height: fittedH }}
       >
-        {liveOcr.items.map((item, idx) => {
-          const boxW = Math.max(12, item.x1 - item.x0)
-          const boxH = Math.max(8, item.y1 - item.y0)
-          const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
-          return (
-            <div
-              key={`${idx}:${item.x0}:${item.y0}`}
-              className="desktop-live-ocr-item"
-              style={{
-                left: `${(item.x0 / frameW) * 100}%`,
-                top: `${(item.y0 / frameH) * 100}%`,
-                minWidth: `${(boxW / frameW) * 100}%`,
-                maxWidth: '96%',
-                height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
-                fontSize: `${fontPx}px`,
-              }}
-            >
-              <span>{item.zh}</span>
-            </div>
-          )
-        })}
+        {(() => {
+          const fallbackKeys = new Map<string, number>()
+          return liveOcr.items.map((item) => {
+            const baseKey = item.id || `${Math.round(item.x0 / 8)}:${Math.round(item.y0 / 6)}:${item.text}`
+            const dup = fallbackKeys.get(baseKey) || 0
+            fallbackKeys.set(baseKey, dup + 1)
+            const key = dup > 0 ? `${baseKey}#${dup}` : baseKey
+            const boxW = Math.max(12, item.x1 - item.x0)
+            const boxH = Math.max(8, item.y1 - item.y0)
+            const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
+            return (
+              <div
+                key={key}
+                className="desktop-live-ocr-item"
+                style={{
+                  left: `${(item.x0 / frameW) * 100}%`,
+                  top: `${(item.y0 / frameH) * 100}%`,
+                  minWidth: `${(boxW / frameW) * 100}%`,
+                  maxWidth: '96%',
+                  height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
+                  fontSize: `${fontPx}px`,
+                }}
+              >
+                <span>{item.zh}</span>
+              </div>
+            )
+          })
+        })()}
       </div>
       <div className="desktop-live-ocr-badge">
         <span className="runtime-dot is-ok" />

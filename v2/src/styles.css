@@ -11165,14 +11165,24 @@ body.is-resizing-panels iframe {
   inset: 0;
   z-index: 260;
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: center;
-  padding: min(14vh, 110px) 16px 24px;
+  padding: 24px 16px max(28px, 6vh);
   background: rgba(24, 20, 16, 0.34);
   backdrop-filter: blur(4px);
 }
 .dark .quick-composer-backdrop {
   background: rgba(0, 0, 0, 0.56);
+}
+@keyframes quick-composer-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 .quick-composer-dialog {
   width: min(620px, 100%);
@@ -11184,6 +11194,12 @@ body.is-resizing-panels iframe {
   border: 1px solid var(--border-strong);
   background: var(--bg);
   box-shadow: 0 22px 64px rgba(32, 24, 16, 0.24);
+  animation: quick-composer-rise 160ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-composer-dialog {
+    animation: none;
+  }
 }
 .dark .quick-composer-dialog {
   box-shadow: 0 24px 72px rgba(0, 0, 0, 0.62);

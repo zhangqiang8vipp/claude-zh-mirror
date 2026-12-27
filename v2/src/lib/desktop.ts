@@ -92,6 +92,7 @@ export interface DesktopAiTopic {
 }
 
 export interface DesktopLiveOcrItem {
+  id?: string
   text: string
   zh: string
   x0: number

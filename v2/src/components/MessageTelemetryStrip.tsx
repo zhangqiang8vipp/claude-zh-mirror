@@ -386,7 +386,13 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
           ev.type === 'sdk.status'
             ? ev.compactError
               ? `上下文压缩失败：${String(ev.compactError)}`
-              : '正在压缩上下文…'
+              : message.status === 'cancelled'
+                ? '上下文压缩已中断'
+                : message.status === 'error'
+                  ? '上下文压缩未完成'
+                  : message.status === 'completed'
+                    ? '已执行上下文压缩'
+                    : '正在压缩上下文…'
             : ev.type === 'conversation.reset'
               ? `会话已重置（${String(ev.reason || 'clear')}）`
               : ev.type === 'mirror.error'

@@ -645,41 +645,76 @@ export class WorkspaceFiles {
     return stdout
   }
 
-  /** Read-only working tree summary + unified diff via WSL git (never writes to the workspace). */
+  /** Read-only working tree summary + unified diff via a single WSL git invocation (never writes to the workspace). */
   async gitDiff(rawCwd, { scope = 'all', skipStatus = false } = {}) {
     const cwd = normalizePosix(rawCwd)
     if (!cwd || !isSafeCwd(cwd)) {
       throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
     }
     const mode = ['all', 'staged', 'unstaged'].includes(scope) ? scope : 'all'
+    const script = [
+      'if ! top=$(git -C "$1" --no-pager rev-parse --show-toplevel 2>&1); then',
+      '  case "$top" in',
+      '    *"not a git repository"*) printf "NOT_REPO\\n"; exit 0 ;;',
+      '    *) printf "%s\\n" "$top" >&2; exit 1 ;;',
+      '  esac',
+      'fi',
+      'printf "%s\\n" "$top"',
+      'printf "\\036__CZH_D1__\\036\\n"',
+      'if [ "$3" != "1" ]; then',
+      '  git -C "$top" --no-pager rev-parse --abbrev-ref HEAD 2>/dev/null || true',
+      'fi',
+      'printf "\\036__CZH_D2__\\036\\n"',
+      'if [ "$3" != "1" ]; then',
+      '  git -C "$top" --no-pager status --short --untracked-files=normal',
+      'fi',
+      'printf "\\036__CZH_D3__\\036\\n"',
+      'if [ "$2" = "staged" ]; then',
+      '  git -C "$top" --no-pager diff --no-color --cached --',
+      'elif [ "$2" = "unstaged" ]; then',
+      '  git -C "$top" --no-pager diff --no-color --',
+      'else',
+      '  git -C "$top" --no-pager diff --no-color HEAD -- 2>/dev/null || git -C "$top" --no-pager diff --no-color -- 2>/dev/null || true',
+      'fi',
+    ].join('\n')
     try {
-      const toplevel = (await this._git(cwd, ['rev-parse', '--show-toplevel'])).trim()
+      const { stdout } = await execFileAsync(
+        'wsl.exe',
+        ['-d', this.distro, '--exec', '/bin/sh', '-c', script, '_', cwd, mode, skipStatus ? '1' : '0'],
+        {
+          timeout: 15_000,
+          maxBuffer: 2 * 1024 * 1024,
+          windowsHide: true,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER']
+              .filter(Boolean)
+              .join(':'),
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_OPTIONAL_LOCKS: '0',
+            GIT_PAGER: 'cat',
+          },
+        },
+      )
+      const d1 = stdout.indexOf('\x1e__CZH_D1__\x1e\n')
+      if (d1 < 0) {
+        return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }
+      }
+      const toplevel = stdout.slice(0, d1).trim()
       if (!toplevel || !isSafeCwd(toplevel)) {
         return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }
       }
-      const [branchRaw, statusRaw] = skipStatus
-        ? ['', '']
-        : await Promise.all([
-            this._git(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => ''),
-            this._git(toplevel, ['status', '--short', '--untracked-files=normal']),
-          ])
+      const d1End = d1 + '\x1e__CZH_D1__\x1e\n'.length
+      const d2 = stdout.indexOf('\x1e__CZH_D2__\x1e\n', d1End)
+      const d2End = d2 + '\x1e__CZH_D2__\x1e\n'.length
+      const d3 = stdout.indexOf('\x1e__CZH_D3__\x1e\n', d2End)
+      const d3End = d3 + '\x1e__CZH_D3__\x1e\n'.length
+      const branchRaw = d2 >= 0 ? stdout.slice(d1End, d2) : ''
+      const statusRaw = d2 >= 0 && d3 >= 0 ? stdout.slice(d2End, d3) : ''
+      let diff = d3 >= 0 ? stdout.slice(d3End) : ''
       const statusLines = statusRaw.split(/\r?\n/).filter(Boolean).slice(0, 400)
       const untracked = statusLines.filter((line) => line.startsWith('??')).map((line) => line.slice(3)).slice(0, 100)
-      let diffArgs
-      if (mode === 'staged') diffArgs = ['diff', '--no-color', '--cached', '--']
-      else if (mode === 'unstaged') diffArgs = ['diff', '--no-color', '--']
-      else diffArgs = ['diff', '--no-color', 'HEAD', '--']
-      let diff = ''
-      try {
-        diff = await this._git(toplevel, diffArgs)
-      } catch (error) {
-        if (mode === 'all') {
-          // Unborn HEAD (repo without commits): compare index + worktree against the empty tree.
-          diff = await this._git(toplevel, ['diff', '--no-color', '--']).catch(() => '')
-        } else {
-          throw error
-        }
-      }
       let truncated = false
       if (Buffer.byteLength(diff, 'utf8') > MAX_GIT_DIFF_BYTES) {
         diff = Buffer.from(diff, 'utf8').subarray(0, MAX_GIT_DIFF_BYTES).toString('utf8')

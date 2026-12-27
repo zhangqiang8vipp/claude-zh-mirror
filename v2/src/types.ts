@@ -243,6 +243,8 @@ export interface ContextUsageSummary {
   totalTokens?: number
   maxTokens?: number
   rawMaxTokens?: number
+  autoCompactWindow?: number | null
+  clamped?: boolean
   percentage?: number
   model?: string
 }
@@ -275,7 +277,9 @@ export interface QuotaExtraUsage {
 
 export interface PlanQuotaSnapshot {
   updatedAt: number
+  responseAt?: number | null
   source: 'sdk-usage' | 'usage-report' | 'rate-limit-event' | string
+  accountKey?: string | null
   subscriptionType: string | null
   rateLimitsAvailable: boolean
   windows: QuotaWindow[]
@@ -624,6 +628,8 @@ export interface SlashCommandsResponse {
   source?: string
   cached?: boolean
   commands: SlashCommandInfo[]
+  fastModeModelIds?: string[]
+  quota?: PlanQuotaSnapshot | null
   error?: string
 }
 

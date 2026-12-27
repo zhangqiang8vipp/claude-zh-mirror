@@ -33,7 +33,33 @@ export class ApiError extends Error {
   }
 }
 
+const gitReadInflight = new Map<string, Promise<unknown>>()
+const gitReadRecent = new Map<string, { at: number; value: unknown }>()
+const GIT_READ_DEDUP_MS = 800
+
+function dedupedGitGet<T>(url: string): Promise<T> {
+  const inflight = gitReadInflight.get(url)
+  if (inflight) return inflight as Promise<T>
+  const cached = gitReadRecent.get(url)
+  if (cached && Date.now() - cached.at < GIT_READ_DEDUP_MS) {
+    return Promise.resolve(cached.value as T)
+  }
+  const promise = request<T>(url)
+    .then((value) => {
+      gitReadRecent.set(url, { at: Date.now(), value })
+      return value
+    })
+    .finally(() => {
+      gitReadInflight.delete(url)
+    })
+  gitReadInflight.set(url, promise)
+  return promise
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  if (init?.method === 'POST' && url.startsWith('/api/git/')) {
+    gitReadRecent.clear()
+  }
   let response: Response
   try {
     response = await fetch(url, {
@@ -64,9 +90,19 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: (force = false) => request<Health>(`/api/health${force ? '?force=1' : ''}`),
-  claudeModels: () => request<ModelCatalogResponse>('/api/claude/models'),
+  claudeModels: (cachedOnly = false) => request<ModelCatalogResponse>(`/api/claude/models${cachedOnly ? '?cachedOnly=1' : ''}`),
   claudeCommands: (cwd: string, refresh = false) =>
     request<SlashCommandsResponse>(`/api/claude/commands?cwd=${encodeURIComponent(cwd)}${refresh ? '&refresh=1' : ''}`),
+  claudeAuthStatus: () =>
+    request<{
+      ok: boolean
+      loggedIn: boolean
+      authMethod?: string | null
+      apiProvider?: string | null
+      subscriptionType?: string | null
+      email?: string | null
+      error?: string
+    }>('/api/claude/auth-status'),
   claudeSessions: (params: { dir?: string; limit?: number; offset?: number } = {}) => {
     const search = new URLSearchParams()
     if (params.dir) search.set('dir', params.dir)
@@ -178,13 +214,14 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/dialogs/${encodeURIComponent(requestId)}`,
       { method: 'POST', body: JSON.stringify(decision) },
     ),
-  contextUsage: (sessionId: string, detail: 'summary' | 'full' = 'summary') =>
-    request<{ ok: boolean; usage: import('../types').ContextUsageSummary | null; error?: string }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/context-usage?detail=${detail}`,
+  contextUsage: (sessionId: string, detail: 'summary' | 'full' = 'summary', live = false) =>
+    request<{ ok: boolean; usage: import('../types').ContextUsageSummary | null; cached?: boolean; error?: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/context-usage?detail=${detail}${live ? '&live=1' : ''}`,
     ),
-  quota: (opts: { refresh?: boolean; sessionId?: string } = {}) => {
+  quota: (opts: { refresh?: boolean; reason?: 'passive' | 'popover'; sessionId?: string } = {}) => {
     const q = new URLSearchParams()
     if (opts.refresh) q.set('refresh', '1')
+    else if (opts.reason) q.set('reason', opts.reason)
     if (opts.sessionId) q.set('sessionId', opts.sessionId)
     const qs = q.toString()
     return request<{
@@ -192,6 +229,8 @@ export const api = {
       quota: import('../types').PlanQuotaSnapshot | null
       cached?: boolean
       stale?: boolean
+      expired?: boolean
+      backoffUntil?: number | null
       error?: string
     }>(`/api/quota${qs ? `?${qs}` : ''}`)
   },
@@ -311,13 +350,13 @@ export const api = {
     if (params.scope) search.set('scope', params.scope)
     if (params.skipStatus) search.set('skipStatus', '1')
     const qs = search.toString()
-    return request<GitDiffResult>(`/api/files/git-diff${qs ? `?${qs}` : ''}`)
+    return dedupedGitGet<GitDiffResult>(`/api/files/git-diff${qs ? `?${qs}` : ''}`)
   },
   gitStatus: (params: { path?: string; sessionId?: string } = {}) => {
     const search = new URLSearchParams()
     if (params.path) search.set('path', params.path)
     if (params.sessionId) search.set('sessionId', params.sessionId)
-    return request<{ ok: boolean } & GitStatusResult>(`/api/git/status?${search.toString()}`)
+    return dedupedGitGet<{ ok: boolean } & GitStatusResult>(`/api/git/status?${search.toString()}`)
   },
   gitInit: (path: string) =>
     request<{ ok: boolean } & GitStatusResult>('/api/git/init', {

@@ -80,15 +80,42 @@ export function SidebarRuntimeCard() {
         desktopAutoStartAttempted = true
       }
     })()
+
+    // Single smart bridge poll (25s when healthy, 8s while degraded) + 30s passive WSL poll.
+    let lastFocusRefresh = Date.now()
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return
+      const now = Date.now()
+      if (now - lastFocusRefresh < 3000) return
+      lastFocusRefresh = now
+      void refreshBridgeStatus()
+      void refreshWslStatus()
+    }
     const bridgeTimer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refreshBridgeStatus()
-    }, 6000)
+      if (document.visibilityState === 'hidden') return
+      const { bridge: b } = useDesktop.getState()
+      if (b.starting) return
+      const healthy = b.ready && b.vncOk && b.sseOk && b.controlOk
+      if (healthy) void refreshBridgeStatus()
+    }, 25_000)
+    const bridgeRetryTimer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      const { bridge: b } = useDesktop.getState()
+      if (b.starting) return
+      const healthy = b.ready && b.vncOk && b.sseOk && b.controlOk
+      if (!healthy) void refreshBridgeStatus()
+    }, 8_000)
     const wslTimer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') void refreshWslStatus()
-    }, 8000)
+    }, 30_000)
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
     return () => {
       window.clearInterval(bridgeTimer)
+      window.clearInterval(bridgeRetryTimer)
       window.clearInterval(wslTimer)
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
     }
   }, [refreshBridgeStatus, refreshWslStatus])
 

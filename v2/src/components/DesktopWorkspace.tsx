@@ -460,22 +460,13 @@ export function DesktopTopBar() {
 function useDesktopBridgePolling(active: boolean, bridgeReady: boolean, bridgeVncOk: boolean) {
   useEffect(() => {
     if (!active) return
-    const statusIntervalMs = bridgeReady ? 2500 : 6000
-    const statusTimer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      const state = useDesktop.getState()
-      if (state.bridge.starting) return
-      if (!state.bridge.ready || !state.bridge.vncOk || !state.bridge.sseOk || !state.bridge.controlOk) {
-        void state.refreshBridgeStatus()
-      }
-    }, statusIntervalMs)
+    // Bridge health polling is centralized in SidebarRuntimeCard; keep only light session sync here.
     const sessionsTimer = window.setInterval(() => {
       const state = useDesktop.getState()
       if (!state.bridge.ready || state.sessionsLoading || state.sending || document.visibilityState === 'hidden') return
       void state.refreshSessions({ local: true, silent: true })
-    }, 8000)
+    }, 15_000)
     return () => {
-      window.clearInterval(statusTimer)
       window.clearInterval(sessionsTimer)
     }
   }, [active, bridgeReady, bridgeVncOk])

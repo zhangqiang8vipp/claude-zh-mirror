@@ -63,6 +63,29 @@ const STREAM_ANIMATE: AnimateOptions = {
 const STATIC_CONTROLS = { code: true, table: true, mermaid: true } as const
 const LINK_SAFETY = { enabled: true } as const
 
+function isLocalHostname(hostname: string) {
+  const host = hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost')
+}
+
+function blockRemoteMarkdownImages(url: string, key: string): string {
+  if (key !== 'src') return url
+  const trimmed = String(url || '').trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return trimmed
+  }
+  try {
+    const parsed = new URL(trimmed, window.location.href)
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLocalHostname(parsed.hostname)) {
+      return parsed.href
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
+
 /**
  * Split streaming Markdown into immutable completed top-level blocks plus the active tail.
  * Each completed block stays memoized individually so incremental streaming stays O(1) per frame
@@ -135,6 +158,7 @@ const StaticMarkdownChunk = memo(function StaticMarkdownChunk({
       codeBlockMaxHeight={520}
       tableMaxHeight={420}
       linkSafety={LINK_SAFETY}
+      urlTransform={blockRemoteMarkdownImages}
     >
       {text}
     </Streamdown>
@@ -150,10 +174,6 @@ interface MarkdownViewProps {
   existingPaths?: ReadonlySet<string>
 }
 
-function isLocalHostname(hostname: string) {
-  const host = hostname.toLowerCase()
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost')
-}
 
 export const MarkdownView = memo(function MarkdownView({
   text,
@@ -295,6 +315,7 @@ export const MarkdownView = memo(function MarkdownView({
               codeBlockMaxHeight={520}
               tableMaxHeight={420}
               linkSafety={LINK_SAFETY}
+              urlTransform={blockRemoteMarkdownImages}
             >
               {split.tail}
             </Streamdown>

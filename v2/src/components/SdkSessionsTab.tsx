@@ -33,6 +33,9 @@ import type { ClaudeSessionInfo, ClaudeSessionMessage, ClaudeUsageStats } from '
 import { Tooltip } from './ui/Tooltip'
 import { Checkbox } from './ui/Checkbox'
 
+const USAGE_CACHE_TTL_MS = 60_000
+let usageStatsCache: { at: number; value: ClaudeUsageStats } | null = null
+
 function formatTime(value?: number | string | null) {
   if (!value) return '—'
   const date = new Date(value)
@@ -117,10 +120,15 @@ export function SdkSessionsTab() {
     }
   }, [scopeDir])
 
-  const loadUsage = useCallback(async () => {
+  const loadUsage = useCallback(async (force = false) => {
+    if (!force && usageStatsCache && Date.now() - usageStatsCache.at < USAGE_CACHE_TTL_MS) {
+      setUsage(usageStatsCache.value)
+      return
+    }
     setUsageLoading(true)
     try {
       const res = await api.claudeUsageStats(false)
+      usageStatsCache = { at: Date.now(), value: res.usage }
       setUsage(res.usage)
     } catch {
       setUsage(null)
@@ -370,7 +378,7 @@ export function SdkSessionsTab() {
           </div>
         </div>
         <Tooltip content="刷新用量统计">
-          <button type="button" className="cli-usage-refresh" onClick={() => void loadUsage()} disabled={usageLoading}>
+          <button type="button" className="cli-usage-refresh" onClick={() => void loadUsage(true)} disabled={usageLoading}>
             {usageLoading ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
           </button>
         </Tooltip>

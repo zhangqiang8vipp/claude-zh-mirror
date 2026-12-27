@@ -305,7 +305,7 @@ interface WorkbenchState {
   ) => Promise<void>
   clearSuggestion: (sessionId: string) => void
   refreshContextUsage: (sessionId?: string) => Promise<void>
-  refreshPlanQuota: (force?: boolean) => Promise<void>
+  refreshPlanQuota: (mode?: boolean | 'passive' | 'popover' | 'force') => Promise<void>
   stopTask: (taskId: string) => Promise<void>
   backgroundTasks: (toolUseId?: string) => Promise<void>
   resolveElicitation: (requestId: string, decision: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }) => Promise<boolean>
@@ -413,12 +413,12 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     set({ loading: true, bootError: null })
     try {
       const [health, sessionsRes, workspacesRes, modelsRes] = await Promise.all([
-        api.health(true).catch((error) => {
+        api.health(false).catch((error) => {
           throw error
         }),
         api.sessions(),
         api.workspaces().catch(() => ({ ok: true, projects: [], root: '/home/claude/projects', defaultCwd: '/home/claude' })),
-        api.claudeModels().catch(() => ({ ok: false, source: 'fallback', models: [] as ClaudeModelInfo[] })),
+        api.claudeModels(true).catch(() => ({ ok: false, source: 'fallback', models: [] as ClaudeModelInfo[] })),
       ])
       const settings = health.settings
       applyTheme(settings.theme)
@@ -472,7 +472,27 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     try {
       const res = await api.claudeCommands(targetCwd, refresh)
       if (get().slashCommandsCwd !== targetCwd) return
-      set({ slashCommands: Array.isArray(res.commands) ? res.commands : [], slashCommandsLoading: false, slashCommandsError: null })
+      const patch: Partial<WorkbenchState> = {
+        slashCommands: Array.isArray(res.commands) ? res.commands : [],
+        slashCommandsLoading: false,
+        slashCommandsError: null,
+      }
+      if (Array.isArray(res.fastModeModelIds)) {
+        const fastIds = new Set(res.fastModeModelIds)
+        const currentModels = get().models
+        if (currentModels.length > 0) {
+          patch.models = currentModels.map((model) => ({ ...model, supportsFastMode: fastIds.has(model.id) }))
+        }
+      }
+      if (res.quota && !get().planQuotaLoading) {
+        const currentQuota = get().planQuota
+        const incomingAt = res.quota.responseAt || res.quota.updatedAt || 0
+        const currentAt = currentQuota?.responseAt || currentQuota?.updatedAt || 0
+        if (!currentQuota || incomingAt >= currentAt) {
+          patch.planQuota = res.quota
+        }
+      }
+      set(patch)
     } catch (error) {
       if (get().slashCommandsCwd !== targetCwd) return
       set({
@@ -749,7 +769,6 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   setSdkOpen(open) {
     set({ sdkOpen: open })
-    if (open) void get().loadSdkCapabilities()
   },
 
   setTerminalOpen(open) {
@@ -811,11 +830,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  async refreshPlanQuota(force = false) {
+  async refreshPlanQuota(mode = false) {
     if (get().planQuotaLoading) return
+    const force = mode === true || mode === 'force'
+    const reason = mode === 'popover' ? 'popover' : 'passive'
     set({ planQuotaLoading: true })
     try {
-      const res = await api.quota({ refresh: force, sessionId: get().activeId || undefined })
+      const res = await api.quota({ refresh: force, reason, sessionId: get().activeId || undefined })
       set({
         planQuota: res.quota ?? get().planQuota,
         planQuotaError: res.ok ? null : (res.error || null),
@@ -1207,7 +1228,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         set({ session: { ...current, status } })
         if (status === 'idle' || status === 'error' || status === 'cancelled' || status === 'completed') {
           void get().refreshSessions()
-          if (status === 'completed' || status === 'idle') void get().refreshContextUsage(activeId)
+          if (status === 'completed') void get().refreshContextUsage(activeId)
         }
         return
       }

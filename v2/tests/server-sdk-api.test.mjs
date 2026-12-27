@@ -80,6 +80,7 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
       },
       async setPermissionMode(mode) {
         this.calls.push(['setPermissionMode', mode])
+        return { mode: mode === 'bypassPermissions' ? 'default' : mode }
       },
       async setMaxThinkingTokens(tokens, display) {
         this.calls.push(['setMaxThinkingTokens', tokens, display])
@@ -208,6 +209,14 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
       body: JSON.stringify({ sessionId, action: 'setPermissionMode', args: ['plan'] }),
     })
     assert.equal(res.status, 200)
+    assert.equal(res.data.session.permissionMode, 'plan')
+    // Record the effective mode returned by CLI when policy overrides the requested mode.
+    res = await request('/api/sdk/control', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, action: 'setPermissionMode', args: ['bypassPermissions'] }),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.session.permissionMode, 'manual')
     res = await request('/api/sdk/control', {
       method: 'POST',
       body: JSON.stringify({ sessionId, action: 'setMaxThinkingTokens', args: [2048, 'summarized'] }),
@@ -215,6 +224,7 @@ test('server integrates SDK options, capabilities, live controls and canUseTool 
     assert.equal(res.status, 200)
     assert.deepEqual(activeQuery.calls, [
       ['setPermissionMode', 'plan'],
+      ['setPermissionMode', 'bypassPermissions'],
       ['setMaxThinkingTokens', 2048, 'summarized'],
     ])
 

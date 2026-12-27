@@ -712,6 +712,7 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
             await _web.EnsureCoreWebView2Async(_env);
             _webReady = true;
             var core = _web.CoreWebView2;
+            WebViewIsolation.AttachLoopbackOnlyGuard(core);
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;

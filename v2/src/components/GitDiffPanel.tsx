@@ -71,6 +71,7 @@ export function GitDiffPanel({
   }, [initialTab])
 
   const loadAll = useCallback(async () => {
+    if (!sessionId) return
     setLoading(true)
     setError(null)
     try {

@@ -245,43 +245,65 @@ export const useDesktop = create<DesktopState>((set, get) => {
     replyWatchGeneration += 1
   }
 
-  async function syncGrabModeFromLegacy() {
-    try {
-      const data = await desktopRequest<{ ok?: boolean; mode?: string; replyMode?: string }>(
-        '/api/desktop/action/reply-mode',
-        undefined,
-        10_000,
-      )
-      const mode = data?.mode || data?.replyMode
-      if (!isGrabMode(mode)) return
-      set({ grabMode: mode })
+  let grabModeSyncInflight: Promise<void> | null = null
+  let grabModeSyncedAt = 0
+  let a11yModeSyncInflight: Promise<void> | null = null
+  let a11yModeSyncedAt = 0
+  const LEGACY_MODE_SYNC_DEDUP_MS = 30_000
+
+  function syncGrabModeFromLegacy(force = false): Promise<void> {
+    if (grabModeSyncInflight) return grabModeSyncInflight
+    if (!force && Date.now() - grabModeSyncedAt < LEGACY_MODE_SYNC_DEDUP_MS) return Promise.resolve()
+    grabModeSyncInflight = (async () => {
       try {
-        localStorage.setItem('claude-zh-desktop-grab-mode', mode)
+        const data = await desktopRequest<{ ok?: boolean; mode?: string; replyMode?: string }>(
+          '/api/desktop/action/reply-mode',
+          undefined,
+          10_000,
+        )
+        const mode = data?.mode || data?.replyMode
+        if (!isGrabMode(mode)) return
+        grabModeSyncedAt = Date.now()
+        set({ grabMode: mode })
+        try {
+          localStorage.setItem('claude-zh-desktop-grab-mode', mode)
+        } catch {
+          // ignore persistence failures
+        }
       } catch {
-        // ignore persistence failures
+        // keep the locally persisted selection when the legacy query fails
+      } finally {
+        grabModeSyncInflight = null
       }
-    } catch {
-      // keep the locally persisted selection when the legacy query fails
-    }
+    })()
+    return grabModeSyncInflight
   }
 
-  async function syncA11yModeFromLegacy() {
-    try {
-      const data = await desktopRequest<{ ok?: boolean; enabled?: boolean }>(
-        '/api/desktop/action/a11y-mode',
-        undefined,
-        10_000,
-      )
-      if (typeof data?.enabled !== 'boolean') return
-      set({ a11yEnabled: data.enabled })
+  function syncA11yModeFromLegacy(force = false): Promise<void> {
+    if (a11yModeSyncInflight) return a11yModeSyncInflight
+    if (!force && Date.now() - a11yModeSyncedAt < LEGACY_MODE_SYNC_DEDUP_MS) return Promise.resolve()
+    a11yModeSyncInflight = (async () => {
       try {
-        localStorage.setItem(A11Y_ENABLED_KEY, data.enabled ? '1' : '0')
+        const data = await desktopRequest<{ ok?: boolean; enabled?: boolean }>(
+          '/api/desktop/action/a11y-mode',
+          undefined,
+          10_000,
+        )
+        if (typeof data?.enabled !== 'boolean') return
+        a11yModeSyncedAt = Date.now()
+        set({ a11yEnabled: data.enabled })
+        try {
+          localStorage.setItem(A11Y_ENABLED_KEY, data.enabled ? '1' : '0')
+        } catch {
+          // ignore persistence failures
+        }
       } catch {
-        // ignore persistence failures
+        // keep locally persisted toggle on transient error
+      } finally {
+        a11yModeSyncInflight = null
       }
-    } catch {
-      // keep locally persisted toggle on transient error
-    }
+    })()
+    return a11yModeSyncInflight
   }
 
   /**

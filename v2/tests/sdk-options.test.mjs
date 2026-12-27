@@ -94,3 +94,13 @@ test('builds SDK extras and registers observer hooks that never block the CLI', 
 test('missing sdk options resolve to the control defaults', () => {
   assert.deepEqual(normalizeSdkOptions(undefined), SDK_CONTROL_DEFAULTS)
 })
+
+test('validates extraArgs strictly and blocks workbench-managed CLI flags', () => {
+  const normalized = normalizeSdkOptions({ extraArgs: { 'max-retries': '2', 'no-color': null } })
+  assert.deepEqual(normalized.extraArgs, { 'max-retries': '2', 'no-color': null })
+  assert.throws(() => normalizeSdkOptions({ extraArgs: ['--bad'] }), /extraArgs/)
+  assert.throws(() => normalizeSdkOptions({ extraArgs: { '--leading-dash': null } }), /invalid CLI flag/)
+  assert.throws(() => normalizeSdkOptions({ extraArgs: { model: 'haiku' } }), /managed by the workbench/)
+  assert.throws(() => normalizeSdkOptions({ extraArgs: { 'dangerously-skip-permissions': null } }), /managed by the workbench/)
+  assert.throws(() => normalizeSdkOptions({ extraArgs: { ok: 'a\0b' } }), /NUL/)
+})

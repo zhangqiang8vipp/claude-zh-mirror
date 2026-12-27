@@ -38,6 +38,76 @@ static class LinkOpener
     }
 }
 
+/// <summary>
+/// Hardens every WebView2 instance in the shell so neither page subresources nor Edge/Chromium
+/// background services (telemetry, SmartScreen, updates, DoH, WebRTC) send traffic off Windows.
+/// Only loopback origins (127.0.0.1 / localhost / ::1) and non-network schemes (data/blob/about) are permitted.
+/// </summary>
+static class WebViewIsolation
+{
+    private const string BrowserArgs =
+        "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE ::1\" " +
+        "--proxy-server=http://127.0.0.1:1 " +
+        "--proxy-bypass-list=\"127.0.0.1;localhost;[::1]\" " +
+        "--disable-background-networking " +
+        "--disable-component-update " +
+        "--disable-default-apps " +
+        "--disable-domain-reliability " +
+        "--disable-sync " +
+        "--disable-breakpad " +
+        "--disable-crash-reporter " +
+        "--disable-client-side-phishing-detection " +
+        "--disable-extensions " +
+        "--disable-field-trial-config " +
+        "--metrics-recording-only " +
+        "--no-first-run " +
+        "--no-default-browser-check " +
+        "--no-pings " +
+        "--dns-over-https-mode=off " +
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp " +
+        "--force-webrtc-ip-handling-policy " +
+        "--disable-features=msSmartScreenProtection,msEdgeTelemetry,msImplicitSignin,Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,EdgeCollections,EdgeSidebarDiscover,msEdgeSync,msEdgeOnRampFRE,AsyncDns";
+
+    public static CoreWebView2EnvironmentOptions CreateEnvironmentOptions()
+    {
+        return new CoreWebView2EnvironmentOptions(additionalBrowserArguments: BrowserArgs);
+    }
+
+    public static bool IsAllowedRequestUri(string? rawUri)
+    {
+        if (!Uri.TryCreate(rawUri ?? "", UriKind.Absolute, out var uri)) return true;
+        bool isNetworkScheme =
+            uri.Scheme == Uri.UriSchemeHttp ||
+            uri.Scheme == Uri.UriSchemeHttps ||
+            uri.Scheme == "ws" ||
+            uri.Scheme == "wss";
+        if (!isNetworkScheme) return true;
+        return uri.IsLoopback;
+    }
+
+    public static void AttachLoopbackOnlyGuard(CoreWebView2 core)
+    {
+        core.Settings.IsReputationCheckingRequired = false;
+        core.AddWebResourceRequestedFilter(
+            "*",
+            CoreWebView2WebResourceContext.All,
+            CoreWebView2WebResourceRequestSourceKinds.All);
+        core.WebResourceRequested += (_, e) =>
+        {
+            if (IsAllowedRequestUri(e.Request?.Uri)) return;
+            try
+            {
+                e.Response = core.Environment.CreateWebResourceResponse(
+                    Stream.Null,
+                    403,
+                    "Blocked",
+                    "Content-Type: text/plain\r\n");
+            }
+            catch { }
+        };
+    }
+}
+
 static class AppMessages
 {
     public const uint WM_APP_TOGGLE = 0x8000 + 101;
@@ -519,10 +589,11 @@ class MainForm : Form
         await EnsureBackendRunningAsync();
 
         string userData = Path.Combine(_rootDir, "webview2-data");
-        var env = await CoreWebView2Environment.CreateAsync(null, userData);
+        var env = await CoreWebView2Environment.CreateAsync(null, userData, WebViewIsolation.CreateEnvironmentOptions());
         _webviewEnv = env;
         await _webView.EnsureCoreWebView2Async(env);
 
+        WebViewIsolation.AttachLoopbackOnlyGuard(_webView.CoreWebView2);
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
         _webView.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
@@ -1181,11 +1252,18 @@ sealed class InAppBrowserForm : Form
         {
             await _webView.EnsureCoreWebView2Async(_env);
             var core = _webView.CoreWebView2;
+            WebViewIsolation.AttachLoopbackOnlyGuard(core);
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
 
             core.NavigationStarting += (_, e) =>
             {
+                if (!WebViewIsolation.IsAllowedRequestUri(e.Uri))
+                {
+                    e.Cancel = true;
+                    _ = LinkOpener.OpenInWslBrowser(e.Uri);
+                    return;
+                }
                 if (LinkOpener.IsHttpUrl(e.Uri)) _addressBox.Text = e.Uri;
             };
             core.NavigationCompleted += (_, _) =>
@@ -1215,6 +1293,11 @@ sealed class InAppBrowserForm : Form
                 {
                     if (!LinkOpener.IsHttpUrl(e.Uri)) return;
                     e.Handled = true;
+                    if (!WebViewIsolation.IsAllowedRequestUri(e.Uri))
+                    {
+                        _ = LinkOpener.OpenInWslBrowser(e.Uri);
+                        return;
+                    }
                     _webView.CoreWebView2?.Navigate(e.Uri);
                 }
                 catch { }

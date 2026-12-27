@@ -31,6 +31,7 @@ import {
   type DesktopLinkOpenMode,
 } from '../lib/desktop'
 import { cn } from '../lib/utils'
+import { useDesktop } from '../store/useDesktop'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Select } from './ui/Select'
@@ -71,6 +72,7 @@ const LINK_MODE_OPTIONS = [
 ]
 
 export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
+  const bridge = useDesktop((state) => state.bridge)
   const [report, setReport] = useState<DesktopEnvReport | null>(null)
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -97,8 +99,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
   useEffect(() => {
     if (!open) return
     setLinkMode(readLinkOpenMode())
-    void loadCheck(false)
-  }, [open, loadCheck])
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -138,8 +139,10 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
     try {
       await closeWslChromeWindow()
       toast.success('已关闭 WSL 美区 Chrome 与 9333 调试桥')
-      await new Promise((resolve) => window.setTimeout(resolve, 700))
-      await loadCheck(true)
+      if (report) {
+        await new Promise((resolve) => window.setTimeout(resolve, 700))
+        await loadCheck(true)
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '关闭 WSL Chrome 失败')
     } finally {
@@ -157,11 +160,14 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
           ? '桌面自动化已停止，内存已释放；切回桌面通道或点「启动桌面服务」可重新加载'
           : '桌面自动化服务已启动',
       )
-      await new Promise((resolve) => window.setTimeout(resolve, 800))
-      await loadCheck(true)
+      await useDesktop.getState().refreshBridgeStatus()
+      if (report) {
+        await new Promise((resolve) => window.setTimeout(resolve, 800))
+        await loadCheck(true)
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : action === 'stop' ? '停止桌面服务失败' : '启动桌面服务失败')
-      await loadCheck(true)
+      if (report) await loadCheck(true)
     } finally {
       setBusyAction(null)
     }
@@ -202,7 +208,9 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
   const busyLabel = busyAction ? BUSY_LABELS[busyAction] : ''
   const optionalItems: DesktopEnvItem[] = report?.optional || []
   const desktopItem = optionalItems.find((item) => item.id === 'desktop-services')
-  const desktopActive = Boolean(desktopItem?.active)
+  const desktopActive = report
+    ? Boolean(desktopItem?.active)
+    : Boolean(bridge.ready && (bridge.vncOk || bridge.sseOk || bridge.controlOk))
   const desktopBusy = busyAction === 'desktop-stop' || busyAction === 'desktop-start'
   const browserBusy = busyAction === 'normal' || busyAction === 'cdp' || busyAction === 'checks' || busyAction === 'browser-stop'
 
@@ -226,10 +234,12 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
               <div className={cn('env-summary', report ? (summaryOk ? 'is-ok' : 'is-warn') : '')}>
                 {checking && !report ? (
                   <LoaderCircle size={15} className="animate-spin" />
-                ) : summaryOk ? (
-                  <ShieldCheck size={15} />
-                ) : (
+                ) : report ? (
+                  summaryOk ? <ShieldCheck size={15} /> : <CircleAlert size={15} />
+                ) : checkError ? (
                   <CircleAlert size={15} />
+                ) : (
+                  <CircleDashed size={15} />
                 )}
                 <span>
                   {checking && !report
@@ -238,12 +248,12 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                       ? summaryOk
                         ? `环境正常 · 核心 ${report.passed} / ${report.total}`
                         : `${Math.max(0, report.total - report.passed)} 项需要修复 · 核心 ${report.passed} / ${report.total}`
-                      : checkError || '尚未检测'}
+                      : checkError || '尚未检测，点击右侧「开始检测」'}
                 </span>
               </div>
-              <Button variant="ghost" size="sm" disabled={checking || Boolean(busyAction)} onClick={() => void loadCheck(false)}>
+              <Button variant={report ? 'ghost' : 'primary'} size="sm" disabled={checking || Boolean(busyAction)} onClick={() => void loadCheck(false)}>
                 <RefreshCw size={13} className={cn(checking && 'animate-spin')} />
-                <span>重新体检</span>
+                <span>{report ? '重新体检' : '开始检测'}</span>
               </Button>
             </div>
 
@@ -285,7 +295,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                 <Switch
                   checked={desktopActive}
                   aria-label="开关桌面自动化"
-                  disabled={Boolean(busyAction) || !report}
+                  disabled={Boolean(busyAction)}
                   onCheckedChange={() => void handleDesktopServices(desktopActive ? 'stop' : 'start')}
                   thumbContent={
                     desktopBusy ? <LoaderCircle size={12} className="animate-spin env-switch-spinner" /> : undefined
@@ -315,7 +325,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                     <ShieldCheck size={13} />
                     <span>测纯净度</span>
                   </Button>
-                  <Button variant="ghost" size="sm" disabled={Boolean(busyAction) || !report} onClick={() => void handleCloseBrowser()}>
+                  <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleCloseBrowser()}>
                     {busyAction === 'browser-stop' ? <LoaderCircle size={13} className="animate-spin" /> : <PowerOff size={13} />}
                     <span>关闭</span>
                   </Button>
@@ -408,7 +418,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                 <LoaderCircle size={14} className="animate-spin" /> 正在检测…
               </div>
             ) : (
-              <div className="env-loading-line">暂无体检结果，点击上方「重新体检」。</div>
+              <div className="env-loading-line">默认不自动检测；点击上方「开始检测」后再运行 WSL 出口与环境体检。</div>
             )}
           </section>
 

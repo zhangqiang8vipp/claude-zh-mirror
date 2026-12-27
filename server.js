@@ -1430,20 +1430,24 @@ async function buildSessionsPayload(force = false) {
 }
 
 async function buildLocalSessionsPayload() {
-  // 定期重新读取 :99 的真实侧栏，保证 Claude 中删除/新增的会话能同步过来
-  if (!sessionSnapshotCache || Date.now() - sessionSnapshotAt > 2500) {
+  // 定期重新读取 :99 的真实侧栏（放宽到 60s，避免每 15s 轮询都重扫整个 AT-SPI 无障碍树）；
+  // 新建/删除/重命名/切换/发送均会显式 force=true 刷新。
+  let snapshotRefreshed = false;
+  if (a11yEnabled && (!sessionSnapshotCache || Date.now() - sessionSnapshotAt > 60_000)) {
     await fetchClaudeSnapshot(true);
+    snapshotRefreshed = true;
   }
   if (!sessionSnapshotCache) return buildSessionsPayload(false);
-  const lr = await runWslCapture(WSL_CLAUDE_API_SCRIPT, ["local"], 8000);
-  const local = parseLastJsonLine(lr.out);
-  if (local?.desktop) {
-    const activeTitle = local.desktop.active_title || "";
-    const activeUuid = inferActiveUuid({ ...sessionSnapshotCache, desktop: local.desktop });
-    if (activeUuid) activeSessionUuid = activeUuid;
-    sessionSnapshotCache.desktop = local.desktop;
-    sessionSnapshotCache.services = local.services || sessionSnapshotCache.services;
-    sessionSnapshotCache.quota = local.quota || sessionSnapshotCache.quota;
+  if (!snapshotRefreshed) {
+    const lr = await runWslCapture(WSL_CLAUDE_API_SCRIPT, ["local"], 8000);
+    const local = parseLastJsonLine(lr.out);
+    if (local?.desktop) {
+      const activeUuid = inferActiveUuid({ ...sessionSnapshotCache, desktop: local.desktop });
+      if (activeUuid) activeSessionUuid = activeUuid;
+      sessionSnapshotCache.desktop = local.desktop;
+      sessionSnapshotCache.services = local.services || sessionSnapshotCache.services;
+      sessionSnapshotCache.quota = local.quota || sessionSnapshotCache.quota;
+    }
   }
   const snap = sessionSnapshotCache;
   const snapActiveUuid = inferActiveUuid(snap);
@@ -1620,7 +1624,7 @@ function fetchX99Meta(force = false) {
   if (!a11yEnabled) {
     return Promise.resolve({ ok: true, a11yEnabled: false, a11yDisabled: true, ...x99MetaCache });
   }
-  const TTL = 2500;
+  const TTL = 30_000;
   if (!force && x99MetaCache.checkedAt && Date.now() - x99MetaCache.checkedAt < TTL) {
     return Promise.resolve({ ok: true, a11yEnabled: true, ...x99MetaCache });
   }
@@ -5054,7 +5058,7 @@ const server = http.createServer(async (req, res) => {
         }
       };
 
-      // Source 2 & 3: US Tech/AI RSS feeds (TechCrunch AI + The Verge AI)
+      // Source 2 & 3: US Tech/AI RSS feeds (The Verge AI / MIT Tech Review AI / Ars Technica)
       const fetchRss = async (source, rssUrl) => {
         const r = await fetch(rssUrl, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(5000) });
         if (!r.ok) return;
@@ -5522,20 +5526,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && url.pathname === "/api/vnc-ready") {
-    let vncOk = false;
-    let sseOk = false;
-    let controlOk = false;
-    try {
-      const r1 = await fetch("http://127.0.0.1:6080/vnc_clean.html", { signal: AbortSignal.timeout(1200) });
-      vncOk = r1.ok;
-    } catch {}
-    try {
-      const r2 = await fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) });
-      sseOk = r2.ok;
-    } catch {}
-    try {
-      controlOk = await controlHealth(1200);
-    } catch {}
+    const [vncOk, sseOk, controlOk] = await Promise.all([
+      fetch("http://127.0.0.1:6080/vnc_clean.html", { signal: AbortSignal.timeout(1200) })
+        .then((r) => r.ok)
+        .catch(() => false),
+      fetch("http://127.0.0.1:18766/health", { signal: AbortSignal.timeout(1200) })
+        .then((r) => r.ok)
+        .catch(() => false),
+      controlHealth(1200).catch(() => false),
+    ]);
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ vncOk, sseOk, controlOk }));
   }

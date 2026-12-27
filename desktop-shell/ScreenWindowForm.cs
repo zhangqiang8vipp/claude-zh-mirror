@@ -271,6 +271,7 @@ sealed class ScreenWindowForm : Form
         {
             await _webView.EnsureCoreWebView2Async(_env);
             var core = _webView.CoreWebView2;
+            WebViewIsolation.AttachLoopbackOnlyGuard(core);
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;

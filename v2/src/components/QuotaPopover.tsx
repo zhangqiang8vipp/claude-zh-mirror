@@ -43,6 +43,21 @@ const BREAKDOWN_COLORS: Record<string, string> = {
   other: 'var(--text-muted)',
 }
 
+const SOURCE_LABELS: Record<string, string> = {
+  'rate-limit-event': '实时事件',
+  'usage-report': '回合上报',
+  'sdk-usage': '官方 SDK',
+}
+
+function hasExpiredWindow(windows: QuotaWindow[]): boolean {
+  const now = Date.now()
+  return windows.some((w) => {
+    if (!w.resetsAt) return false
+    const ms = Date.parse(w.resetsAt)
+    return !Number.isNaN(ms) && ms <= now
+  })
+}
+
 /**
  * Compact live quota pill + Radix Popover in the Composer underbar.
  * Pulls official Claude Agent SDK usage data passively on mount and supports manual refresh.
@@ -52,13 +67,26 @@ export function QuotaPopover() {
   const loading = useWorkbench((state) => state.planQuotaLoading)
   const error = useWorkbench((state) => state.planQuotaError)
   const refreshPlanQuota = useWorkbench((state) => state.refreshPlanQuota)
+  const session = useWorkbench((state) => state.session)
+  const slashCommandsLoading = useWorkbench((state) => state.slashCommandsLoading)
+  const slashCommandsCwd = useWorkbench((state) => state.slashCommandsCwd)
+  const slashCommandsError = useWorkbench((state) => state.slashCommandsError)
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
+    // Wait until the bundled /api/claude/commands call finishes so both share one WSL claude cold start.
+    if (!session || slashCommandsLoading) return
+    const commandsSettled = slashCommandsCwd === session.cwd || Boolean(slashCommandsError)
+    if (!commandsSettled) return
+    const fresh = planQuota && Date.now() - (planQuota.updatedAt || 0) < 30 * 60_000
+    if (fresh) return
     void refreshPlanQuota(false)
-  }, [refreshPlanQuota])
+  }, [session, slashCommandsLoading, slashCommandsCwd, slashCommandsError, planQuota, refreshPlanQuota])
 
   const windows = planQuota?.windows || []
+  const expired = hasExpiredWindow(windows)
+  const freshnessAt = planQuota?.responseAt || planQuota?.updatedAt || 0
+  const sourceLabel = planQuota?.source ? (SOURCE_LABELS[planQuota.source] || planQuota.source) : ''
   const headline = pickHeadlineWindow(windows)
   const weekWin = windows.find((w) => w.key === 'seven_day') || null
   const worstSeverity = windows.some((w) => w.severity === 'critical')
@@ -84,8 +112,8 @@ export function QuotaPopover() {
       open={open}
       onOpenChange={(next) => {
         setOpen(next)
-        if (next && (!planQuota || Date.now() - planQuota.updatedAt > 60_000)) {
-          void refreshPlanQuota(false)
+        if (next && (!planQuota || expired || Date.now() - freshnessAt > 2 * 60_000)) {
+          void refreshPlanQuota('popover')
         }
       }}
     >
@@ -218,7 +246,9 @@ export function QuotaPopover() {
 
         <div className="quota-pop-foot">
           <span>
-            {planQuota?.updatedAt ? `更新于 ${formatRelativeTime(planQuota.updatedAt)}` : '尚未刷新'}
+            {freshnessAt
+              ? `${sourceLabel ? `${sourceLabel} · ` : ''}${formatRelativeTime(freshnessAt)}${expired ? '（窗口已过点）' : ''}`
+              : '尚未刷新'}
           </span>
           {error && windows.length > 0 && <span className="quota-stale-tag">{error}</span>}
         </div>

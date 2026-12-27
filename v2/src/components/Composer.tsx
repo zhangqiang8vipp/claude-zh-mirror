@@ -119,8 +119,9 @@ export function Composer() {
   const safeMentionActive = mentionResults.length ? Math.min(mentionActive, mentionResults.length - 1) : 0
 
   useEffect(() => {
+    if (!session) return
     void loadSlashCommands(cwd)
-  }, [cwd, loadSlashCommands])
+  }, [session, cwd, loadSlashCommands])
 
   useEffect(() => {
     if (sessionId && session?.claudeSessionId && !contextUsage) {

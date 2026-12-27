@@ -89,7 +89,9 @@ test('official SDK bridge uses custom spawn to run the WSL CLI and streams SDK m
   assert.equal(spawned, child)
   assert.equal(spawnCalls.length, 1)
   assert.equal(spawnCalls[0].command, bridge.wslExe)
-  assert.deepEqual(spawnCalls[0].args.slice(0, 6), ['-d', 'claude', '--cd', '/tmp', '--exec', '/home/claude/.local/bin/claude'])
+  assert.deepEqual(spawnCalls[0].args.slice(0, 6), ['-d', 'claude', '--cd', '/tmp', '--exec', '/usr/bin/env'])
+  assert.ok(spawnCalls[0].args.includes('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1'))
+  assert.ok(spawnCalls[0].args.includes('/home/claude/.local/bin/claude'))
   assert.ok(spawnCalls[0].args.includes('--input-format'))
   assert.ok(spawnCalls[0].args.includes('--model=claude-sonnet-5-6'))
 
@@ -400,7 +402,9 @@ test('inspection and idle controls use a temporary Query with no user prompt', a
     signal: spawnAbort.signal,
   })
   assert.ok(spawned)
-  assert.deepEqual(spawnCalls[0].args.slice(0, 6), ['-d', 'claude', '--cd', '/home/claude/projects/demo', '--exec', '/home/claude/.local/bin/claude'])
+  assert.deepEqual(spawnCalls[0].args.slice(0, 6), ['-d', 'claude', '--cd', '/home/claude/projects/demo', '--exec', '/usr/bin/env'])
+  assert.ok(spawnCalls[0].args.includes('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1'))
+  assert.ok(spawnCalls[0].args.includes('/home/claude/.local/bin/claude'))
 
   const reloadResult = await bridge.callSdkMethod({
     cwd: '/tmp',
@@ -440,6 +444,10 @@ test('official SDK bridge forwards SDK-added env vars into WSL so stdio permissi
   const args = spawnCalls[0].args
   assert.deepEqual(args.slice(0, 6), ['-d', 'claude', '--cd', '/tmp', '--exec', '/usr/bin/env'])
   const envArgs = args.slice(6, args.indexOf('/home/claude/.local/bin/claude'))
+  assert.ok(envArgs.includes('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1'))
+  assert.ok(envArgs.includes('DISABLE_AUTOUPDATER=1'))
+  assert.ok(envArgs.includes('DISABLE_TELEMETRY=1'))
+  assert.ok(envArgs.includes('DISABLE_ERROR_REPORTING=1'))
   assert.ok(envArgs.includes('CLAUDE_CODE_ENTRYPOINT=sdk-ts'))
   assert.ok(envArgs.includes('CLAUDE_CODE_SDK_READS_SESSION_STATE=1'))
   assert.ok(envArgs.includes('BUN_ENABLE_CRASH_REPORTING=0'))
@@ -476,6 +484,8 @@ test('official SDK bridge forwards ultracode through the inline settings layer',
   })
   assert.ok(capturedOptions)
   assert.equal(capturedOptions.effort, 'high')
+  assert.equal(capturedOptions.promptSuggestions, false)
+  assert.equal(capturedOptions.agentProgressSummaries, false)
   assert.deepEqual(capturedOptions.settings, { outputStyle: 'concise', ultracode: true, fastMode: true })
   await run.done
 
@@ -661,4 +671,98 @@ test('ignores empty result attributed to a different user_message_uuid and still
   }).done
   assert.equal(capRes.message.status, 'error')
   assert.equal(capRes.message.error, 'Claude Code returned an empty response.')
+})
+
+test('prewarm forwards SDK extras and runTurn claims a compatible spare process, falling back on error', async () => {
+  let prewarmOpts = null
+  let queryCalls = 0
+  let claimCalls = 0
+  let permObserved = false
+  const child = new FakeChild()
+  const bridge = new ClaudeSdkBridge({
+    spawnImpl: () => child,
+    platform: 'linux',
+    sdkPrewarmImpl: async ({ options }) => {
+      prewarmOpts = options
+      return {
+        claimed: Promise.resolve({ cwd: '/home/claude/proj', sessionId: 'warm-1', parkedMs: 12, sdkMcpSettled: true }),
+        exited: new Promise(() => {}),
+        close() {},
+        claim({ options: claimOptions }) {
+          claimCalls += 1
+          assert.equal(claimOptions.cwd, '/home/claude/proj')
+          assert.equal(claimOptions.model, 'claude-sonnet-5-6')
+          assert.deepEqual(claimOptions.settings, { outputStyle: 'concise', ultracode: false, fastMode: true })
+          return (async function* () {
+            const decision = await prewarmOpts.canUseTool('Bash', { command: 'ls' }, { toolUseID: 't1', signal: new AbortController().signal })
+            assert.equal(decision.behavior, 'allow')
+            permObserved = true
+            yield { type: 'result', subtype: 'success', session_id: 'warm-1', result: 'WARM_OK' }
+          })()
+        },
+      }
+    },
+    sdkQueryImpl: () => {
+      queryCalls += 1
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'cold-1', result: 'COLD_OK' }
+      })()
+    },
+  })
+
+  const warmed = await bridge.prewarm({
+    cwd: '/home/claude/proj',
+    sdk: { additionalDirectories: ['/home/claude/shared'], interactivePermissions: true },
+  })
+  assert.equal(warmed.ok, true)
+  assert.deepEqual(prewarmOpts.additionalDirectories, ['/home/claude/shared'])
+  assert.equal(typeof prewarmOpts.canUseTool, 'function')
+
+  const run1 = bridge.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-warm-1',
+    cwd: '/home/claude/proj',
+    model: 'claude-sonnet-5-6',
+    fastMode: true,
+    sdk: { settings: { outputStyle: 'concise' }, interactivePermissions: true },
+    onEvent: (ev) => {
+      if (ev.type === 'permission.request') {
+        queueMicrotask(() => run1.resolvePermission(ev.requestId, { behavior: 'allow' }))
+      }
+    },
+  })
+  const res1 = await run1.done
+  assert.equal(claimCalls, 1)
+  assert.equal(queryCalls, 0)
+  assert.equal(permObserved, true)
+  assert.equal(res1.message.textEn, 'WARM_OK')
+
+  // Throwing claim() disposes the spare and transparently falls back to sdkQueryImpl().
+  const bridgeFallback = new ClaudeSdkBridge({
+    spawnImpl: () => new FakeChild(),
+    platform: 'linux',
+    sdkPrewarmImpl: async () => ({
+      claimed: Promise.resolve({}),
+      exited: new Promise(() => {}),
+      close() {},
+      claim() {
+        throw new Error('claim refused')
+      },
+    }),
+    sdkQueryImpl: () => {
+      queryCalls += 1
+      return (async function* () {
+        yield { type: 'result', subtype: 'success', session_id: 'cold-2', result: 'FALLBACK_OK' }
+      })()
+    },
+  })
+  await bridgeFallback.prewarm({ cwd: '/home/claude/proj', sdk: { interactivePermissions: false } })
+  const res2 = await bridgeFallback.runTurn({
+    prompt: 'Hi',
+    messageId: 'm-warm-2',
+    cwd: '/home/claude/proj',
+    sdk: { interactivePermissions: false },
+  }).done
+  assert.equal(queryCalls, 1)
+  assert.equal(res2.message.textEn, 'FALLBACK_OK')
 })

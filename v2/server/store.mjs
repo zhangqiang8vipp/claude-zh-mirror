@@ -57,6 +57,7 @@ export class WorkbenchStore {
           ? parsed.sessions.map(normalizeSession).filter((session) => hasConversation(session) || session.status === 'running')
           : []
         this.state.lastQuota = parsed.lastQuota && typeof parsed.lastQuota === 'object' ? parsed.lastQuota : null
+        this.state.lastSdkCatalog = parsed.lastSdkCatalog && typeof parsed.lastSdkCatalog === 'object' ? parsed.lastSdkCatalog : null
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('[store] failed to read state:', error.message)
@@ -77,6 +78,16 @@ export class WorkbenchStore {
     this.state.lastQuota = snapshot && typeof snapshot === 'object' ? snapshot : null
     this.persist()
     return this.state.lastQuota
+  }
+
+  getLastSdkCatalog() {
+    return this.state.lastSdkCatalog || null
+  }
+
+  setLastSdkCatalog(snapshot) {
+    this.state.lastSdkCatalog = snapshot && typeof snapshot === 'object' ? snapshot : null
+    this.persist()
+    return this.state.lastSdkCatalog
   }
 
   updateSettings(patch) {

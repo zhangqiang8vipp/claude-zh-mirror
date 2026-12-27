@@ -80,3 +80,24 @@ test('probe parses version from WSL output', async () => {
   assert.equal(info.available, true)
   assert.equal(info.version, '2.1.358 (Claude Code)')
 })
+
+test('authStatus parses signed-in and exit-code-1 signed-out JSON locally', async () => {
+  const c1 = new FakeChild()
+  const b1 = new ClaudeBridge({ spawnImpl: () => c1, platform: 'linux' })
+  const p1 = b1.authStatus()
+  c1.stdout.write(Buffer.from('{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}\n', 'utf8'))
+  c1.emit('close', 0)
+  const s1 = await p1
+  assert.equal(s1.ok, true)
+  assert.equal(s1.loggedIn, true)
+  assert.equal(s1.subscriptionType, 'pro')
+
+  const c2 = new FakeChild()
+  const b2 = new ClaudeBridge({ spawnImpl: () => c2, platform: 'linux' })
+  const p2 = b2.authStatus()
+  c2.stdout.write(Buffer.from('{"loggedIn":false,"authMethod":"none"}\n', 'utf8'))
+  c2.emit('close', 1)
+  const s2 = await p2
+  assert.equal(s2.ok, true)
+  assert.equal(s2.loggedIn, false)
+})

@@ -29,7 +29,6 @@ const INSPECT_ORDER = [
   'supportedCommands',
   'supportedAgents',
   'mcpServerStatus',
-  'getContextUsage',
   'accountInfo',
   'initializationResult',
 ]
@@ -144,6 +143,28 @@ export function SdkDialog() {
   const [controlBusy, setControlBusy] = useState<string | null>(null)
   const [controlError, setControlError] = useState<string | null>(null)
   const [controlResult, setControlResult] = useState<unknown>(null)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authInfo, setAuthInfo] = useState<{
+    ok: boolean
+    loggedIn: boolean
+    authMethod?: string | null
+    apiProvider?: string | null
+    subscriptionType?: string | null
+    error?: string
+  } | null>(null)
+
+  async function checkLocalAuth() {
+    if (authBusy) return
+    setAuthBusy(true)
+    try {
+      const res = await api.claudeAuthStatus()
+      setAuthInfo(res)
+    } catch (error) {
+      setAuthInfo({ ok: false, loggedIn: false, error: error instanceof Error ? error.message : '检查登录态失败' })
+    } finally {
+      setAuthBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -318,17 +339,37 @@ export function SdkDialog() {
 
               <div className="settings-section-head">
                 <div className="settings-section-title">
-                  <ShieldCheck size={14} className="mr-1.5 inline" /> 官方 SDK 元数据
+                  <ShieldCheck size={14} className="shrink-0 opacity-80" />
+                  <span>官方 SDK 元数据</span>
                   {capabilities?.at && <span className="field-inline-hint">检测于 {new Date(capabilities.at).toLocaleTimeString()}</span>}
                 </div>
-                <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void loadSdkCapabilities()} disabled={loading}>
-                  <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> 重新检测
-                </button>
+                <div className="inline-flex items-center gap-3">
+                  <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void checkLocalAuth()} disabled={authBusy}>
+                    {authBusy ? <LoaderCircle size={12} className="animate-spin" /> : <ShieldCheck size={12} />}
+                    {authInfo?.ok
+                      ? authInfo.loggedIn
+                        ? `已登录${authInfo.subscriptionType ? ` · ${authInfo.subscriptionType.toUpperCase()}` : ''}`
+                        : '未登录'
+                      : '查登录态'}
+                  </button>
+                  <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void loadSdkCapabilities()} disabled={loading}>
+                    <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> {capabilities ? '重新检测' : '开始检测'}
+                  </button>
+                </div>
               </div>
+              {authInfo && (
+                <div className={cn('sdk-auth-note', authInfo.ok && authInfo.loggedIn ? 'text-[var(--text-muted)]' : 'text-[var(--danger)]')} style={{ fontSize: 11.5, marginTop: -4, marginBottom: 8 }}>
+                  {authInfo.ok
+                    ? authInfo.loggedIn
+                      ? `WSL 隔离登录态正常（零网络本地校验）：${[authInfo.authMethod, authInfo.apiProvider, authInfo.subscriptionType?.toUpperCase()].filter(Boolean).join(' · ')}`
+                      : 'WSL Claude CLI 当前未登录，请先在隔离终端执行登录。'
+                    : `登录态检查失败：${authInfo.error || '未知错误'}`}
+                </div>
+              )}
 
               {loading && !capabilities && (
                 <div className="sdk-empty">
-                  <LoaderCircle size={16} className="animate-spin" /> 正在通过临时 Query 读取官方 supportedModels / supportedCommands / supportedAgents / mcpServerStatus / getContextUsage…
+                  <LoaderCircle size={16} className="animate-spin" /> 正在通过临时 Query 读取官方 supportedModels / supportedCommands / supportedAgents / mcpServerStatus / accountInfo…
                 </div>
               )}
               {sdkError && (
@@ -343,7 +384,9 @@ export function SdkDialog() {
                   ))}
                 </div>
               )}
-              {!capabilities && !loading && !sdkError && <div className="sdk-empty">点击“重新检测”读取 SDK 官方能力。</div>}
+              {!capabilities && !loading && !sdkError && (
+                <div className="sdk-empty">默认不自动检测（避免额外启动 WSL claude 进程）；点击上方「开始检测」再读取 SDK 官方能力。</div>
+              )}
             </>
           )}
 
@@ -374,7 +417,8 @@ export function SdkDialog() {
               <section className="settings-section">
                 <div className="settings-section-head">
                   <div className="settings-section-title">
-                    <Wrench size={14} className="mr-1.5 inline" /> SDK Options 全量 JSON
+                    <Wrench size={14} className="shrink-0 opacity-80" />
+                    <span>SDK Options 全量 JSON</span>
                   </div>
                   <button type="button" className="mini-link" onClick={() => setOptionsText(OPTION_SAMPLE)}>
                     载入示例字段
@@ -424,7 +468,8 @@ export function SdkDialog() {
             <>
               <section className="settings-section">
                 <div className="settings-section-title">
-                  <TerminalSquare size={14} className="mr-1.5 inline" /> 当前会话实时控制
+                  <TerminalSquare size={14} className="shrink-0 opacity-80" />
+                  <span>当前会话实时控制</span>
                 </div>
                 <div className="sdk-control-current">
                   会话：{session?.title || '—'} · 模型：{session?.model || session?.modelActual || '默认'} · 权限：{session?.permissionMode || '—'} · 状态：{session?.status || '—'}

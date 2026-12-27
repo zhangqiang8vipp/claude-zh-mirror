@@ -1,3 +1,5 @@
+import crypto from 'node:crypto'
+
 const WINDOW_LABELS = {
   five_hour: '5 小时窗口',
   seven_day: '本周总计',
@@ -65,10 +67,98 @@ function pushWindow(list, seen, entry) {
 }
 
 /**
+ * Hash an account identifier (id / email) so cached quotas stay isolated per account without storing PII.
+ * Intentionally excludes subscription label formatting ("Claude Pro" vs "pro") so auth-status,
+ * initializationResult(), and usage payloads for the same user produce identical keys.
+ */
+export function hashAccountKey(account) {
+  if (!account || typeof account !== 'object') return null
+  const id = String(account.accountUuid || account.accountId || account.id || '').trim().toLowerCase()
+  const email = String(account.email || '').trim().toLowerCase()
+  if (!id && !email) return null
+  return crypto.createHash('sha256').update(id ? `id:${id}` : `email:${email}`).digest('hex').slice(0, 24)
+}
+
+/** True when any quota window's reset timestamp has passed relative to `now`. */
+export function hasExpiredQuotaWindow(snapshot, now = Date.now()) {
+  if (!snapshot || !Array.isArray(snapshot.windows) || snapshot.windows.length === 0) return false
+  return snapshot.windows.some((win) => {
+    if (!win?.resetsAt) return false
+    const ms = Date.parse(win.resetsAt)
+    return !Number.isNaN(ms) && ms <= now
+  })
+}
+
+/** Exponential backoff for transient quota read failures: 60s -> 2m -> 4m -> 8m -> 15m cap. */
+export function computeQuotaBackoffMs(failureCount) {
+  const n = Math.max(1, Math.trunc(Number(failureCount) || 1))
+  return Math.min(15 * 60_000, 60_000 * (2 ** (n - 1)))
+}
+
+function sameResetWindow(a, b) {
+  if (!a || !b) return false
+  const ams = Date.parse(a)
+  const bms = Date.parse(b)
+  if (Number.isNaN(ams) || Number.isNaN(bms)) return false
+  return Math.abs(ams - bms) < 60_000
+}
+
+/**
+ * Merge an incoming quota snapshot with the previous one:
+ * - Drops previous data immediately if `accountKey` changed.
+ * - Within the same reset window, refuses to let an older `responseAt` overwrite a fresher reading.
+ * - Preserves `breakdown` / `subscriptionType` / `accountKey` when omitted by streaming updates.
+ */
+export function mergeQuotaSnapshot(prev, next, { now = Date.now() } = {}) {
+  if (!next || typeof next !== 'object') return prev || null
+  if (!prev || typeof prev !== 'object') return { ...next, responseAt: next.responseAt ?? next.updatedAt ?? now }
+  if (prev.accountKey && next.accountKey && prev.accountKey !== next.accountKey) {
+    return { ...next, responseAt: next.responseAt ?? next.updatedAt ?? now }
+  }
+  const prevAt = prev.responseAt ?? prev.updatedAt ?? 0
+  const nextAt = next.responseAt ?? next.updatedAt ?? now
+  const prevWindows = Array.isArray(prev.windows) ? prev.windows : []
+  const nextWindows = Array.isArray(next.windows) ? next.windows : []
+  const mergedWindows = nextWindows.map((win) => {
+    const oldWin = prevWindows.find((item) => item.key === win.key)
+    if (!oldWin) return { ...win }
+    const oldResets = oldWin.resetsAt ? Date.parse(oldWin.resetsAt) : Number.NaN
+    const oldStillActive = Number.isNaN(oldResets) || oldResets > now
+    if (oldStillActive && sameResetWindow(oldWin.resetsAt, win.resetsAt) && prevAt > nextAt) {
+      return { ...oldWin }
+    }
+    return { ...win }
+  })
+  // Carry forward still-valid sibling windows missing from partial snapshots (e.g. single-window rate_limit_event).
+  if (next.source === 'rate-limit-event' || next.source === 'usage-report') {
+    for (const oldWin of prevWindows) {
+      if (mergedWindows.some((w) => w.key === oldWin.key)) continue
+      const oldResets = oldWin.resetsAt ? Date.parse(oldWin.resetsAt) : Number.NaN
+      if (!Number.isNaN(oldResets) && oldResets <= now) continue
+      mergedWindows.push({ ...oldWin })
+    }
+  }
+  return {
+    ...next,
+    updatedAt: Math.max(next.updatedAt || now, prev.updatedAt || 0),
+    responseAt: Math.max(nextAt, prevAt),
+    source: nextAt >= prevAt ? next.source : prev.source,
+    subscriptionType: next.subscriptionType || prev.subscriptionType || null,
+    accountKey: next.accountKey || prev.accountKey || null,
+    windows: mergedWindows,
+    breakdown: Array.isArray(next.breakdown) && next.breakdown.length > 0
+      ? next.breakdown
+      : (Array.isArray(prev.breakdown) ? prev.breakdown : []),
+    extraUsage: next.extraUsage ?? prev.extraUsage ?? null,
+    sessionCostUsd: next.sessionCostUsd ?? prev.sessionCostUsd ?? null,
+  }
+}
+
+/**
  * Normalize either `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()`
  * or `SDKUsageReport` (from `result.usage_report`) into a stable UI snapshot.
  */
-export function normalizeUsageQuota(raw, { now = Date.now(), source = 'sdk-usage' } = {}) {
+export function normalizeUsageQuota(raw, { now = Date.now(), responseAt = now, source = 'sdk-usage', accountKey = null } = {}) {
   if (!raw || typeof raw !== 'object') return null
   const rl = raw.rate_limits && typeof raw.rate_limits === 'object' ? raw.rate_limits : null
   const meter = rl?.meter && typeof rl.meter === 'object'
@@ -186,7 +276,9 @@ export function normalizeUsageQuota(raw, { now = Date.now(), source = 'sdk-usage
 
   return {
     updatedAt: now,
+    responseAt: responseAt ?? now,
     source,
+    accountKey: accountKey || hashAccountKey(raw) || null,
     subscriptionType: typeof raw.subscription_type === 'string' && raw.subscription_type.trim()
       ? raw.subscription_type.trim()
       : null,
@@ -212,7 +304,9 @@ export function mergeRateLimitEvent(prev, info, now = Date.now()) {
       }
     : {
         updatedAt: now,
+        responseAt: now,
         source: 'rate-limit-event',
+        accountKey: null,
         subscriptionType: null,
         rateLimitsAvailable: true,
         windows: [],
@@ -257,6 +351,7 @@ export function mergeRateLimitEvent(prev, info, now = Date.now()) {
   }
 
   base.updatedAt = now
+  base.responseAt = now
   base.source = 'rate-limit-event'
   base.rateLimitsAvailable = true
   return base

@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeRateLimitEvent, normalizeUsageQuota } from '../server/quota.mjs'
+import {
+  computeQuotaBackoffMs,
+  hasExpiredQuotaWindow,
+  hashAccountKey,
+  mergeQuotaSnapshot,
+  mergeRateLimitEvent,
+  normalizeUsageQuota,
+} from '../server/quota.mjs'
 
 test('normalizeUsageQuota maps live SDK usage payload cleanly', () => {
   const raw = {
@@ -63,4 +70,55 @@ test('mergeRateLimitEvent updates matching window without dropping sibling windo
   assert.equal(merged.windows[0].severity, 'warning')
   assert.equal(merged.windows[1].percent, 20)
   assert.equal(merged.updatedAt, 200)
+})
+
+test('mergeQuotaSnapshot blocks stale overwrites in same window, isolates accounts, and detects expiry', () => {
+  const accA = hashAccountKey({ accountUuid: 'acc-1', subscriptionType: 'pro' })
+  const accB = hashAccountKey({ accountUuid: 'acc-2', subscriptionType: 'max' })
+  const emailProLabel = hashAccountKey({ email: 'User@Example.com', subscriptionType: 'Claude Pro' })
+  const emailShortLabel = hashAccountKey({ email: 'user@example.com', subscriptionType: 'pro' })
+  assert.equal(emailProLabel, emailShortLabel)
+  assert.ok(accA && accB && accA !== accB)
+  assert.ok(!accA.includes('acc-1'))
+
+  const freshLive = {
+    updatedAt: 5000,
+    responseAt: 5000,
+    source: 'rate-limit-event',
+    accountKey: accA,
+    subscriptionType: 'pro',
+    rateLimitsAvailable: true,
+    windows: [
+      { key: 'five_hour', label: '5 小时窗口', shortLabel: '5h', percent: 85, percentPrecise: 85, resetsAt: '2026-12-27T18:00:00Z', severity: 'warning', isActive: false },
+    ],
+    breakdown: [{ key: 'claude_code', label: 'Claude Code', percent: 80, percentOfLimit: 6 }],
+    extraUsage: null,
+    meter: { showFrom: 70, warning: 75, critical: 90 },
+    sessionCostUsd: null,
+  }
+  const stalePoll = {
+    ...freshLive,
+    updatedAt: 6000,
+    responseAt: 2000,
+    source: 'sdk-usage',
+    breakdown: [],
+    windows: [
+      { key: 'five_hour', label: '5 小时窗口', shortLabel: '5h', percent: 15, percentPrecise: 15, resetsAt: '2026-12-27T18:00:00Z', severity: 'normal', isActive: false },
+    ],
+  }
+  const kept = mergeQuotaSnapshot(freshLive, stalePoll, { now: Date.parse('2026-12-27T15:00:00Z') })
+  assert.equal(kept.windows[0].percent, 85)
+  assert.equal(kept.breakdown.length, 1)
+
+  const switched = mergeQuotaSnapshot(freshLive, { ...stalePoll, accountKey: accB, subscriptionType: 'max', responseAt: 7000 }, { now: Date.parse('2026-12-27T15:00:00Z') })
+  assert.equal(switched.windows[0].percent, 15)
+  assert.equal(switched.accountKey, accB)
+
+  assert.equal(hasExpiredQuotaWindow(freshLive, Date.parse('2026-12-27T17:59:59Z')), false)
+  assert.equal(hasExpiredQuotaWindow(freshLive, Date.parse('2026-12-27T18:00:01Z')), true)
+
+  assert.equal(computeQuotaBackoffMs(1), 60_000)
+  assert.equal(computeQuotaBackoffMs(2), 120_000)
+  assert.equal(computeQuotaBackoffMs(5), 15 * 60_000)
+  assert.equal(computeQuotaBackoffMs(10), 15 * 60_000)
 })

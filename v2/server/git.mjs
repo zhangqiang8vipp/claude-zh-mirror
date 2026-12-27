@@ -192,12 +192,74 @@ export class WslGitService {
     }
   }
 
+  async _runShell(script, args, { timeout = 15_000 } = {}) {
+    try {
+      const { stdout, stderr } = await execFileAsync(
+        'wsl.exe',
+        ['-d', this.distro, '--exec', '/bin/sh', '-c', script, '_', ...args],
+        {
+          timeout,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER:LC_ALL']
+              .filter(Boolean)
+              .join(':'),
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_OPTIONAL_LOCKS: '0',
+            GIT_PAGER: 'cat',
+            LC_ALL: 'C.UTF-8',
+          },
+        },
+      )
+      return { stdout, stderr }
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT' || error.killed) {
+        throw Object.assign(new Error('WSL git 命令执行超时'), { statusCode: 504 })
+      }
+      const stderr = String(error.stderr || error.message || '').trim()
+      throw Object.assign(new Error(stderr || 'git 执行失败'), { statusCode: 400, gitStderr: stderr })
+    }
+  }
+
   async status(rawPath) {
-    const info = await this._toplevel(rawPath)
-    if (!info.isRepo) {
+    const cwd = assertSafeCwd(rawPath)
+    // Run every read-only git probe in a single wsl.exe invocation; paths arrive as $1 so no interpolation occurs.
+    const script = [
+      'if ! top=$(git -C "$1" --no-pager rev-parse --show-toplevel 2>&1); then',
+      '  case "$top" in',
+      '    *"not a git repository"*) printf "NOT_REPO\\n"; exit 0 ;;',
+      '    *) printf "%s\\n" "$top" >&2; exit 1 ;;',
+      '  esac',
+      'fi',
+      'printf "%s\\n" "$top"',
+      'printf "\\036__CZH_S1__\\036\\n"',
+      'git -C "$top" --no-pager status --porcelain=v2 --branch --untracked-files=normal -z',
+      'printf "\\036__CZH_S2__\\036\\n"',
+      'git -C "$top" --no-pager diff --numstat 2>/dev/null || true',
+      'printf "\\036__CZH_S3__\\036\\n"',
+      'git -C "$top" --no-pager diff --cached --numstat 2>/dev/null || true',
+      'printf "\\036__CZH_S4__\\036\\n"',
+      'git -C "$top" --no-pager log -n 6 --format="%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%D" 2>/dev/null || true',
+      'printf "\\036__CZH_S5__\\036\\n"',
+      'git -C "$top" --no-pager stash list --format="%gd%x1f%s" 2>/dev/null || true',
+      'printf "\\036__CZH_S6__\\036\\n"',
+      'if git -C "$top" --no-pager rev-parse --verify --quiet MERGE_HEAD >/dev/null 2>&1; then',
+      '  printf "merge"',
+      'elif git -C "$top" --no-pager rev-parse --verify --quiet REBASE_HEAD >/dev/null 2>&1; then',
+      '  printf "rebase"',
+      'elif git -C "$top" --no-pager rev-parse --verify --quiet CHERRY_PICK_HEAD >/dev/null 2>&1; then',
+      '  printf "cherry-pick"',
+      'fi',
+    ].join('\n')
+    const { stdout } = await this._runShell(script, [cwd])
+    const s1 = stdout.indexOf('\x1e__CZH_S1__\x1e\n')
+    if (s1 < 0) {
       return {
         isRepo: false,
-        cwd: info.cwd,
+        cwd,
         toplevel: null,
         branch: null,
         detached: false,
@@ -216,19 +278,48 @@ export class WslGitService {
         inProgressOp: null,
       }
     }
-    const top = info.toplevel
-    const [porc, unstagedStat, stagedStat, logOut, stashOut, gitDirOut] = await Promise.all([
-      this._run(top, ['status', '--porcelain=v2', '--branch', '--untracked-files=normal', '-z']),
-      this._run(top, ['diff', '--numstat']).catch(() => ({ stdout: '' })),
-      this._run(top, ['diff', '--cached', '--numstat']).catch(() => ({ stdout: '' })),
-      this._run(top, ['log', '-n', '6', '--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1f%D']).catch(() => ({ stdout: '' })),
-      this._run(top, ['stash', 'list', '--format=%gd%x1f%s']).catch(() => ({ stdout: '' })),
-      this._run(top, ['rev-parse', '--git-dir']).catch(() => ({ stdout: '' })),
-    ])
+    const top = stdout.slice(0, s1).trim()
+    if (!top || !isSafeCwd(top)) {
+      return {
+        isRepo: false,
+        cwd,
+        toplevel: null,
+        branch: null,
+        detached: false,
+        headSha: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        staged: [],
+        unstaged: [],
+        untracked: [],
+        conflicted: [],
+        added: 0,
+        removed: 0,
+        recentCommits: [],
+        stashes: [],
+        inProgressOp: null,
+      }
+    }
+    const sliceSection = (from, startMarker, endMarker) => {
+      const start = stdout.indexOf(startMarker, from)
+      if (start < 0) return { text: '', next: from }
+      const bodyStart = start + startMarker.length
+      if (!endMarker) return { text: stdout.slice(bodyStart), next: stdout.length }
+      const end = stdout.indexOf(endMarker, bodyStart)
+      if (end < 0) return { text: stdout.slice(bodyStart), next: stdout.length }
+      return { text: stdout.slice(bodyStart, end), next: end }
+    }
+    const sec1 = sliceSection(s1, '\x1e__CZH_S1__\x1e\n', '\x1e__CZH_S2__\x1e\n')
+    const sec2 = sliceSection(sec1.next, '\x1e__CZH_S2__\x1e\n', '\x1e__CZH_S3__\x1e\n')
+    const sec3 = sliceSection(sec2.next, '\x1e__CZH_S3__\x1e\n', '\x1e__CZH_S4__\x1e\n')
+    const sec4 = sliceSection(sec3.next, '\x1e__CZH_S4__\x1e\n', '\x1e__CZH_S5__\x1e\n')
+    const sec5 = sliceSection(sec4.next, '\x1e__CZH_S5__\x1e\n', '\x1e__CZH_S6__\x1e\n')
+    const sec6 = sliceSection(sec5.next, '\x1e__CZH_S6__\x1e\n', null)
 
-    const parsed = parsePorcelainV2(porc.stdout)
-    const uStat = parseNumstat(unstagedStat.stdout)
-    const sStat = parseNumstat(stagedStat.stdout)
+    const parsed = parsePorcelainV2(sec1.text)
+    const uStat = parseNumstat(sec2.text)
+    const sStat = parseNumstat(sec3.text)
     for (const item of parsed.unstaged) {
       const c = uStat.byFile.get(item.file)
       item.added = c?.added || 0
@@ -240,7 +331,7 @@ export class WslGitService {
       item.removed = c?.removed || 0
     }
 
-    const recentCommits = logOut.stdout
+    const recentCommits = sec4.text
       .split(/\r?\n/)
       .filter(Boolean)
       .map((line) => {
@@ -255,7 +346,7 @@ export class WslGitService {
         }
       })
 
-    const stashes = stashOut.stdout
+    const stashes = sec5.text
       .split(/\r?\n/)
       .filter(Boolean)
       .map((line) => {
@@ -263,33 +354,12 @@ export class WslGitService {
         return { ref, message: message || '' }
       })
 
-    let inProgressOp = null
-    const gitDir = gitDirOut.stdout.trim()
-    if (gitDir) {
-      try {
-        const check = await this._run(top, [
-          'rev-parse',
-          '--verify',
-          '--quiet',
-          'MERGE_HEAD',
-        ]).then(() => 'merge').catch(async () =>
-          this._run(top, ['rev-parse', '--verify', '--quiet', 'REBASE_HEAD'])
-            .then(() => 'rebase')
-            .catch(async () =>
-              this._run(top, ['rev-parse', '--verify', '--quiet', 'CHERRY_PICK_HEAD'])
-                .then(() => 'cherry-pick')
-                .catch(() => null),
-            ),
-        )
-        inProgressOp = check
-      } catch {
-        inProgressOp = null
-      }
-    }
+    const opRaw = sec6.text.trim()
+    const inProgressOp = opRaw === 'merge' || opRaw === 'rebase' || opRaw === 'cherry-pick' ? opRaw : null
 
     return {
       isRepo: true,
-      cwd: info.cwd,
+      cwd,
       toplevel: top,
       ...parsed,
       added: uStat.added + sStat.added,

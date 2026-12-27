@@ -28,10 +28,32 @@ import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 import { createDesktopBridge } from './desktop-bridge.mjs'
 import { getWslDistroStatus, startWslDistro, stopWslDistro } from './wsl-control.mjs'
-import { mergeRateLimitEvent, normalizeUsageQuota } from './quota.mjs'
+import {
+  computeQuotaBackoffMs,
+  hasExpiredQuotaWindow,
+  hashAccountKey,
+  mergeQuotaSnapshot,
+  mergeRateLimitEvent,
+  normalizeUsageQuota,
+} from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 const V2_VERSION = '2.0.4'
+// Restrict browser fetches, frames, images, fonts, and sockets to loopback origins only so nothing leaks off Windows.
+const LOOPBACK_CSP = [
+  "default-src 'self' data: blob:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+  "style-src 'self' 'unsafe-inline' blob:",
+  "img-src 'self' data: blob: http://127.0.0.1:18780 http://127.0.0.1:18765 http://127.0.0.1:6080 http://localhost:6080",
+  "font-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' data: blob: http://127.0.0.1:18780 http://127.0.0.1:18765 http://127.0.0.1:6080 http://localhost:6080 ws://127.0.0.1:18780 ws://127.0.0.1:18765 ws://127.0.0.1:6080 ws://localhost:6080",
+  "frame-src 'self' blob: http://127.0.0.1:6080 http://localhost:6080 http://127.0.0.1:18765",
+  "worker-src 'self' blob:",
+  "child-src 'self' blob: http://127.0.0.1:6080 http://localhost:6080",
+  "object-src 'none'",
+  "base-uri 'self'",
+].join('; ')
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -158,38 +180,129 @@ export async function createWorkbenchServer({
   const slashCommandCache = new Map()
   const slashCommandInflight = new Map()
   const SLASH_COMMAND_TTL_MS = 5 * 60_000
+  const PERSISTED_CATALOG_TTL_MS = 24 * 60 * 60_000
   const QUOTA_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
-  const QUOTA_CACHE_TTL_MS = 60_000
+  // Live turns push usage_report / rate_limit_event automatically; keep passive probes rare (30 min),
+  // popover opens responsive (2 min), and expired-window refreshes unlocked after a 10s debounce.
+  const QUOTA_PASSIVE_TTL_MS = 30 * 60_000
+  const QUOTA_POPOVER_TTL_MS = 2 * 60_000
+  const QUOTA_EXPIRED_DEBOUNCE_MS = 10_000
+  let apiResponseSeq = 0
   let quotaCache = store.getLastQuota?.() || null
   let quotaInflight = null
+  let coreQuotaInflight = null
+  let quotaBackoffUntil = 0
+  let quotaFailureCount = 0
+  let quotaLastExpiredAttemptAt = 0
+
+  function markApiResponse(turn, at = Date.now()) {
+    if (!turn) return
+    turn.lastApiResponseAt = at
+    turn.responseSeq = ++apiResponseSeq
+  }
+
+  function pickFreshestActiveTurn(preferredSessionId = null) {
+    let best = null
+    for (const [id, candidate] of activeTurns.entries()) {
+      if (!candidate || typeof candidate.run?.control !== 'function') continue
+      const seq = candidate.responseSeq || 0
+      const bestSeq = best?.responseSeq || 0
+      if (!best || seq > bestSeq || (seq === bestSeq && preferredSessionId && id === preferredSessionId)) {
+        best = candidate
+      }
+    }
+    return best
+  }
+
+  function syncQuotaAccountOwner(account) {
+    const key = hashAccountKey(account)
+    if (!key) return null
+    if (quotaCache?.accountKey && quotaCache.accountKey !== key) {
+      quotaCache = null
+      store.setLastQuota?.(null)
+    } else if (quotaCache && !quotaCache.accountKey) {
+      quotaCache = { ...quotaCache, accountKey: key }
+      store.setLastQuota?.(quotaCache)
+    }
+    return key
+  }
+
+  function isQuotaFresh(ttlMs = QUOTA_PASSIVE_TTL_MS, now = Date.now()) {
+    if (!quotaCache) return false
+    if (hasExpiredQuotaWindow(quotaCache, now)) return false
+    const refAt = quotaCache.responseAt || quotaCache.updatedAt || 0
+    return refAt > 0 && now - refAt < ttlMs
+  }
 
   function updateQuotaSnapshot(next, sessionId = null) {
     if (!next) return null
-    quotaCache = next
-    store.setLastQuota?.(next)
-    if (sessionId) emit(sessionId, { type: 'quota.updated', sessionId, quota: next })
-    return next
+    const merged = mergeQuotaSnapshot(quotaCache, next, { now: Date.now() })
+    if (!merged) return null
+    quotaCache = merged
+    store.setLastQuota?.(merged)
+    if (sessionId) emit(sessionId, { type: 'quota.updated', sessionId, quota: merged })
+    return merged
   }
 
-  async function fetchLiveQuota({ force = false, sessionId = null } = {}) {
+  function applyQuotaRaw(raw, sessionId = null, { responseAt = Date.now(), source = 'sdk-usage' } = {}) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const normalized = normalizeUsageQuota(raw, {
+      now: Date.now(),
+      responseAt,
+      source,
+      accountKey: quotaCache?.accountKey || null,
+    })
+    if (normalized) return updateQuotaSnapshot(normalized, sessionId || null)
+    return null
+  }
+
+  async function fetchLiveQuota({ force = false, reason = 'passive', sessionId = null } = {}) {
     const now = Date.now()
-    if (!force && quotaCache && now - (quotaCache.updatedAt || 0) < QUOTA_CACHE_TTL_MS) {
-      return { ok: true, quota: quotaCache, cached: true, stale: false }
+    const expired = hasExpiredQuotaWindow(quotaCache, now)
+    const ttlMs = reason === 'popover' ? QUOTA_POPOVER_TTL_MS : QUOTA_PASSIVE_TTL_MS
+    if (!force) {
+      if (now < quotaBackoffUntil) {
+        return {
+          ok: false,
+          quota: quotaCache,
+          cached: Boolean(quotaCache),
+          stale: true,
+          expired,
+          backoffUntil: quotaBackoffUntil,
+          error: '额度查询退避中，请稍后重试',
+        }
+      }
+      if (expired) {
+        if (now - quotaLastExpiredAttemptAt < QUOTA_EXPIRED_DEBOUNCE_MS) {
+          return { ok: Boolean(quotaCache), quota: quotaCache, cached: true, stale: true, expired: true }
+        }
+      } else if (isQuotaFresh(ttlMs, now)) {
+        return { ok: true, quota: quotaCache, cached: true, stale: false, expired: false }
+      }
     }
     if (quotaInflight) return quotaInflight
-    const active = sessionId ? activeTurns.get(sessionId) : [...activeTurns.values()][0]
+    if (!force && coreQuotaInflight) {
+      await coreQuotaInflight.catch(() => null)
+      if (isQuotaFresh(ttlMs, Date.now())) {
+        return { ok: true, quota: quotaCache, cached: false, stale: false, expired: false }
+      }
+    }
+    const active = pickFreshestActiveTurn(sessionId)
     if (!force && !active) {
       // Passive check: never wake a stopped WSL VM just to fetch quota bars.
       const wsl = await getWslDistroStatus(settings.distro || DEFAULT_DISTRO).catch(() => null)
       if (!wsl?.running) {
-        return { ok: Boolean(quotaCache), quota: quotaCache, cached: true, stale: true, error: 'WSL 已停止' }
+        return { ok: Boolean(quotaCache), quota: quotaCache, cached: true, stale: true, expired, error: 'WSL 已停止' }
       }
     }
+    if (expired) quotaLastExpiredAttemptAt = now
     quotaInflight = (async () => {
       try {
         let raw = null
+        let responseAt = Date.now()
         if (active && typeof active.run?.control === 'function') {
           raw = await active.run.control(QUOTA_METHOD, [{ skipBehaviors: true }])
+          responseAt = active.lastApiResponseAt || responseAt
         } else if (typeof bridgeImpl.callSdkMethod === 'function') {
           raw = await bridgeImpl.callSdkMethod({
             cwd: settings.defaultCwd || '/home/claude',
@@ -198,25 +311,104 @@ export async function createWorkbenchServer({
             args: [{ skipBehaviors: true }],
             timeoutMs: 25_000,
           })
+          responseAt = Date.now()
         }
-        const normalized = normalizeUsageQuota(raw, { now: Date.now(), source: 'sdk-usage' })
+        const normalized = applyQuotaRaw(raw, sessionId || null, { responseAt, source: 'sdk-usage' })
         if (normalized) {
-          updateQuotaSnapshot(normalized, sessionId || null)
-          return { ok: true, quota: normalized, cached: false, stale: false }
+          quotaFailureCount = 0
+          quotaBackoffUntil = 0
+          return { ok: true, quota: normalized, cached: false, stale: false, expired: hasExpiredQuotaWindow(normalized, Date.now()) }
         }
-        return { ok: false, quota: quotaCache, cached: Boolean(quotaCache), stale: true, error: '当前账号未返回额度数据' }
+        quotaFailureCount += 1
+        quotaBackoffUntil = Date.now() + computeQuotaBackoffMs(quotaFailureCount)
+        return {
+          ok: false,
+          quota: quotaCache,
+          cached: Boolean(quotaCache),
+          stale: true,
+          expired,
+          backoffUntil: quotaBackoffUntil,
+          error: '当前账号未返回额度数据',
+        }
       } catch (error) {
-        return { ok: false, quota: quotaCache, cached: Boolean(quotaCache), stale: true, error: error?.message || String(error) }
+        quotaFailureCount += 1
+        quotaBackoffUntil = Date.now() + computeQuotaBackoffMs(quotaFailureCount)
+        return {
+          ok: false,
+          quota: quotaCache,
+          cached: Boolean(quotaCache),
+          stale: true,
+          expired,
+          backoffUntil: quotaBackoffUntil,
+          error: error?.message || String(error),
+        }
       } finally {
         quotaInflight = null
       }
     })()
     return quotaInflight
   }
+
+  /**
+   * Guard against CLI versions clamping `rawMaxTokens` / `maxTokens` down to `autoCompactWindow`:
+   * remember the widest reported window per model so the percentage reflects true model capacity.
+   */
+  function normalizeContextUsage(raw, session) {
+    if (!raw || typeof raw !== 'object') return null
+    const modelKey = String(raw.model || session?.modelActual || session?.model || 'default').trim().toLowerCase()
+    const rawMax = typeof raw.rawMaxTokens === 'number' && Number.isFinite(raw.rawMaxTokens) && raw.rawMaxTokens > 0
+      ? raw.rawMaxTokens
+      : null
+    const reportedMax = typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) && raw.maxTokens > 0
+      ? raw.maxTokens
+      : null
+    const autoCompact = typeof raw.autoCompactWindow === 'number' && Number.isFinite(raw.autoCompactWindow) && raw.autoCompactWindow > 0
+      ? raw.autoCompactWindow
+      : null
+    const prevMap = session?.observedMaxTokensByModel && typeof session.observedMaxTokensByModel === 'object'
+      ? session.observedMaxTokensByModel
+      : {}
+    const prevKnown = typeof prevMap[modelKey] === 'number' ? prevMap[modelKey] : 0
+    const candidate = Math.max(rawMax || 0, reportedMax || 0)
+    const clampedToCompact = Boolean(autoCompact && candidate > 0 && candidate === autoCompact && prevKnown > autoCompact)
+    const effectiveMax = clampedToCompact ? prevKnown : Math.max(candidate, prevKnown)
+    if (session && candidate > prevKnown && (!autoCompact || candidate > autoCompact || prevKnown === 0)) {
+      session.observedMaxTokensByModel = { ...prevMap, [modelKey]: candidate }
+    }
+    const totalTokens = typeof raw.totalTokens === 'number' && Number.isFinite(raw.totalTokens) ? raw.totalTokens : null
+    const percentage = totalTokens !== null && effectiveMax > 0
+      ? Math.max(0, Math.min(100, Math.round((totalTokens / effectiveMax) * 100)))
+      : (typeof raw.percentage === 'number' ? raw.percentage : undefined)
+    return {
+      ...raw,
+      ...(effectiveMax > 0 ? { maxTokens: effectiveMax, rawMaxTokens: effectiveMax } : {}),
+      ...(autoCompact ? { autoCompactWindow: autoCompact } : {}),
+      ...(clampedToCompact ? { clamped: true } : {}),
+      ...(percentage !== undefined ? { percentage } : {}),
+    }
+  }
   let fastModeSupportCache = null
   let fastModeSupportInflight = null
   let coreCatalogInflight = new Map()
   const FAST_MODE_SUPPORT_TTL_MS = 10 * 60_000
+  // Hydrate persisted SDK catalog on startup so restarting the desktop shell avoids a cold WSL claude spawn.
+  {
+    const persisted = store.getLastSdkCatalog?.()
+    if (persisted && typeof persisted === 'object' && Date.now() - (persisted.at || 0) < PERSISTED_CATALOG_TTL_MS) {
+      const modelKey = `${persisted.distro || ''}|${persisted.claudeBin || ''}`
+      if (Array.isArray(persisted.fastModeModelIds)) {
+        fastModeSupportCache = { key: modelKey, at: persisted.at || Date.now(), modelIds: persisted.fastModeModelIds }
+      }
+      if (persisted.cwd && Array.isArray(persisted.commands) && persisted.commands.length > 0) {
+        slashCommandCache.set(`${modelKey}|${persisted.cwd}`, {
+          at: persisted.at || Date.now(),
+          cwd: persisted.cwd,
+          source: 'persisted-sdk-cache',
+          commands: persisted.commands,
+        })
+      }
+    }
+  }
 
   function normalizeSlashCommands(raw) {
     if (!Array.isArray(raw)) return []
@@ -256,61 +448,127 @@ export async function createWorkbenchServer({
     return record
   }
 
+  function isFastModeCacheFresh(modelKey) {
+    return Boolean(fastModeSupportCache && fastModeSupportCache.key === modelKey && Date.now() - fastModeSupportCache.at < FAST_MODE_SUPPORT_TTL_MS)
+  }
+
   /**
-   * Fetch supported commands and models in one temporary SDK Query when both caches are cold,
-   * avoiding back-to-back wsl.exe cold starts.
+   * Fetch initializationResult() (commands + models + account in one RPC) and optionally live quota
+   * in a single temporary SDK Query, avoiding back-to-back wsl.exe cold starts and extra RPCs.
    */
-  async function inspectCoreCatalog(cwd, { includeCommands = true, includeModels = true } = {}) {
+  async function inspectCoreCatalog(cwd, { useInit = false, includeCommands = true, includeModels = true, includeQuota = false } = {}) {
     if (typeof bridgeImpl.inspectSdk !== 'function') return null
-    const key = `${settings.distro}|${settings.claudeBin}|${cwd}`
+    const baseKey = `${settings.distro}|${settings.claudeBin}`
     const methods = []
-    if (includeCommands) methods.push('supportedCommands')
-    if (includeModels) methods.push('supportedModels')
+    const methodArgs = {}
+    if (useInit) {
+      methods.push('initializationResult')
+    } else {
+      if (includeCommands) methods.push('supportedCommands')
+      if (includeModels) methods.push('supportedModels')
+    }
+    if (includeQuota) {
+      methods.push(QUOTA_METHOD)
+      methodArgs[QUOTA_METHOD] = [{ skipBehaviors: true }]
+    }
     if (!methods.length) return null
-    const flightKey = `${key}|${methods.join(',')}`
+    const flightKey = `${baseKey}|${cwd}|${methods.join(',')}`
     if (coreCatalogInflight.has(flightKey)) return coreCatalogInflight.get(flightKey)
     const pending = bridgeImpl.inspectSdk({
       cwd,
       sdk: settings.sdk || {},
       methods,
-      timeoutMs: 15_000,
+      methodArgs,
+      timeoutMs: includeQuota ? 25_000 : 15_000,
     })
     coreCatalogInflight.set(flightKey, pending)
+    if (includeQuota) coreQuotaInflight = pending
     try {
       return await pending
     } finally {
       coreCatalogInflight.delete(flightKey)
+      if (coreQuotaInflight === pending) coreQuotaInflight = null
     }
   }
 
   async function getSlashCommands(cwd, { refresh = false } = {}) {
-    const key = `${settings.distro}|${settings.claudeBin}|${cwd}`
+    const modelKey = `${settings.distro}|${settings.claudeBin}`
+    const key = `${modelKey}|${cwd}`
     const cached = slashCommandCache.get(key)
     if (!refresh && cached && Date.now() - cached.at < SLASH_COMMAND_TTL_MS) {
-      return { ...cached, cached: true }
+      return {
+        ...cached,
+        cached: true,
+        fastModeModelIds: isFastModeCacheFresh(modelKey) ? fastModeSupportCache.modelIds : undefined,
+        quota: quotaCache || null,
+      }
     }
     if (slashCommandInflight.has(key)) return slashCommandInflight.get(key)
     const pending = (async () => {
       if (typeof bridgeImpl.inspectSdk !== 'function') {
         throw Object.assign(new Error('Slash commands require the official Agent SDK bridge.'), { statusCode: 501 })
       }
-      const modelsCold = !fastModeSupportCache || fastModeSupportCache.key !== key || Date.now() - fastModeSupportCache.at >= FAST_MODE_SUPPORT_TTL_MS
-      const result = await inspectCoreCatalog(cwd, { includeCommands: true, includeModels: modelsCold })
-      if (modelsCold && result?.methods?.supportedModels) {
-        cacheFastModeSupport(key, result.methods.supportedModels)
+      const modelsCold = !isFastModeCacheFresh(modelKey)
+      const quotaCold = !isQuotaFresh() && !quotaInflight && !coreQuotaInflight
+      const initResult = await inspectCoreCatalog(cwd, {
+        useInit: true,
+        includeCommands: false,
+        includeModels: false,
+        includeQuota: quotaCold,
+      })
+      const initEntry = initResult?.methods?.initializationResult
+      const initObj = initEntry?.ok && initEntry.value && typeof initEntry.value === 'object' && !Array.isArray(initEntry.value)
+        ? initEntry.value
+        : null
+      if (initObj?.account) syncQuotaAccountOwner(initObj.account)
+      if (quotaCold && initResult?.methods?.[QUOTA_METHOD]?.ok) {
+        applyQuotaRaw(initResult.methods[QUOTA_METHOD].value, null)
       }
-      const entry = result?.methods?.supportedCommands
-      if (!entry?.ok) {
-        throw Object.assign(new Error(entry?.error || 'Failed to read Claude Code slash commands.'), { statusCode: 502 })
+      let commandsRaw = Array.isArray(initObj?.commands) && initObj.commands.length > 0 ? initObj.commands : null
+      let source = 'sdk-initialization-result'
+      const hasInitModels = Array.isArray(initObj?.models) && initObj.models.length > 0
+      if (hasInitModels) {
+        cacheFastModeSupport(modelKey, { ok: true, value: initObj.models })
+      }
+      if (!commandsRaw) {
+        // Fallback for older CLI builds or test mocks without populated initializationResult().commands.
+        const fallback = await inspectCoreCatalog(cwd, {
+          includeCommands: true,
+          includeModels: modelsCold && !hasInitModels,
+          includeQuota: false,
+        })
+        if (modelsCold && !hasInitModels && fallback?.methods?.supportedModels) {
+          cacheFastModeSupport(modelKey, fallback.methods.supportedModels)
+        }
+        const entry = fallback?.methods?.supportedCommands
+        if (!entry?.ok) {
+          throw Object.assign(new Error(entry?.error || initEntry?.error || 'Failed to read Claude Code slash commands.'), { statusCode: 502 })
+        }
+        commandsRaw = entry.value
+        source = 'sdk-supported-commands'
       }
       const record = {
         at: Date.now(),
         cwd,
-        source: 'sdk-supported-commands',
-        commands: normalizeSlashCommands(entry.value),
+        source,
+        commands: normalizeSlashCommands(commandsRaw),
       }
       slashCommandCache.set(key, record)
-      return { ...record, cached: false }
+      const fastModeModelIds = isFastModeCacheFresh(modelKey) ? fastModeSupportCache.modelIds : undefined
+      store.setLastSdkCatalog?.({
+        distro: settings.distro,
+        claudeBin: settings.claudeBin,
+        cwd,
+        at: record.at,
+        commands: record.commands,
+        fastModeModelIds: fastModeModelIds || null,
+      })
+      return {
+        ...record,
+        cached: false,
+        fastModeModelIds,
+        quota: quotaCache || null,
+      }
     })()
     slashCommandInflight.set(key, pending)
     try {
@@ -322,28 +580,26 @@ export async function createWorkbenchServer({
 
   /**
    * Read which models support Claude Code's Fast mode from the live SDK (`supportedModels()`).
-   * The CLI's on-disk catalog does not always carry `supportsFastMode`, so this is the source of
-   * truth for showing the Fast mode switch. Deduplicated and cached per distro/claudeBin/cwd.
+   * Deduplicated and cached per distro/claudeBin (independent of cwd).
    */
-  async function getFastModeSupport() {
+  async function getFastModeSupport({ cachedOnly = false } = {}) {
     const cwd = isSafeCwd(settings.defaultCwd) ? settings.defaultCwd : '/home/claude'
-    const key = `${settings.distro}|${settings.claudeBin}|${cwd}`
-    if (fastModeSupportCache && fastModeSupportCache.key === key && Date.now() - fastModeSupportCache.at < FAST_MODE_SUPPORT_TTL_MS) {
-      return fastModeSupportCache
-    }
-    if (fastModeSupportInflight && fastModeSupportInflight.key === key) return fastModeSupportInflight.promise
+    const modelKey = `${settings.distro}|${settings.claudeBin}`
+    if (isFastModeCacheFresh(modelKey)) return fastModeSupportCache
+    if (cachedOnly) return fastModeSupportCache?.key === modelKey ? fastModeSupportCache : null
+    if (fastModeSupportInflight && fastModeSupportInflight.key === modelKey) return fastModeSupportInflight.promise
     if (typeof bridgeImpl.inspectSdk !== 'function') return null
     const promise = (async () => {
       try {
         const result = await inspectCoreCatalog(cwd, { includeCommands: false, includeModels: true })
-        return cacheFastModeSupport(key, result?.methods?.supportedModels)
+        return cacheFastModeSupport(modelKey, result?.methods?.supportedModels)
       } catch {
         return null
       } finally {
         if (fastModeSupportInflight?.promise === promise) fastModeSupportInflight = null
       }
     })()
-    fastModeSupportInflight = { key, promise }
+    fastModeSupportInflight = { key: modelKey, promise }
     return promise
   }
 
@@ -1084,10 +1340,12 @@ export async function createWorkbenchServer({
         if (event.type === 'assistant.completed') return
         const currentAssistant = turn.currentAssistant
         if (event.type === 'assistant.delta') {
+          markApiResponse(turn)
           queueDelta(event.text)
           return
         }
         if (event.type === 'assistant.text') {
+          markApiResponse(turn)
           flushThinking()
           flushDelta()
           deltaState.liveText = String(event.text || '')
@@ -1287,10 +1545,12 @@ export async function createWorkbenchServer({
           return
         }
         if (event.type === 'rate.limit' && event.info) {
-          const merged = mergeRateLimitEvent(quotaCache, event.info)
+          markApiResponse(turn)
+          const merged = mergeRateLimitEvent(quotaCache, event.info, Date.now())
           if (merged) updateQuotaSnapshot(merged, session.id)
         }
         if (event.type === 'result' && event.usageReport) {
+          markApiResponse(turn)
           const fromReport = normalizeUsageQuota(
             {
               subscription_type: quotaCache?.subscriptionType || null,
@@ -1298,12 +1558,9 @@ export async function createWorkbenchServer({
               rate_limits: event.usageReport.rate_limits,
               session: event.usageReport.session,
             },
-            { now: Date.now(), source: 'usage-report' },
+            { now: Date.now(), responseAt: Date.now(), source: 'usage-report', accountKey: quotaCache?.accountKey || null },
           )
           if (fromReport) {
-            if (!fromReport.breakdown.length && quotaCache?.breakdown?.length) {
-              fromReport.breakdown = quotaCache.breakdown
-            }
             updateQuotaSnapshot(fromReport, session.id)
           }
         }
@@ -1534,12 +1791,15 @@ export async function createWorkbenchServer({
         stat = await fsp.stat(filePath)
       }
       const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream'
-      res.writeHead(200, {
+      const isHtml = path.extname(filePath).toLowerCase() === '.html'
+      const headers = {
         'content-type': type,
         'content-length': stat.size,
         'cache-control': normalized.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
         'x-content-type-options': 'nosniff',
-      })
+      }
+      if (isHtml) headers['content-security-policy'] = LOOPBACK_CSP
+      res.writeHead(200, headers)
       if (req.method === 'HEAD') return res.end()
       const stream = fs.createReadStream(filePath)
       stream.on('error', () => {
@@ -1553,7 +1813,12 @@ export async function createWorkbenchServer({
       if (!path.extname(normalized)) {
         try {
           const html = await fsp.readFile(path.join(distDir, 'index.html'))
-          res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' })
+          res.writeHead(200, {
+            'content-type': MIME['.html'],
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': LOOPBACK_CSP,
+          })
           return res.end(html)
         } catch {
           // Fall through to build hint.
@@ -1576,8 +1841,18 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/quota' && method === 'GET') {
       const force = url.searchParams.get('refresh') === '1'
+      const reason = url.searchParams.get('reason') === 'popover' ? 'popover' : 'passive'
       const sessionId = url.searchParams.get('sessionId') || null
-      return sendJson(res, 200, await fetchLiveQuota({ force, sessionId }))
+      return sendJson(res, 200, await fetchLiveQuota({ force, reason, sessionId }))
+    }
+    if (pathname === '/api/claude/auth-status' && method === 'GET') {
+      if (typeof bridgeImpl.authStatus !== 'function') {
+        return sendJson(res, 501, { ok: false, loggedIn: false, error: 'authStatus is unavailable on this bridge.' })
+      }
+      const status = await bridgeImpl.authStatus()
+      if (status?.ok && status.loggedIn) syncQuotaAccountOwner(status)
+      const { email: _omitEmail, ...publicAuth } = status || {}
+      return sendJson(res, 200, publicAuth)
     }
     if (pathname === '/api/wsl/status' && method === 'GET') {
       const distro = settings.distro || DEFAULT_DISTRO
@@ -1745,7 +2020,8 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/claude/models' && method === 'GET') {
       const catalog = await filesImpl.readModelCatalog()
-      const support = await getFastModeSupport()
+      const cachedOnly = url.searchParams.get('cachedOnly') === '1'
+      const support = await getFastModeSupport({ cachedOnly })
       if (support) {
         const fastIds = new Set(support.modelIds)
         catalog.models = catalog.models.map((model) => ({ ...model, supportsFastMode: fastIds.has(model.id) }))
@@ -1909,12 +2185,24 @@ export async function createWorkbenchServer({
         return sendJson(res, 501, { ok: false, error: 'SDK inspection requires the official Agent SDK bridge.' })
       }
       const methodsParam = url.searchParams.get('methods')
-      const methods = methodsParam ? methodsParam.split(',').map((item) => item.trim()).filter(Boolean) : SDK_INSPECT_METHODS
+      // Omit getContextUsage from the default idle probe because an empty temporary Query has no session history.
+      const defaultInspectMethods = SDK_INSPECT_METHODS.filter((item) => item !== 'getContextUsage')
+      const methods = methodsParam ? methodsParam.split(',').map((item) => item.trim()).filter(Boolean) : defaultInspectMethods
       const invalid = methods.filter((method) => !SDK_INSPECT_METHODS.includes(method))
       if (invalid.length) {
         return sendJson(res, 400, { ok: false, error: `Unsupported inspection methods: ${invalid.join(', ')}` })
       }
       const result = await bridgeImpl.inspectSdk({ cwd, sdk: settings.sdk, methods })
+      if (result?.methods?.accountInfo?.ok) {
+        syncQuotaAccountOwner(result.methods.accountInfo.value)
+      } else if (typeof bridgeImpl.authStatus === 'function') {
+        const localAuth = await bridgeImpl.authStatus().catch(() => null)
+        if (localAuth) {
+          if (localAuth.ok && localAuth.loggedIn) syncQuotaAccountOwner(localAuth)
+          const { email: _omitEmail, ...publicAuth } = localAuth
+          result.authStatus = publicAuth
+        }
+      }
       return sendJson(res, 200, { ok: true, ...result })
     }
 
@@ -1945,7 +2233,8 @@ export async function createWorkbenchServer({
       if (typeof bridgeImpl.prewarm !== 'function') {
         return sendJson(res, 501, { ok: false, error: 'SDK prewarm requires the official Agent SDK bridge.' })
       }
-      const result = await bridgeImpl.prewarm({ cwd, sdk: settings.sdk })
+      const allowBypass = Boolean(body.allowBypass ?? settings.permissionMode === 'bypassPermissions')
+      const result = await bridgeImpl.prewarm({ cwd, sdk: settings.sdk, allowBypass })
       return sendJson(res, 200, { ok: Boolean(result.ok), ...result })
     }
 
@@ -2014,8 +2303,8 @@ export async function createWorkbenchServer({
           const next = normalizePermissionMode(args[0])
           if (!PERMISSION_MODES.includes(next)) return sendJson(res, 400, { ok: false, error: 'Invalid permission mode.' })
           payload = [next]
-          store.updateSession(session.id, { permissionMode: next })
           if (!active) {
+            store.updateSession(session.id, { permissionMode: next })
             emit(session.id, { type: 'session.updated', session })
             return sendJson(res, 200, { ok: true, deferred: true, session })
           }
@@ -2054,6 +2343,13 @@ export async function createWorkbenchServer({
             return sendJson(res, 501, { ok: false, error: 'Active turn does not support SDK controls.' })
           }
           result = await active.run.control(action, payload)
+          // Record the effective permission mode returned by the CLI rather than assuming the request succeeded verbatim.
+          if (session && action === 'setPermissionMode') {
+            const effectiveMode = result && typeof result === 'object' && typeof result.mode === 'string'
+              ? normalizePermissionMode(result.mode)
+              : normalizePermissionMode(payload[0])
+            store.updateSession(session.id, { permissionMode: effectiveMode })
+          }
         } else {
           if (action === 'setModel' || action === 'setPermissionMode' || action === 'setMaxThinkingTokens') {
             return sendJson(res, 200, { ok: true, deferred: true, session })
@@ -2132,11 +2428,19 @@ export async function createWorkbenchServer({
         if (body.ultracode !== undefined) patch.ultracode = body.ultracode
         if (body.permissionMode !== undefined) patch.permissionMode = body.permissionMode
         if (body.sdk !== undefined) patch.sdk = body.sdk
-        const updated = store.updateSession(session.id, patch)
+        let updated = store.updateSession(session.id, patch)
         const active = activeTurns.get(session.id)
         if (active && typeof active.run?.control === 'function') {
           if (patch.model !== undefined) void active.run.control('setModel', [patch.model]).catch(() => {})
-          if (patch.permissionMode !== undefined) void active.run.control('setPermissionMode', [patch.permissionMode]).catch(() => {})
+          if (patch.permissionMode !== undefined) {
+            const applied = await active.run.control('setPermissionMode', [patch.permissionMode]).catch(() => null)
+            if (applied && typeof applied === 'object' && typeof applied.mode === 'string') {
+              const effectiveMode = normalizePermissionMode(applied.mode)
+              if (PERMISSION_MODES.includes(effectiveMode) && effectiveMode !== updated.permissionMode) {
+                updated = store.updateSession(session.id, { permissionMode: effectiveMode })
+              }
+            }
+          }
           if (patch.sdk && Object.prototype.hasOwnProperty.call(patch.sdk, 'maxThinkingTokens')) {
             void active.run.control('setMaxThinkingTokens', [patch.sdk.maxThinkingTokens ?? null]).catch(() => {})
           }
@@ -2396,22 +2700,40 @@ export async function createWorkbenchServer({
       const session = store.getSession(contextUsageMatch[1])
       if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
       const detail = url.searchParams.get('detail') === 'full' ? 'full' : 'summary'
+      const live = url.searchParams.get('live') === '1'
       const active = activeTurns.get(session.id)
       try {
         let usage = null
         if (active && typeof active.run?.control === 'function') {
-          usage = await active.run.control('getContextUsage', [{ detail }])
-        } else if (session.claudeSessionId && typeof bridgeImpl.callSdkMethod === 'function') {
-          usage = await bridgeImpl.callSdkMethod({
+          const rawUsage = await active.run.control('getContextUsage', [{ detail }])
+          usage = normalizeContextUsage(rawUsage, session)
+          if (usage && typeof usage === 'object') {
+            session.lastContextUsage = usage
+            store.persist()
+          }
+          return sendJson(res, 200, { ok: true, usage, cached: false })
+        }
+        if (!live) {
+          // Idle sessions return the cached snapshot without cold-starting a WSL claude CLI process.
+          return sendJson(res, 200, { ok: true, usage: session.lastContextUsage || null, cached: true })
+        }
+        if (session.claudeSessionId && typeof bridgeImpl.callSdkMethod === 'function') {
+          const rawUsage = await bridgeImpl.callSdkMethod({
             cwd: session.cwd,
             sdk: { ...(settings.sdk || {}), ...(session.sdk || {}) },
             method: 'getContextUsage',
             args: [{ detail }],
+            resumeSessionId: session.claudeSessionId,
           })
+          usage = normalizeContextUsage(rawUsage, session)
+          if (usage && typeof usage === 'object') {
+            session.lastContextUsage = usage
+            store.persist()
+          }
         }
-        return sendJson(res, 200, { ok: true, usage })
+        return sendJson(res, 200, { ok: true, usage, cached: false })
       } catch (error) {
-        return sendJson(res, 200, { ok: false, usage: null, error: error?.message || String(error) })
+        return sendJson(res, 200, { ok: false, usage: session.lastContextUsage || null, error: error?.message || String(error) })
       }
     }
 

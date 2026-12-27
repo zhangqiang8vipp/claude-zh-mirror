@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { query, prewarm as sdkPrewarm } from '@anthropic-ai/claude-agent-sdk'
 import {
   ClaudeBridge as LegacyClaudeBridge,
+  NONESSENTIAL_CLAUDE_ENV,
   buildWslArgs,
 } from './claude-bridge.mjs'
 import { ClaudeTurnParser, stderrTail } from './claude-parser.mjs'
@@ -177,7 +178,8 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       // The official SDK adds variables such as CLAUDE_CODE_ENTRYPOINT=sdk-ts that enable the
       // stdio permission prompt (canUseTool). WSL does not inherit arbitrary Windows env vars,
       // so pass only the SDK-changed variables inline through `/usr/bin/env`.
-      const linuxEnv = {}
+      // Disable non-essential CLI telemetry / auto-update / crash-report traffic without modifying WSL settings.json.
+      const linuxEnv = { ...NONESSENTIAL_CLAUDE_ENV }
       if (spawnOptions.env && typeof spawnOptions.env === 'object') {
         for (const [key, value] of Object.entries(spawnOptions.env)) {
           if (key.toUpperCase() === 'PATH') continue
@@ -245,6 +247,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       uuid: currentUuid,
     })
     const abortController = new AbortController()
+    let activeAbortController = abortController
     const effectiveEffort = VALID_EFFORTS.has(effort) ? effort : 'high'
     const sdkPermissionMode = mapSdkPermissionMode(permissionMode)
     let activeChild = null
@@ -397,6 +400,9 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       effort: effectiveEffort,
       permissionMode: sdkPermissionMode,
       includePartialMessages: true,
+      // Explicitly disable optional extra Anthropic calls unless the user turns them on in SDK options.
+      promptSuggestions: extras.promptSuggestions === true,
+      agentProgressSummaries: extras.agentProgressSummaries === true,
       enableFileCheckpointing: extras.enableFileCheckpointing !== false,
       abortController,
       // The SDK expects a host cwd; our custom spawn below runs the process in the WSL cwd.
@@ -521,13 +527,75 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     else if (sessionId) sdkOptions.sessionId = sessionId
 
     let iterable = null
-    try {
-      iterable = this.sdkQueryImpl({ prompt: inputQueue, options: sdkOptions })
-      queryRef = iterable
-    } catch (error) {
-      inputQueue.close()
-      failure = error
-      stderr += `${stderr ? '\n' : ''}${error.message || String(error)}`
+    let claimedSpare = null
+    const wantInteractive = Boolean(interactivePermissions && sdkOptions.permissionPrompts !== 'none')
+    const spareEntry = this._spare
+    const canClaimSpare = Boolean(
+      spareEntry &&
+      !resumeSessionId &&
+      !sessionId &&
+      spareEntry.cwd === cwd &&
+      !spareEntry.exited &&
+      !spareEntry.child?.killed &&
+      spareEntry.child?.exitCode == null &&
+      spareEntry.interactivePermissions === wantInteractive &&
+      (sdkPermissionMode !== 'bypassPermissions' || spareEntry.allowBypass) &&
+      typeof spareEntry.spare?.claim === 'function',
+    )
+    if (canClaimSpare) {
+      this._spare = null
+      spareEntry.activeTurnHandlers = {
+        canUseTool,
+        onElicitation,
+        onUserDialog,
+        onStderr: (text) => {
+          stderr += text
+          if (stderr.length > 64_000) stderr = stderr.slice(-64_000)
+          onStderr(text)
+        },
+      }
+      const claimSettings = inlineSettings && typeof inlineSettings === 'object' && !Array.isArray(inlineSettings)
+        ? inlineSettings
+        : undefined
+      try {
+        iterable = spareEntry.spare.claim({
+          prompt: inputQueue,
+          options: {
+            cwd,
+            ...(model ? { model } : {}),
+            permissionMode: sdkPermissionMode,
+            ...(extras.additionalDirectories ? { additionalDirectories: extras.additionalDirectories } : {}),
+            ...(claimSettings ? { settings: claimSettings } : {}),
+          },
+        })
+        claimedSpare = spareEntry
+        queryRef = iterable
+        activeChild = spareEntry.child
+        activeAbortController = spareEntry.abortController || abortController
+        spareEntry.spare.claimed?.catch((claimError) => {
+          const msg = claimError?.message || String(claimError)
+          onStderr(`[workbench] prewarmed spare claim rejected: ${msg}\n`)
+        })
+      } catch (claimError) {
+        onStderr(`[workbench] prewarmed spare claim failed, falling back to cold query: ${claimError?.message || String(claimError)}\n`)
+        try { spareEntry.spare?.close?.() } catch { /* ignore */ }
+        try { spareEntry.abortController?.abort() } catch { /* ignore */ }
+        if (spareEntry.child) {
+          try { this.killTree(spareEntry.child) } catch { /* ignore */ }
+        }
+        iterable = null
+        claimedSpare = null
+      }
+    }
+    if (!iterable) {
+      try {
+        iterable = this.sdkQueryImpl({ prompt: inputQueue, options: sdkOptions })
+        queryRef = iterable
+      } catch (error) {
+        inputQueue.close()
+        failure = error
+        stderr += `${stderr ? '\n' : ''}${error.message || String(error)}`
+      }
     }
 
     const done = (async () => {
@@ -748,9 +816,12 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         }
         pendingDialogs.clear()
         try {
-          abortController.abort()
+          activeAbortController.abort()
         } catch {
           // ignore
+        }
+        if (claimedSpare) {
+          try { claimedSpare.spare?.close?.() } catch { /* ignore */ }
         }
         if (activeChild) this.killTree(activeChild)
       },
@@ -834,7 +905,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     }
   }
 
-  async inspectSdk({ cwd = '/home/claude', sdk = {}, methods = SDK_INSPECT_METHODS, timeoutMs = 20_000 } = {}) {
+  async inspectSdk({ cwd = '/home/claude', sdk = {}, methods = SDK_INSPECT_METHODS, methodArgs = {}, timeoutMs = 20_000 } = {}) {
     return this._withQuery({ cwd, sdk, timeoutMs }, async (q) => {
       const entries = await Promise.all(
         methods.map(async (method) => {
@@ -842,7 +913,8 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
             return [method, { ok: false, error: 'Method not available in this SDK version.' }]
           }
           try {
-            return [method, { ok: true, value: await q[method]() }]
+            const args = Array.isArray(methodArgs?.[method]) ? methodArgs[method] : []
+            return [method, { ok: true, value: await q[method](...args) }]
           } catch (error) {
             return [method, { ok: false, error: error?.message || String(error) }]
           }
@@ -852,9 +924,9 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     })
   }
 
-  async callSdkMethod({ cwd = '/home/claude', sdk = {}, method, args = [], timeoutMs = 20_000 } = {}) {
+  async callSdkMethod({ cwd = '/home/claude', sdk = {}, method, args = [], timeoutMs = 20_000, resumeSessionId = '' } = {}) {
     if (!SDK_CONTROL_METHODS.has(method)) throw new Error(`Unsupported SDK control method: ${method}`)
-    return this._withQuery({ cwd, sdk, timeoutMs }, async (q) => {
+    return this._withQuery({ cwd, sdk, timeoutMs, resumeSessionId }, async (q) => {
       if (typeof q?.[method] !== 'function') {
         throw new Error(`SDK control method is not available: ${method}`)
       }
@@ -897,31 +969,80 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
 
   /**
    * Prewarm a spare WSL Claude process using the official SDK `prewarm()` API so the next
-   * turn skips cold startup latency. Only one spare slot is kept and disposed on close().
+   * fresh turn in the same `cwd` claims it and skips cold startup latency. Only one spare slot
+   * is kept; `runTurn()` claims it automatically when compatible, or `disposeSpare()` discards it.
    */
-  async prewarm({ cwd = '/home/claude', sdk = {}, initializeTimeoutMs = 30_000 } = {}) {
+  async prewarm({ cwd = '/home/claude', sdk = {}, allowBypass = false, initializeTimeoutMs = 30_000 } = {}) {
     if (typeof this.sdkPrewarmImpl !== 'function') {
       return { ok: false, supported: false, reason: 'SDK prewarm() is unavailable in this runtime.' }
     }
     await this.disposeSpare()
     let registeredChild = null
     const abortController = new AbortController()
-    const extras = buildSdkQueryExtras(sdk, { log: this.log })
+    const { extras, interactivePermissions } = buildSdkQueryExtras(sdk)
+    const wantInteractive = Boolean(interactivePermissions && extras.permissionPrompts !== 'none')
+    const entry = {
+      spare: null,
+      child: null,
+      abortController,
+      cwd,
+      at: Date.now(),
+      allowBypass: Boolean(allowBypass),
+      interactivePermissions: wantInteractive,
+      exited: false,
+      activeTurnHandlers: null,
+    }
     const options = {
-      ...extras.options,
+      ...extras,
       cwd: this.hostCwd,
       abortController,
+      ...(allowBypass ? { allowDangerouslySkipPermissions: true } : {}),
+      ...(wantInteractive
+        ? {
+            canUseTool: (toolName, input, opts) => {
+              const fn = entry.activeTurnHandlers?.canUseTool
+              return fn
+                ? fn(toolName, input, opts)
+                : Promise.resolve({ behavior: 'deny', message: 'Interactive permission handler not attached.' })
+            },
+            onElicitation: (request, opts) => {
+              const fn = entry.activeTurnHandlers?.onElicitation
+              return fn ? fn(request, opts) : Promise.resolve({ action: 'cancel' })
+            },
+            onUserDialog: (dialogKind, request, opts) => {
+              const fn = entry.activeTurnHandlers?.onUserDialog
+              return fn ? fn(dialogKind, request, opts) : Promise.resolve({ behavior: 'cancelled' })
+            },
+            supportedDialogKinds: ['refusal_fallback_prompt'],
+          }
+        : {}),
+      stderr: (data) => {
+        entry.activeTurnHandlers?.onStderr?.(String(data || ''))
+      },
       spawnClaudeCodeProcess: this._spawnFor({
         cwd,
         abortController,
         registerChild: (child) => {
           registeredChild = child
+          entry.child = child
         },
       }),
     }
     const spare = await this.sdkPrewarmImpl({ options, initializeTimeoutMs })
-    this._spare = { spare, child: registeredChild, abortController, cwd, at: Date.now() }
-    return { ok: true, supported: true, warmedAt: this._spare.at, cwd }
+    entry.spare = spare
+    entry.child = registeredChild
+    spare?.exited?.then?.(
+      () => {
+        entry.exited = true
+        if (this._spare === entry) this._spare = null
+      },
+      () => {
+        entry.exited = true
+        if (this._spare === entry) this._spare = null
+      },
+    )
+    this._spare = entry
+    return { ok: true, supported: true, warmedAt: entry.at, cwd, interactivePermissions: wantInteractive, allowBypass: entry.allowBypass }
   }
 
   async disposeSpare() {

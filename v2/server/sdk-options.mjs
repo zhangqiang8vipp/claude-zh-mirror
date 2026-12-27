@@ -91,6 +91,21 @@ const OBJECT_KEYS = new Set([
 
 const NUMBER_KEYS = new Set(['maxTurns', 'maxBudgetUsd', 'maxThinkingTokens', 'loadTimeoutMs'])
 const ARRAY_KEYS = new Set(['plugins', 'tools'])
+const BLOCKED_EXTRA_ARG_KEYS = new Set([
+  'cwd',
+  'model',
+  'effort',
+  'permission-mode',
+  'resume',
+  'session-id',
+  'dangerously-skip-permissions',
+  'allow-dangerously-skip-permissions',
+  'print',
+  'input-format',
+  'output-format',
+  'include-partial-messages',
+])
+const EXTRA_ARG_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 
 export const HOOK_OBSERVER_EVENTS = [
   'PreToolUse',
@@ -210,6 +225,34 @@ export function normalizeSdkOptions(input, { strict = true } = {}) {
       } else {
         fail('must be "all" or an array of strings')
       }
+      continue
+    }
+    if (key === 'extraArgs') {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        fail('must be a JSON object mapping CLI flag names to strings or null')
+        continue
+      }
+      const cleaned = {}
+      let invalid = false
+      for (const [flag, flagVal] of Object.entries(value)) {
+        if (!EXTRA_ARG_KEY_RE.test(flag)) {
+          fail(`invalid CLI flag name "${flag}"`)
+          invalid = true
+          break
+        }
+        if (BLOCKED_EXTRA_ARG_KEYS.has(flag.toLowerCase())) {
+          fail(`CLI flag "${flag}" is managed by the workbench and cannot be overridden`)
+          invalid = true
+          break
+        }
+        if (flagVal !== null && (typeof flagVal !== 'string' || flagVal.includes('\0'))) {
+          fail(`value for "${flag}" must be a string without NUL bytes or null`)
+          invalid = true
+          break
+        }
+        cleaned[flag] = flagVal
+      }
+      if (!invalid) result[key] = cleaned
       continue
     }
     if (OBJECT_KEYS.has(key)) {

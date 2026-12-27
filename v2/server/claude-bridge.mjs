@@ -3,6 +3,12 @@ import { ClaudeTurnParser, parseJsonLine, stderrTail, splitJsonLines } from './c
 import { DEFAULT_CLAUDE_BIN, DEFAULT_DISTRO, windowsSystemExe } from './paths.mjs'
 
 export const CLAUDE_BRIDGE_CHANNEL = 'wsl-claude-cli'
+export const NONESSENTIAL_CLAUDE_ENV = Object.freeze({
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  DISABLE_AUTOUPDATER: '1',
+  DISABLE_TELEMETRY: '1',
+  DISABLE_ERROR_REPORTING: '1',
+})
 
 const VALID_PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions']
 const VALID_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -123,7 +129,13 @@ export class ClaudeBridge {
       try {
         child = this.spawnImpl(
           this.wslExe,
-          buildWslArgs({ distro: this.distro, cwd: '/home/claude', claudeBin: this.claudeBin, args: ['--version'] }),
+          buildWslArgs({
+            distro: this.distro,
+            cwd: '/home/claude',
+            claudeBin: this.claudeBin,
+            args: ['--version'],
+            env: NONESSENTIAL_CLAUDE_ENV,
+          }),
           {
             env: { ...process.env, WSL_UTF8: '1' },
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -164,6 +176,73 @@ export class ClaudeBridge {
           error: stderrTail(stderr || stdout || `wsl.exe exited with code ${code}`),
           distro: this.distro,
           claudeBin: this.claudeBin,
+        })
+      })
+    })
+  }
+
+  /**
+   * Read local Claude Code login status via `claude auth status --json` (no network request,
+   * exit code 1 is valid JSON when signed out). Never exposes tokens or raw secrets.
+   */
+  authStatus({ timeoutMs = 10_000 } = {}) {
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      }
+      let child
+      try {
+        child = this.spawnImpl(
+          this.wslExe,
+          buildWslArgs({
+            distro: this.distro,
+            cwd: '/home/claude',
+            claudeBin: this.claudeBin,
+            args: ['auth', 'status', '--json'],
+            env: NONESSENTIAL_CLAUDE_ENV,
+          }),
+          {
+            env: { ...process.env, WSL_UTF8: '1' },
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          },
+        )
+      } catch (error) {
+        return done({ ok: false, loggedIn: false, error: error.message })
+      }
+      const out = []
+      const err = []
+      const timer = setTimeout(() => {
+        this.killTree(child)
+        done({ ok: false, loggedIn: false, error: 'claude auth status timed out' })
+      }, timeoutMs)
+      child.stdout?.on('data', (chunk) => out.push(Buffer.from(chunk)))
+      child.stderr?.on('data', (chunk) => err.push(Buffer.from(chunk)))
+      child.once('error', (error) => done({ ok: false, loggedIn: false, error: error.message }))
+      child.once('close', () => {
+        const stdout = decodeWslText(Buffer.concat(out)).trim()
+        const stderr = decodeWslText(Buffer.concat(err)).trim()
+        const parsed = parseJsonLine(stdout) || (() => {
+          try {
+            return stdout ? JSON.parse(stdout) : null
+          } catch {
+            return null
+          }
+        })()
+        if (!parsed || typeof parsed !== 'object') {
+          return done({ ok: false, loggedIn: false, error: stderrTail(stderr || stdout || 'auth status returned invalid JSON') })
+        }
+        return done({
+          ok: true,
+          loggedIn: Boolean(parsed.loggedIn),
+          authMethod: typeof parsed.authMethod === 'string' ? parsed.authMethod : null,
+          apiProvider: typeof parsed.apiProvider === 'string' ? parsed.apiProvider : null,
+          subscriptionType: typeof parsed.subscriptionType === 'string' ? parsed.subscriptionType : null,
+          email: typeof parsed.email === 'string' ? parsed.email : null,
         })
       })
     })

@@ -56,6 +56,7 @@ export class WorkbenchStore {
         this.state.sessions = Array.isArray(parsed.sessions)
           ? parsed.sessions.map(normalizeSession).filter((session) => hasConversation(session) || session.status === 'running')
           : []
+        this.state.lastQuota = parsed.lastQuota && typeof parsed.lastQuota === 'object' ? parsed.lastQuota : null
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('[store] failed to read state:', error.message)
@@ -66,6 +67,16 @@ export class WorkbenchStore {
 
   get settings() {
     return this.state.settings
+  }
+
+  getLastQuota() {
+    return this.state.lastQuota || null
+  }
+
+  setLastQuota(snapshot) {
+    this.state.lastQuota = snapshot && typeof snapshot === 'object' ? snapshot : null
+    this.persist()
+    return this.state.lastQuota
   }
 
   updateSettings(patch) {

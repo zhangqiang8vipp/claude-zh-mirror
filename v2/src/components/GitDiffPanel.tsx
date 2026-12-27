@@ -25,6 +25,7 @@ import { cn } from '../lib/utils'
 import type { GitCommitDiffResult, GitDiffResult, GitLogCommit, GitStatusResult } from '../types'
 import { BranchSwitcherPopover } from './git/BranchSwitcherPopover'
 import { Checkbox } from './ui/Checkbox'
+import { confirmAction } from './ui/ConfirmDialog'
 import { Tooltip } from './ui/Tooltip'
 
 const GitPatchViewer = lazy(() => import('./git/GitPatchViewer'))
@@ -144,17 +145,18 @@ export function GitDiffPanel({
     <div className="git-panel">
       <div className="git-toolbar">
         <div className="git-toolbar-top">
-          <button
-            type="button"
-            className="git-branch git-branch-btn"
-            disabled={!status?.isRepo}
-            onClick={() => setSwitcherOpen((v) => !v)}
-            title={status?.toplevel || targetPath}
-          >
-            <GitBranch size={12} />
-            <span className="truncate">{branchLabel}</span>
-            {status?.isRepo && <ChevronRight size={11} className="opacity-55 shrink-0" />}
-          </button>
+          <Tooltip content={status?.toplevel || targetPath}>
+            <button
+              type="button"
+              className="git-branch git-branch-btn"
+              disabled={!status?.isRepo}
+              onClick={() => setSwitcherOpen((v) => !v)}
+            >
+              <GitBranch size={12} />
+              <span className="truncate">{branchLabel}</span>
+              {status?.isRepo && <ChevronRight size={11} className="opacity-55 shrink-0" />}
+            </button>
+          </Tooltip>
           <div className="git-toolbar-actions">
             {status?.isRepo && (
               <>
@@ -355,7 +357,9 @@ export function GitDiffPanel({
               {status.staged.map((item) => (
                 <div key={`s-${item.file}`} className="git-change-row">
                   <span className="git-code-badge is-s">{item.code}</span>
-                  <code className="truncate flex-1" title={item.file}>{item.file}</code>
+                  <Tooltip content={item.file}>
+                    <code className="truncate flex-1">{item.file}</code>
+                  </Tooltip>
                   {(item.added || 0) > 0 && <span className="rewind-add">+{item.added}</span>}
                   {(item.removed || 0) > 0 && <span className="rewind-del">-{item.removed}</span>}
                   <Tooltip content="取消暂存">
@@ -393,7 +397,9 @@ export function GitDiffPanel({
               {status.unstaged.map((item) => (
                 <div key={`u-${item.file}`} className="git-change-row">
                   <span className="git-code-badge is-m">{item.code}</span>
-                  <code className="truncate flex-1" title={item.file}>{item.file}</code>
+                  <Tooltip content={item.file}>
+                    <code className="truncate flex-1">{item.file}</code>
+                  </Tooltip>
                   {(item.added || 0) > 0 && <span className="rewind-add">+{item.added}</span>}
                   {(item.removed || 0) > 0 && <span className="rewind-del">-{item.removed}</span>}
                   <Tooltip content="暂存">
@@ -412,9 +418,21 @@ export function GitDiffPanel({
                       className="mini-icon-btn"
                       disabled={busy}
                       onClick={() => {
-                        if (window.confirm(`确定丢弃 ${item.file} 的未暂存改动吗？此操作无法撤销。`)) {
-                          void runGitAction('已丢弃改动', () => api.gitDiscard(targetPath, { files: [item.file] }))
-                        }
+                        void (async () => {
+                          const ok = await confirmAction({
+                            tone: 'danger',
+                            icon: 'undo',
+                            title: '丢弃未暂存的改动？',
+                            target: item.file,
+                            targetMono: true,
+                            description: '工作区中的未暂存修改将回退到上次暂存或提交的状态。',
+                            impacts: [{ text: '此操作无法撤销', tone: 'danger' }],
+                            confirmLabel: '丢弃改动',
+                          })
+                          if (ok) {
+                            void runGitAction('已丢弃改动', () => api.gitDiscard(targetPath, { files: [item.file] }))
+                          }
+                        })()
                       }}
                     >
                       <Undo2 size={11} />
@@ -441,7 +459,9 @@ export function GitDiffPanel({
               {status.untracked.slice(0, 40).map((file) => (
                 <div key={`t-${file}`} className="git-change-row">
                   <span className="git-code-badge is-u">U</span>
-                  <code className="truncate flex-1" title={file}>{file}</code>
+                  <Tooltip content={file}>
+                    <code className="truncate flex-1">{file}</code>
+                  </Tooltip>
                   <Tooltip content="暂存">
                     <button
                       type="button"
@@ -459,14 +479,25 @@ export function GitDiffPanel({
                       disabled={busy}
                       onClick={() => {
                         const isDir = file.endsWith('/')
-                        const prompt = isDir
-                          ? `确定永久删除未跟踪目录 ${file} 及其全部内容吗？`
-                          : `确定永久删除未跟踪文件 ${file} 吗？`
-                        if (window.confirm(prompt)) {
-                          void runGitAction(isDir ? '已删除未跟踪目录' : '已删除未跟踪文件', () =>
-                            api.gitDiscard(targetPath, { untracked: [file] }),
-                          )
-                        }
+                        void (async () => {
+                          const ok = await confirmAction({
+                            tone: 'danger',
+                            icon: 'trash',
+                            title: isDir ? '永久删除未跟踪目录？' : '永久删除未跟踪文件？',
+                            target: file,
+                            targetMono: true,
+                            description: isDir
+                              ? '该目录及其内部所有文件将被直接删除，不经过回收站。'
+                              : '该文件将被直接删除，不经过回收站。',
+                            impacts: [{ text: '此操作无法撤销', tone: 'danger' }],
+                            confirmLabel: isDir ? '删除目录' : '删除文件',
+                          })
+                          if (ok) {
+                            void runGitAction(isDir ? '已删除未跟踪目录' : '已删除未跟踪文件', () =>
+                              api.gitDiscard(targetPath, { untracked: [file] }),
+                            )
+                          }
+                        })()
                       }}
                     >
                       <Trash2 size={11} />

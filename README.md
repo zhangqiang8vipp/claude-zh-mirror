@@ -1,6 +1,6 @@
 # Claude ZH · mirror-ui
 
-> 当前版本：**Claude ZH `v2.0.3`**（React 中文工作台，分支 `v2.0-react-workbench`）。
+> 当前版本：**Claude ZH `v2.0.4`**（React 中文工作台，分支 `v2.0-react-workbench`）。
 > 默认推荐 **CLI 通道**；桌面 Claude 通道按需开启；旧版 `v1.9.16` 可通过 `app\ClaudeZH.exe --legacy` 或托盘菜单回退。
 >
 > **安全默认**：所有自动化/高风险开关默认关闭。CLI 权限为手动确认；桌面通道默认仅复制英文、不自动输入/发送；AT-SPI 自动直读、自动监听、回复抓取、OCR、9333 调试口默认关闭；需要开启时先咨询 AI 或查看对应界面说明。

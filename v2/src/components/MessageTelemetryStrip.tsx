@@ -3,22 +3,109 @@ import {
   AlertTriangle,
   Bot,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileCheck2,
   KeyRound,
   RefreshCw,
   ShieldX,
   TerminalSquare,
+  UserRound,
   Webhook,
+  Wrench,
+  X,
 } from 'lucide-react'
 import type { AssistantMessage, SessionEvent } from '../types'
 import { api } from '../lib/api'
+import { copyText, formatTime } from '../lib/utils'
 import { useWorkbench } from '../store/useWorkbench'
 import { DialogShell } from './ui/DialogShell'
+import { Tooltip } from './ui/Tooltip'
+
+interface ParsedSubagentEntry {
+  key: string
+  role: 'user' | 'assistant' | 'system'
+  model: string | null
+  time: string | null
+  texts: string[]
+  tools: Array<{ name: string; detail: string; isResult?: boolean; isError?: boolean }>
+}
+
+function summarizeToolValue(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => (typeof item === 'string' ? item : item && typeof item === 'object' && 'text' in item ? String((item as { text?: unknown }).text || '') : ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim()
+  }
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    const pick = rec.command || rec.url || rec.query || rec.file_path || rec.path || rec.pattern || rec.prompt
+    if (typeof pick === 'string' && pick.trim()) return pick.trim()
+    try {
+      return JSON.stringify(rec, null, 2)
+    } catch {
+      return String(rec)
+    }
+  }
+  return value == null ? '' : String(value)
+}
+
+function parseSubagentEntry(raw: unknown, index: number): ParsedSubagentEntry {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const msg = obj.message && typeof obj.message === 'object' ? (obj.message as Record<string, unknown>) : {}
+  const rawRole = String(obj.type || msg.role || 'system').toLowerCase()
+  const role: ParsedSubagentEntry['role'] = rawRole === 'user' ? 'user' : rawRole === 'assistant' ? 'assistant' : 'system'
+  const model = typeof msg.model === 'string' ? msg.model : null
+  const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN
+  const time = Number.isNaN(ts) ? null : formatTime(ts)
+  const content = msg.content ?? obj.content
+
+  const texts: string[] = []
+  const tools: ParsedSubagentEntry['tools'] = []
+
+  if (typeof content === 'string' && content.trim()) {
+    texts.push(content.trim())
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue
+      const p = part as Record<string, unknown>
+      if (p.type === 'text' && typeof p.text === 'string' && p.text.trim()) {
+        texts.push(p.text.trim())
+      } else if (p.type === 'tool_use') {
+        tools.push({
+          name: String(p.name || 'tool'),
+          detail: summarizeToolValue(p.input).slice(0, 600),
+        })
+      } else if (p.type === 'tool_result') {
+        tools.push({
+          name: p.is_error ? '工具报错' : '工具返回',
+          detail: summarizeToolValue(p.content).slice(0, 600),
+          isResult: true,
+          isError: Boolean(p.is_error),
+        })
+      }
+    }
+  }
+
+  return {
+    key: String(obj.uuid || `${role}-${index}`),
+    role,
+    model,
+    time,
+    texts,
+    tools,
+  }
+}
 
 interface TelemetryBuckets {
   retries: SessionEvent[]
+  controlProgress: SessionEvent[]
+  pluginInstalls: SessionEvent[]
   denials: SessionEvent[]
   writesLost: SessionEvent[]
   refusals: SessionEvent[]
@@ -49,6 +136,17 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
   const [activeAgent, setActiveAgent] = useState<string>('')
   const [subMessages, setSubMessages] = useState<unknown[]>([])
   const [subError, setSubError] = useState<string | null>(null)
+  const [subView, setSubView] = useState<'chat' | 'json'>('chat')
+  const [subCopied, setSubCopied] = useState(false)
+
+  const parsedSubMessages = useMemo(
+    () => subMessages.slice(-40).map((entry, idx) => parseSubagentEntry(entry, idx)),
+    [subMessages],
+  )
+  const subJsonText = useMemo(
+    () => (subMessages.length > 0 ? JSON.stringify(subMessages.slice(-40), null, 2) : ''),
+    [subMessages],
+  )
 
   const telemetry = message.telemetry
   const hasSubagentTool = useMemo(
@@ -59,6 +157,8 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
   const buckets = useMemo<TelemetryBuckets>(() => {
     const out: TelemetryBuckets = {
       retries: [],
+      controlProgress: [],
+      pluginInstalls: [],
       denials: [],
       writesLost: [],
       refusals: [],
@@ -77,6 +177,12 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
       switch (ev.type) {
         case 'api.retry':
           out.retries.push(ev)
+          break
+        case 'control.progress':
+          out.controlProgress.push(ev)
+          break
+        case 'plugin.install':
+          out.pluginInstalls.push(ev)
           break
         case 'permission.denied':
           out.denials.push(ev)
@@ -127,6 +233,8 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
   const claudeSessionId = session?.claudeSessionId || message.claudeSessionId
   const nothingToShow =
     !buckets.retries.length &&
+    !buckets.controlProgress.length &&
+    !buckets.pluginInstalls.length &&
     !buckets.denials.length &&
     !buckets.writesLost.length &&
     !buckets.refusals.length &&
@@ -143,6 +251,8 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
   if (nothingToShow) return null
 
   const lastRetry = buckets.retries[buckets.retries.length - 1]
+  const lastControlProgress = buckets.controlProgress[buckets.controlProgress.length - 1]
+  const lastPluginInstall = buckets.pluginInstalls[buckets.pluginInstalls.length - 1]
   const lastAuth = buckets.authEvents[buckets.authEvents.length - 1]
 
   async function openSubagents() {
@@ -236,6 +346,30 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
         </div>
       )}
 
+      {lastControlProgress && lastControlProgress.status === 'api_retry' && (
+        <div className="telemetry-chip is-warn">
+          <RefreshCw size={11} />
+          <span>
+            控制请求重试 {String(lastControlProgress.attempt ?? '?')}/{String(lastControlProgress.maxRetries ?? '?')}
+            {typeof lastControlProgress.retryDelayMs === 'number' ? ` · ${(lastControlProgress.retryDelayMs / 1000).toFixed(1)}s` : ''}
+            {lastControlProgress.errorStatus ? ` · HTTP ${String(lastControlProgress.errorStatus)}` : ''}
+          </span>
+        </div>
+      )}
+
+      {lastPluginInstall && (
+        <div className={`telemetry-chip ${lastPluginInstall.status === 'failed' ? 'is-danger' : lastPluginInstall.status === 'completed' || lastPluginInstall.status === 'installed' ? '' : 'is-warn'}`}>
+          <span>
+            插件{lastPluginInstall.name ? `「${String(lastPluginInstall.name)}」` : ''}
+            {lastPluginInstall.status === 'started'
+              ? '正在安装…'
+              : lastPluginInstall.status === 'failed'
+                ? `安装失败${lastPluginInstall.error ? `：${String(lastPluginInstall.error)}` : ''}`
+                : '安装完成'}
+          </span>
+        </div>
+      )}
+
       {lastAuth && (Boolean(lastAuth.isAuthenticating) || Boolean(lastAuth.error)) && (
         <div className="telemetry-banner is-warn">
           <KeyRound size={12} />
@@ -283,20 +417,22 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
         <div className="telemetry-files">
           <FileCheck2 size={11} />
           {buckets.filesPersisted.slice(0, 8).map((file, i) => (
-            <button
-              key={`fp-${i}`}
-              type="button"
-              className="telemetry-file-chip"
-              onClick={() => handleOpenPersistedFile(file.filename)}
-              title={file.filename}
-            >
-              {file.filename.split('/').pop()}
-            </button>
+            <Tooltip key={`fp-${i}`} content={file.filename}>
+              <button
+                type="button"
+                className="telemetry-file-chip"
+                onClick={() => handleOpenPersistedFile(file.filename)}
+              >
+                {file.filename.split('/').pop()}
+              </button>
+            </Tooltip>
           ))}
           {buckets.filesFailed.map((file, i) => (
-            <span key={`ff-${i}`} className="telemetry-file-chip is-error" title={file.error || ''}>
-              {file.filename.split('/').pop()} (失败)
-            </span>
+            <Tooltip key={`ff-${i}`} content={file.error || '写入失败'}>
+              <span className="telemetry-file-chip is-error">
+                {file.filename.split('/').pop()} (失败)
+              </span>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -345,33 +481,132 @@ export function MessageTelemetryStrip({ message }: { message: AssistantMessage }
         </div>
       )}
 
-      <DialogShell open={subOpen} onClose={() => setSubOpen(false)} className="confirm-modal subagent-modal" ariaLabel="子代理消息记录">
+      <DialogShell
+        open={subOpen}
+        onClose={() => setSubOpen(false)}
+        className="subagent-modal-v2"
+        backdropClassName="modal-backdrop confirm-backdrop-v2"
+        ariaLabel="子代理消息记录"
+        zIndex={115}
+      >
         <div className="subagent-modal-head">
-          <Bot size={15} />
-          <strong>子代理消息记录</strong>
+          <div className="subagent-head-left">
+            <span className="subagent-head-icon">
+              <Bot size={15} />
+            </span>
+            <span className="subagent-head-title">子代理消息记录</span>
+            {subMessages.length > 0 && (
+              <span className="subagent-head-count">{Math.min(subMessages.length, 40)} 条</span>
+            )}
+          </div>
+          <div className="subagent-head-actions">
+            {subMessages.length > 0 && (
+              <>
+                <div className="subagent-view-switch" role="group" aria-label="视图切换">
+                  <button
+                    type="button"
+                    className={`subagent-view-btn ${subView === 'chat' ? 'is-active' : ''}`}
+                    onClick={() => setSubView('chat')}
+                  >
+                    对话
+                  </button>
+                  <button
+                    type="button"
+                    className={`subagent-view-btn ${subView === 'json' ? 'is-active' : ''}`}
+                    onClick={() => setSubView('json')}
+                  >
+                    JSON
+                  </button>
+                </div>
+                <Tooltip content="复制当前子代理 JSON">
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    aria-label="复制 JSON"
+                    onClick={() => {
+                      void copyText(subJsonText).then((ok) => {
+                        if (!ok) return
+                        setSubCopied(true)
+                        window.setTimeout(() => setSubCopied(false), 1400)
+                      })
+                    }}
+                  >
+                    {subCopied ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                </Tooltip>
+              </>
+            )}
+            <Tooltip content="关闭">
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label="关闭子代理消息记录"
+                onClick={() => setSubOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </Tooltip>
+          </div>
         </div>
-        {subLoading && <div className="settings-note">加载中…</div>}
-        {subError && <div className="sdk-error-box">{subError}</div>}
-        {!subLoading && !subError && subAgents.length === 0 && (
-          <div className="settings-note">该会话未找到子代理转录记录。</div>
-        )}
+
         {subAgents.length > 0 && (
           <div className="subagent-tabs">
             {subAgents.map((agentId) => (
-              <button
-                key={agentId}
-                type="button"
-                className={`choice-chip ${activeAgent === agentId ? 'is-active' : ''}`}
-                onClick={() => void selectAgent(agentId)}
-              >
-                {agentId.slice(0, 14)}
-              </button>
+              <Tooltip key={agentId} content={agentId}>
+                <button
+                  type="button"
+                  className={`choice-chip ${activeAgent === agentId ? 'is-active' : ''}`}
+                  onClick={() => void selectAgent(agentId)}
+                >
+                  {agentId.slice(0, 14)}
+                </button>
+              </Tooltip>
             ))}
           </div>
         )}
-        {subMessages.length > 0 && (
-          <pre className="sdk-result-pre subagent-pre">{JSON.stringify(subMessages.slice(-40), null, 2)}</pre>
-        )}
+
+        <div className="subagent-body">
+          {subLoading && <div className="settings-note">加载中…</div>}
+          {subError && <div className="sdk-error-box">{subError}</div>}
+          {!subLoading && !subError && subAgents.length === 0 && (
+            <div className="settings-note">该会话未找到子代理转录记录。</div>
+          )}
+          {!subLoading && !subError && subMessages.length > 0 && subView === 'chat' && (
+            <div className="subagent-msg-list">
+              {parsedSubMessages.map((entry) => (
+                <div key={entry.key} className={`subagent-msg-card ${entry.role === 'assistant' ? 'is-assistant' : ''}`}>
+                  <div className="subagent-msg-meta">
+                    <span className="subagent-role-badge">
+                      {entry.role === 'user' ? <UserRound size={12} /> : <Bot size={12} />}
+                      <span>{entry.role === 'user' ? '任务 / 输入' : entry.role === 'assistant' ? '子代理' : '系统'}</span>
+                    </span>
+                    {entry.model && <span className="subagent-model-pill">{entry.model}</span>}
+                    {entry.time && <span>{entry.time}</span>}
+                  </div>
+                  {entry.texts.map((text, idx) => (
+                    <p key={idx} className="subagent-msg-text">{text}</p>
+                  ))}
+                  {entry.tools.length > 0 && (
+                    <div className="subagent-tool-list">
+                      {entry.tools.map((tool, idx) => (
+                        <div key={idx} className="subagent-tool-chip">
+                          <div className="subagent-tool-head">
+                            <Wrench size={11} />
+                            <span>{tool.name}</span>
+                          </div>
+                          {tool.detail && <pre className="subagent-tool-detail">{tool.detail}</pre>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {!subLoading && !subError && subMessages.length > 0 && subView === 'json' && (
+            <pre className="subagent-pre">{subJsonText}</pre>
+          )}
+        </div>
       </DialogShell>
     </div>
   )

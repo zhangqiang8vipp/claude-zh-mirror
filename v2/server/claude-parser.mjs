@@ -399,6 +399,7 @@ export class ClaudeTurnParser {
         modelUsage: this.modelUsage,
         costUsd: this.costUsd,
         durationMs: this.durationMs,
+        usageReport: obj.usage_report && typeof obj.usage_report === 'object' ? obj.usage_report : null,
         queuedTurnCount: typeof obj.queued_turn_count === 'number' ? obj.queued_turn_count : 0,
         userMessageUuid: typeof obj.user_message_uuid === 'string' ? obj.user_message_uuid : null,
         userMessageUuids: Array.isArray(obj.user_message_uuids) ? obj.user_message_uuids : [],
@@ -597,6 +598,29 @@ function mapSystemMessage(obj) {
         retryDelayMs: obj.retry_delay_ms ?? null,
         errorStatus: obj.error_status ?? null,
         error: obj.error || null,
+      }
+    case 'control_request_progress':
+      return {
+        type: 'control.progress',
+        requestId: obj.request_id || null,
+        status: obj.status || 'started',
+        attempt: obj.attempt ?? null,
+        maxRetries: obj.max_retries ?? null,
+        retryDelayMs: obj.retry_delay_ms ?? null,
+        errorStatus: obj.error_status ?? null,
+      }
+    case 'plugin_install':
+      return {
+        type: 'plugin.install',
+        status: obj.status || 'started',
+        name: obj.name || null,
+        error: obj.error || null,
+      }
+    case 'elicitation_complete':
+      return {
+        type: 'elicitation.complete',
+        mcpServerName: obj.mcp_server_name || null,
+        elicitationId: obj.elicitation_id || null,
       }
     case 'session_state_changed':
       return { type: 'session.state', state: obj.state || null }

@@ -7,6 +7,7 @@ import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js'
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js'
 import * as THREE from 'three'
 import { LoaderCircle } from 'lucide-react'
+import { Slider } from '../ui/Slider'
 import { rawPreviewUrlOf } from '../../lib/reply-files'
 
 function GltfMesh({ url }: { url: string }) {
@@ -110,13 +111,15 @@ function EnvMapViewer({ path }: { path: string }) {
         </span>
         <label className="exposure-control">
           <span>曝光 {exposure.toFixed(1)}</span>
-          <input
-            type="range"
+          <Slider
             min={0.1}
             max={4}
             step={0.1}
-            value={exposure}
-            onChange={(e) => setExposure(Number(e.target.value))}
+            value={[exposure]}
+            aria-label="曝光调节"
+            onValueChange={(vals) => {
+              if (typeof vals[0] === 'number') setExposure(vals[0])
+            }}
           />
         </label>
       </div>

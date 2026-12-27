@@ -26,8 +26,7 @@ import { readStringSetPref, writeStringSetPref } from '../lib/ui-prefs'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 
 const COLLAPSED_PROJECTS_KEY = 'claude-zh-collapsed-projects'
-import { Button } from './ui/Button'
-import { DialogShell } from './ui/DialogShell'
+import { ConfirmDialog } from './ui/ConfirmDialog'
 import { Tooltip } from './ui/Tooltip'
 import { DesktopSessionList } from './DesktopSessionList'
 import { SidebarRuntimeCard } from './SidebarRuntimeCard'
@@ -63,15 +62,6 @@ export function Sidebar() {
   )
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
   const [envOpen, setEnvOpen] = useState(false)
-
-  useEffect(() => {
-    if (!pendingDelete) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPendingDelete(null)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [pendingDelete])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -355,30 +345,18 @@ export function Sidebar() {
         </div>
       </div>
 
-      <DialogShell
+      <ConfirmDialog
         open={Boolean(pendingDelete)}
-        onClose={() => setPendingDelete(null)}
-        className="confirm-modal"
-        backdropClassName="modal-backdrop confirm-backdrop"
-        role="alertdialog"
-        ariaLabel="删除会话"
-      >
-        <div className="confirm-icon">
-          <Trash2 size={18} />
-        </div>
-        <h3 className="confirm-title">删除这个会话？</h3>
-        <p className="confirm-desc">
-          “{pendingDelete?.title || 'New session'}”的本地对话记录将被移除，WSL 中的 Claude 会话文件不会受影响。
-        </p>
-        <div className="confirm-actions">
-          <Button variant="ghost" onClick={() => setPendingDelete(null)}>
-            取消
-          </Button>
-          <Button variant="danger" onClick={() => void confirmDelete()}>
-            删除会话
-          </Button>
-        </div>
-      </DialogShell>
+        tone="danger"
+        icon="trash"
+        title="删除这个会话？"
+        target={pendingDelete?.title || 'New session'}
+        description="仅移除工作台里的本地对话记录。"
+        impacts={[{ text: 'WSL 中的 Claude 原始会话文件不会受影响', tone: 'safe' }]}
+        confirmLabel="删除会话"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => void confirmDelete()}
+      />
 
       <EnvironmentDialog open={envOpen} onClose={() => setEnvOpen(false)} />
     </aside>

@@ -870,8 +870,7 @@ class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "打开 :99 独立窗口失败：\n" + ex.Message, "Claude ZH",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ThemedDialogForm.ShowAlert(this, "打开 :99 独立窗口失败：\n" + ex.Message, "Claude ZH", ThemedDialogKind.Warning, _isDark);
         }
     }
 
@@ -905,8 +904,7 @@ class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "打开 XINGYU View 失败：\n" + ex.Message, "Claude ZH",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ThemedDialogForm.ShowAlert(this, "打开 XINGYU View 失败：\n" + ex.Message, "Claude ZH", ThemedDialogKind.Warning, _isDark);
         }
     }
 
@@ -1225,8 +1223,7 @@ sealed class InAppBrowserForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "内置浏览器初始化失败：" + ex.Message, "应用内浏览器",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ThemedDialogForm.ShowAlert(this, "内置浏览器初始化失败：\n" + ex.Message, "应用内浏览器", ThemedDialogKind.Warning);
             Close();
         }
     }

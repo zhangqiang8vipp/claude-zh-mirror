@@ -173,10 +173,28 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/elicitations/${encodeURIComponent(requestId)}`,
       { method: 'POST', body: JSON.stringify(decision) },
     ),
+  resolveUserDialog: (sessionId: string, requestId: string, decision: { behavior: 'completed' | 'cancelled'; result?: unknown }) =>
+    request<{ ok: boolean; result: unknown }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/dialogs/${encodeURIComponent(requestId)}`,
+      { method: 'POST', body: JSON.stringify(decision) },
+    ),
   contextUsage: (sessionId: string, detail: 'summary' | 'full' = 'summary') =>
     request<{ ok: boolean; usage: import('../types').ContextUsageSummary | null; error?: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/context-usage?detail=${detail}`,
     ),
+  quota: (opts: { refresh?: boolean; sessionId?: string } = {}) => {
+    const q = new URLSearchParams()
+    if (opts.refresh) q.set('refresh', '1')
+    if (opts.sessionId) q.set('sessionId', opts.sessionId)
+    const qs = q.toString()
+    return request<{
+      ok: boolean
+      quota: import('../types').PlanQuotaSnapshot | null
+      cached?: boolean
+      stale?: boolean
+      error?: string
+    }>(`/api/quota${qs ? `?${qs}` : ''}`)
+  },
   stopTask: (sessionId: string, taskId: string) =>
     request<{ ok: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,

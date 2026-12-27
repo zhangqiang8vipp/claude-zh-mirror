@@ -357,8 +357,7 @@ sealed class ScreenWindowForm : Form
         {
             if (!IsDisposed && Visible)
             {
-                MessageBox.Show(this, "无法初始化 :99 独立窗口（WebView2）：\n" + ex.Message, "Claude ZH",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ThemedDialogForm.ShowAlert(this, "无法初始化 :99 独立窗口（WebView2）：\n" + ex.Message, "Claude ZH", ThemedDialogKind.Warning, darkOverride: true);
                 DockBack();
             }
         }

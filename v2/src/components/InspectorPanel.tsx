@@ -191,9 +191,11 @@ function InspectorFilePreview({
     if (kind === 'image') {
       return (
         <div className="inspector-media-box">
-          <button type="button" className="inspector-img-zoom-btn" onClick={() => setLightboxOpen(true)} title="点击全屏缩放">
-            <img src={mediaUrl} alt={name} />
-          </button>
+          <Tooltip content="点击全屏缩放">
+            <button type="button" className="inspector-img-zoom-btn" onClick={() => setLightboxOpen(true)}>
+              <img src={mediaUrl} alt={name} />
+            </button>
+          </Tooltip>
           {lightboxOpen && (
             <Suspense fallback={null}>
               <ImageLightbox

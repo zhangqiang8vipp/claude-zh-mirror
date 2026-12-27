@@ -34,6 +34,7 @@ import { cn } from '../lib/utils'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Select } from './ui/Select'
+import { Switch } from './ui/Switch'
 
 interface EnvironmentDialogProps {
   open: boolean
@@ -281,17 +282,15 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                   </div>
                   <div className="env-ondemand-desc">需要时开启，关闭后释放内存</div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={desktopActive}
+                <Switch
+                  checked={desktopActive}
                   aria-label="开关桌面自动化"
-                  className={cn('toggle-track', desktopActive && 'is-on')}
                   disabled={Boolean(busyAction) || !report}
-                  onClick={() => void handleDesktopServices(desktopActive ? 'stop' : 'start')}
-                >
-                  {desktopBusy ? <LoaderCircle size={12} className="animate-spin env-switch-spinner" /> : <span className="toggle-thumb" />}
-                </button>
+                  onCheckedChange={() => void handleDesktopServices(desktopActive ? 'stop' : 'start')}
+                  thumbContent={
+                    desktopBusy ? <LoaderCircle size={12} className="animate-spin env-switch-spinner" /> : undefined
+                  }
+                />
               </div>
 
               <div className="env-ondemand-row env-ondemand-browser">

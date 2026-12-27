@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { PickerShell } from './PickerShell'
+import { Switch } from './ui/Switch'
 import { Tooltip } from './ui/Tooltip'
 import {
   buildModelChoices,
@@ -379,11 +380,7 @@ export function ModelPicker({
               : 'Fast mode：当前模型不支持（可选 Fable 5.2 / Opus 5.5 等）'
           }
         >
-          <button
-            type="button"
-            role="switch"
-            aria-checked={fastMode && fastModeSupported}
-            aria-disabled={!fastModeSupported || undefined}
+          <div
             className={cn(
               'feature-row fast-row',
               fastMode && fastModeSupported && 'is-on',
@@ -403,16 +400,20 @@ export function ModelPicker({
               <Zap size={16} />
             </span>
             <span className="feature-row-title">Fast mode</span>
-            <span className={cn('toggle-track', fastMode && fastModeSupported && 'is-on')} aria-hidden="true">
-              <span className="toggle-thumb" />
-            </span>
-          </button>
+            <Switch
+              checked={fastMode && fastModeSupported}
+              disabled={!fastModeSupported}
+              aria-label="Fast mode"
+              onClick={(event) => event.stopPropagation()}
+              onCheckedChange={(checked) => {
+                if (!fastModeSupported) return
+                onFastModeChange(checked)
+              }}
+            />
+          </div>
         </Tooltip>
         <Tooltip content="Ultracode：Claude Code 动态工作流编排，按任务自动派生并行子代理（消耗更多 token）">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ultracode}
+          <div
             className={cn('feature-row ultra-row', ultracode && 'is-on')}
             onClick={() => onUltracodeChange(!ultracode)}
           >
@@ -420,10 +421,13 @@ export function ModelPicker({
               <Workflow size={16} />
             </span>
             <span className="feature-row-title">Ultracode</span>
-            <span className={cn('toggle-track', ultracode && 'is-on')} aria-hidden="true">
-              <span className="toggle-thumb" />
-            </span>
-          </button>
+            <Switch
+              checked={ultracode}
+              aria-label="Ultracode"
+              onClick={(event) => event.stopPropagation()}
+              onCheckedChange={onUltracodeChange}
+            />
+          </div>
         </Tooltip>
         <div className="picker-foot-note">
           官方 Agent SDK · 通过 wsl.exe 调用原版 Claude Code；模型目录只读自 CLI 原生缓存，包含 5.6 / 5.5 等完整 ID。

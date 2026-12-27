@@ -764,8 +764,7 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
         {
             if (!IsDisposed && Visible)
             {
-                MessageBox.Show(this, "无法初始化 XINGYU View（WebView2）：\n" + ex.Message, "XINGYU View",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ThemedDialogForm.ShowAlert(this, "无法初始化 XINGYU View（WebView2）：\n" + ex.Message, "XINGYU View", ThemedDialogKind.Error);
                 HideViewer();
             }
         }

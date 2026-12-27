@@ -165,6 +165,9 @@ test('maps extended official SDK messages into telemetry events without losing t
     { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 1000, post_tokens: 200 } },
     { type: 'system', subtype: 'status', status: 'compacting', permission_mode: 'default' },
     { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 3, retry_delay_ms: 500, error_status: 529, error: 'overloaded' },
+    { type: 'system', subtype: 'control_request_progress', request_id: 'cr1', status: 'api_retry', attempt: 2, max_retries: 4, retry_delay_ms: 1000, error_status: 529 },
+    { type: 'system', subtype: 'plugin_install', status: 'installed', name: 'my-plugin' },
+    { type: 'system', subtype: 'elicitation_complete', mcp_server_name: 'oauth-srv', elicitation_id: 'el-1' },
     { type: 'system', subtype: 'files_persisted', files: [{ filename: 'a.txt', file_id: 'f1' }], failed: [], processed_at: '2026-01-01T00:00:00Z' },
     { type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'toolu_1', message: 'denied', decision_reason: 'rule' },
     { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 100, estimated_tokens_delta: 25 },
@@ -191,6 +194,9 @@ test('maps extended official SDK messages into telemetry events without losing t
   assert.equal(events.find((event) => event.type === 'compact.boundary').metadata.pre_tokens, 1000)
   assert.equal(events.find((event) => event.type === 'sdk.status').permissionMode, 'default')
   assert.equal(events.find((event) => event.type === 'api.retry').attempt, 1)
+  assert.equal(events.find((event) => event.type === 'control.progress').requestId, 'cr1')
+  assert.equal(events.find((event) => event.type === 'plugin.install').name, 'my-plugin')
+  assert.equal(events.find((event) => event.type === 'elicitation.complete').elicitationId, 'el-1')
   assert.equal(events.find((event) => event.type === 'files.persisted').files[0].file_id, 'f1')
   assert.equal(events.find((event) => event.type === 'permission.denied').message, 'denied')
   assert.equal(events.find((event) => event.type === 'thinking.tokens').estimatedTokens, 100)

@@ -196,6 +196,17 @@ export interface ElicitationRequest {
   resolvedAt?: number
 }
 
+export interface UserDialogRequest {
+  id: string
+  requestId: string
+  dialogKind: string
+  payload: Record<string, unknown>
+  toolUseID?: string | null
+  status: 'pending' | 'completed' | 'cancelled'
+  createdAt: number
+  resolvedAt?: number
+}
+
 export interface CompactionNotice {
   id: string
   at: number
@@ -234,6 +245,44 @@ export interface ContextUsageSummary {
   rawMaxTokens?: number
   percentage?: number
   model?: string
+}
+
+export interface QuotaWindow {
+  key: string
+  label: string
+  shortLabel: string
+  percent: number
+  percentPrecise: number
+  resetsAt: string | null
+  severity: 'normal' | 'warning' | 'critical'
+  isActive: boolean
+}
+
+export interface QuotaBreakdownRow {
+  key: string
+  label: string
+  percent: number
+  percentOfLimit: number | null
+}
+
+export interface QuotaExtraUsage {
+  enabled: boolean
+  monthlyLimit: number | null
+  usedCredits: number | null
+  utilization: number | null
+  currency: string
+}
+
+export interface PlanQuotaSnapshot {
+  updatedAt: number
+  source: 'sdk-usage' | 'usage-report' | 'rate-limit-event' | string
+  subscriptionType: string | null
+  rateLimitsAvailable: boolean
+  windows: QuotaWindow[]
+  breakdown: QuotaBreakdownRow[]
+  extraUsage: QuotaExtraUsage | null
+  meter: { showFrom: number; warning: number; critical: number }
+  sessionCostUsd: number | null
 }
 
 export interface FileSearchEntry {
@@ -290,6 +339,7 @@ export interface AssistantMessage {
   permissions?: PermissionRequest[]
   thinkingTokens?: number | null
   elicitations?: ElicitationRequest[]
+  userDialogs?: UserDialogRequest[]
   telemetry?: SessionEvent[]
   usage: Record<string, unknown> | null
   modelUsage?: Record<string, Record<string, unknown>> | null

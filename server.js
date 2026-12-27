@@ -3954,9 +3954,9 @@ async function probeWslEgressAndDns() {
   const prelude = 'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"; ';
   const egressScript = prelude + [
     'TD=$(mktemp -d /tmp/env-egress.XXXXXX)',
-    'curl -4 -sS --connect-timeout 3 --max-time 6 "https://claude.ai/cdn-cgi/trace" 2>/dev/null > "$TD/c" &',
-    'curl -4 -sS --connect-timeout 3 --max-time 6 -w "\\n__META__ http=%{http_code} verify=%{ssl_verify_result} proto=%{http_version}" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null > "$TD/a" &',
-    'curl -4 -sS --connect-timeout 3 --max-time 6 "https://platform.claude.com/cdn-cgi/trace" 2>/dev/null > "$TD/p" &',
+    'curl -4 -sS --connect-timeout 5 --max-time 10 "https://claude.ai/cdn-cgi/trace" 2>/dev/null > "$TD/c" &',
+    'curl -4 -sS --connect-timeout 5 --max-time 10 -w "\\n__META__ http=%{http_code} verify=%{ssl_verify_result} proto=%{http_version}" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null > "$TD/a" &',
+    'curl -4 -sS --connect-timeout 5 --max-time 10 "https://platform.claude.com/cdn-cgi/trace" 2>/dev/null > "$TD/p" &',
     'wait',
     'echo "TRACE_CLAUDE=$(grep -E "^(ip|loc|colo|tls|http)=" "$TD/c" 2>/dev/null | paste -sd" " -)"',
     'echo "TRACE_API=$(grep -E "^(ip|loc|colo|tls|http)=" "$TD/a" 2>/dev/null | paste -sd" " -)"',

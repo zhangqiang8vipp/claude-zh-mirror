@@ -132,6 +132,7 @@ export const SDK_CONTROL_METHODS = new Set([
   'supportedAgents',
   'mcpServerStatus',
   'getContextUsage',
+  'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET',
   'readFile',
   'reloadPlugins',
   'reloadSkills',
@@ -255,6 +256,8 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     let lastSessionId = resumeSessionId || sessionId || null
     const pendingPermissions = new Map()
     const pendingElicitations = new Map()
+    const pendingDialogs = new Map()
+    const SUPPORTED_DIALOG_KINDS = ['refusal_fallback_prompt']
 
     const emit = (events) => {
       for (const event of events) onEvent(event)
@@ -460,9 +463,56 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       return result
     }
 
+    const onUserDialog = async (request, options = {}) => {
+      const dialogKind = String(request?.dialogKind || '')
+      if (!interactivePermissions || extras.permissionPrompts === 'none' || !SUPPORTED_DIALOG_KINDS.includes(dialogKind)) {
+        return { behavior: 'cancelled' }
+      }
+      const requestId = String(options?.requestId || crypto.randomUUID())
+      const payload = request?.payload && typeof request.payload === 'object' ? request.payload : {}
+      return new Promise((resolve) => {
+        const entry = { requestId, dialogKind, resolve, settled: false }
+        pendingDialogs.set(requestId, entry)
+        const onAbort = () => {
+          if (entry.settled) return
+          entry.settled = true
+          pendingDialogs.delete(requestId)
+          resolve({ behavior: 'cancelled' })
+          emit([{ type: 'user_dialog.resolved', messageId: parser.messageId, requestId, behavior: 'cancelled' }])
+        }
+        if (options?.signal?.aborted) onAbort()
+        else options?.signal?.addEventListener('abort', onAbort, { once: true })
+        emit([{
+          type: 'user_dialog.request',
+          messageId: parser.messageId,
+          requestId,
+          dialogKind,
+          payload,
+          toolUseID: request?.toolUseID || null,
+          createdAt: Date.now(),
+        }])
+      })
+    }
+
+    const resolveUserDialog = (requestId, decision = {}) => {
+      const entry = pendingDialogs.get(requestId)
+      if (!entry || entry.settled) return null
+      entry.settled = true
+      pendingDialogs.delete(requestId)
+      const behavior = decision.behavior === 'completed' ? 'completed' : 'cancelled'
+      const result = behavior === 'completed'
+        ? { behavior: 'completed', result: decision.result }
+        : { behavior: 'cancelled' }
+      entry.resolve(result)
+      emit([{ type: 'user_dialog.resolved', messageId: parser.messageId, requestId, behavior, result: behavior === 'completed' ? decision.result : null }])
+      return result
+    }
+
     if (interactivePermissions && sdkOptions.permissionPrompts !== 'none') {
       sdkOptions.canUseTool = canUseTool
       sdkOptions.onElicitation = onElicitation
+      sdkOptions.onUserDialog = onUserDialog
+      sdkOptions.supportedDialogKinds = SUPPORTED_DIALOG_KINDS
     } else if (!interactivePermissions && !sdkOptions.permissionPrompts) {
       sdkOptions.permissionPrompts = 'none'
     }
@@ -669,8 +719,10 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       getCapabilities: () => [...capabilities],
       resolvePermission,
       resolveElicitation,
+      resolveUserDialog,
       pendingPermissions,
       pendingElicitations,
+      pendingDialogs,
       cancel: () => {
         cancelled = true
         inputQueue.close()
@@ -688,6 +740,13 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
           }
         }
         pendingElicitations.clear()
+        for (const entry of pendingDialogs.values()) {
+          if (!entry.settled) {
+            entry.settled = true
+            entry.resolve({ behavior: 'cancelled' })
+          }
+        }
+        pendingDialogs.clear()
         try {
           abortController.abort()
         } catch {

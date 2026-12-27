@@ -7,6 +7,8 @@ import { cn } from '../lib/utils'
 import { useDesktop, DESKTOP_ENABLED_KEY } from '../store/useDesktop'
 import { useWorkbench } from '../store/useWorkbench'
 import { readBoolPref, writeBoolPref } from '../lib/ui-prefs'
+import { confirmAction } from './ui/ConfirmDialog'
+import { Switch } from './ui/Switch'
 import { Tooltip } from './ui/Tooltip'
 
 type RuntimeAction = 'wsl' | 'power' | 'normal' | 'cdp' | 'checks' | 'close' | null
@@ -94,9 +96,21 @@ export function SidebarRuntimeCard() {
     if (busy) return
     const targetOn = !wslRunning
     if (!targetOn) {
-      const confirmed = window.confirm(
-        `确定关闭 WSL「${wslDistro}」吗？\n这将释放 WSL 内存，并同步关闭桌面版 :99 与当前终端（不影响 docker-desktop 等其他发行版）。`,
-      )
+      const confirmed = await confirmAction({
+        tone: 'warning',
+        icon: 'power',
+        title: '关闭 WSL 发行版？',
+        target: `WSL · ${wslDistro}`,
+        targetMono: true,
+        description: '随时可重新开启；关闭后会释放虚拟机占用的宿主机内存。',
+        impacts: [
+          { text: '同步关闭桌面版 :99 与当前底部终端', tone: 'warn' },
+          { text: '不影响 docker-desktop 等其他发行版', tone: 'safe' },
+          { text: '会话记录与 WSL 磁盘数据完整保留', tone: 'safe' },
+        ],
+        confirmLabel: '停止 WSL',
+        cancelLabel: '保留运行',
+      })
       if (!confirmed) return
     }
     setBusy('wsl')
@@ -231,17 +245,14 @@ export function SidebarRuntimeCard() {
           <span className="runtime-sub">{wslSubText}</span>
         </div>
         <Tooltip content={wslRunning ? `停止 WSL「${wslDistro}」释放内存（不影响其他发行版）` : `启动 WSL「${wslDistro}」`}>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={Boolean(wslRunning)}
-            aria-label={`开关 WSL ${wslDistro}`}
-            className={cn('toggle-track', wslRunning && 'is-on')}
-            disabled={busy !== null}
-            onClick={() => void toggleWsl()}
-          >
-            <span className="toggle-thumb" />
-          </button>
+          <span className="inline-flex shrink-0">
+            <Switch
+              checked={Boolean(wslRunning)}
+              aria-label={`开关 WSL ${wslDistro}`}
+              disabled={busy !== null}
+              onCheckedChange={() => void toggleWsl()}
+            />
+          </span>
         </Tooltip>
       </div>
 
@@ -251,17 +262,12 @@ export function SidebarRuntimeCard() {
           <span className="runtime-label">桌面版</span>
           <span className="runtime-sub">{busy === 'power' ? '处理中…' : powered ? '已开启' : '已关闭'}</span>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={powered}
+        <Switch
+          checked={powered}
           aria-label="开关桌面版"
-          className={cn('toggle-track', powered && 'is-on')}
           disabled={busy !== null}
-          onClick={() => void togglePower()}
-        >
-          <span className="toggle-thumb" />
-        </button>
+          onCheckedChange={() => void togglePower()}
+        />
       </div>
 
       <div className="runtime-browser-block">

@@ -23,6 +23,7 @@ import { compactPath, cn, getThemeOriginFromEvent } from '../lib/utils'
 import { buildModelChoices, EFFORT_OPTIONS, PERMISSION_OPTIONS, resolveModelValue } from '../lib/agent-options'
 import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
 import { Button } from './ui/Button'
+import { Switch } from './ui/Switch'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
 
@@ -381,15 +382,18 @@ function ToggleRow({
   onChange: (value: boolean) => void
 }) {
   return (
-    <button type="button" className="toggle-row" onClick={() => onChange(!checked)} role="switch" aria-checked={checked}>
+    <div className="toggle-row" onClick={() => onChange(!checked)}>
       <span className="toggle-copy">
         <span className="toggle-label">{label}</span>
         <span className="toggle-desc">{desc}</span>
       </span>
-      <span className={cn('toggle-track', checked && 'is-on')}>
-        <span className="toggle-thumb" />
-      </span>
-    </button>
+      <Switch
+        checked={checked}
+        aria-label={label}
+        onClick={(event) => event.stopPropagation()}
+        onCheckedChange={onChange}
+      />
+    </div>
   )
 }
 

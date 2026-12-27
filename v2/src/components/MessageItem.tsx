@@ -19,7 +19,7 @@ import { useWorkbench } from '../store/useWorkbench'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
-import { ElicitationCard } from './AskUserQuestionCard'
+import { ElicitationCard, UserDialogCard } from './AskUserQuestionCard'
 import { TurnUsagePopover } from './TurnUsagePopover'
 import { StreamingStatus } from './StreamingStatus'
 import { MessageTelemetryStrip } from './MessageTelemetryStrip'
@@ -353,6 +353,14 @@ function AssistantMessageView({
           <div className="permission-list">
             {message.elicitations!.map((elicitation) => (
               <ElicitationCard key={elicitation.requestId} elicitation={elicitation} />
+            ))}
+          </div>
+        )}
+
+        {(message.userDialogs?.length ?? 0) > 0 && (
+          <div className="permission-list">
+            {message.userDialogs!.map((dialog) => (
+              <UserDialogCard key={dialog.requestId} dialog={dialog} />
             ))}
           </div>
         )}

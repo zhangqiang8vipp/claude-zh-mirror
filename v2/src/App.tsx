@@ -9,6 +9,7 @@ import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { DesktopChatPane, DesktopRuntimeBridge, DesktopScreenPane } from './components/DesktopWorkspace'
 import { DesktopQuickComposer } from './components/desktop/DesktopQuickComposer'
+import { ConfirmDialogHost } from './components/ui/ConfirmDialog'
 import { TooltipProvider } from './components/ui/Tooltip'
 import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
@@ -54,8 +55,19 @@ function StandaloneScreenApp() {
         <Toaster
           position="top-center"
           theme={theme === 'dark' ? 'dark' : 'light'}
-          toastOptions={{ className: 'claude-toast' }}
-          richColors
+          closeButton
+          visibleToasts={2}
+          toastOptions={{
+            className: 'claude-toast',
+            style: {
+              background: 'var(--surface)',
+              color: 'var(--text)',
+              border: '1px solid var(--border-strong)',
+              boxShadow: 'var(--shadow-lg)',
+              fontFamily: 'var(--font-sans)',
+              fontSize: '12px',
+            },
+          }}
         />
       </div>
     </TooltipProvider>
@@ -297,6 +309,7 @@ function WorkbenchApp() {
         closeButton
         visibleToasts={2}
         toastOptions={{
+          className: 'claude-toast',
           style: {
             background: 'var(--surface)',
             color: 'var(--text)',
@@ -307,6 +320,7 @@ function WorkbenchApp() {
           },
         }}
       />
+      <ConfirmDialogHost />
       </div>
     </TooltipProvider>
   )

@@ -43,6 +43,7 @@ import {
 import { cn } from '../lib/utils'
 import type { DisplayMode } from '../types'
 import { Button } from './ui/Button'
+import { Switch } from './ui/Switch'
 import { Tooltip } from './ui/Tooltip'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { DesktopMessageItem } from './desktop/DesktopMessageItem'
@@ -273,20 +274,21 @@ function DesktopTranslateMenu() {
 
           <div className="desktop-menu-sep" />
 
-          <button
-            type="button"
-            role="menuitem"
-            className="desktop-menu-item"
-            disabled={!bridge.ready || Boolean(actionBusy) || (grabMode !== 'off' && grabMode !== 'sse' && !hasActiveSession)}
-            title={grabButtonTitle(grabMode)}
-            onClick={() => {
-              setMenuOpen(false)
-              void grabReply()
-            }}
-          >
-            <ScanText size={14} />
-            <span>{grabButtonLabel(grabMode)}</span>
-          </button>
+          <Tooltip content={grabButtonTitle(grabMode)}>
+            <button
+              type="button"
+              role="menuitem"
+              className="desktop-menu-item"
+              disabled={!bridge.ready || Boolean(actionBusy) || (grabMode !== 'off' && grabMode !== 'sse' && !hasActiveSession)}
+              onClick={() => {
+                setMenuOpen(false)
+                void grabReply()
+              }}
+            >
+              <ScanText size={14} />
+              <span>{grabButtonLabel(grabMode)}</span>
+            </button>
+          </Tooltip>
 
           <button
             type="button"
@@ -332,20 +334,21 @@ function DesktopTranslateMenu() {
 
           <div className="desktop-menu-sep" />
 
-          <button
-            type="button"
-            role="menuitem"
-            className="desktop-menu-item is-danger"
-            disabled={!bridge.ready || Boolean(actionBusy)}
-            title="清空右侧中文翻译记录（不删除 :99 会话）"
-            onClick={() => {
-              setMenuOpen(false)
-              void clearTranslationHistory()
-            }}
-          >
-            <Eraser size={14} />
-            <span>清空中文记录</span>
-          </button>
+          <Tooltip content="清空右侧中文翻译记录（不删除 :99 会话）">
+            <button
+              type="button"
+              role="menuitem"
+              className="desktop-menu-item is-danger"
+              disabled={!bridge.ready || Boolean(actionBusy)}
+              onClick={() => {
+                setMenuOpen(false)
+                void clearTranslationHistory()
+              }}
+            >
+              <Eraser size={14} />
+              <span>清空中文记录</span>
+            </button>
+          </Tooltip>
         </div>
       )}
     </div>
@@ -606,7 +609,7 @@ export function DesktopWorkspace() {
           <>
             <Separator
               className="resize-sep resize-sep-vertical"
-              title="拖动调整对话 / VNC 宽度（VNC 原生最大 1600px）"
+              aria-label="拖动调整对话 / VNC 宽度（VNC 原生最大 1600px）"
             />
             <Panel id="desktop-screen" defaultSize="56%" minSize="30%" maxSize="1600px" style={{ overflow: 'hidden' }}>
               <DesktopScreenPane showStartCta={false} />
@@ -1180,17 +1183,12 @@ export function DesktopRuntimeCard() {
           <span className="runtime-label">桌面版</span>
           <span className="runtime-sub">{busy ? '处理中…' : powered ? '已开启' : '已关闭'}</span>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={powered}
+        <Switch
+          checked={powered}
           aria-label="开关桌面版"
-          className={cn('toggle-track', powered && 'is-on')}
           disabled={busy}
-          onClick={() => void togglePower()}
-        >
-          <span className="toggle-thumb" />
-        </button>
+          onCheckedChange={() => void togglePower()}
+        />
       </div>
     </div>
   )

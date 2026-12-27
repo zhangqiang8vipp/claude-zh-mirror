@@ -12,6 +12,7 @@ import 'yet-another-react-lightbox/plugins/counter.css'
 import { Copy, ExternalLink, FolderOpen } from 'lucide-react'
 import { mediaUrlOf } from '../../lib/reply-files'
 import { formatBytes } from '../../lib/utils'
+import { Tooltip } from '../ui/Tooltip'
 
 export interface LightboxImageItem {
   path: string
@@ -52,45 +53,45 @@ export default function ImageLightbox({ items, index, onClose, onReveal, onCopyU
       carousel={{ finite: items.length <= 1 }}
       toolbar={{
         buttons: [
-          <button
-            key="reveal"
-            type="button"
-            className="yarl__button"
-            title="在资源管理器中定位"
-            aria-label="在资源管理器中定位"
-            onClick={() => {
-              const item = items[index]
-              if (item) onReveal(item.path, 'reveal')
-            }}
-          >
-            <FolderOpen size={18} />
-          </button>,
-          <button
-            key="open"
-            type="button"
-            className="yarl__button"
-            title="用系统默认应用打开"
-            aria-label="用系统默认应用打开"
-            onClick={() => {
-              const item = items[index]
-              if (item) onReveal(item.path, 'open')
-            }}
-          >
-            <ExternalLink size={18} />
-          </button>,
-          <button
-            key="copy"
-            type="button"
-            className="yarl__button"
-            title="复制 UNC 路径"
-            aria-label="复制 UNC 路径"
-            onClick={() => {
-              const item = items[index]
-              if (item) onCopyUnc(item.uncPath)
-            }}
-          >
-            <Copy size={18} />
-          </button>,
+          <Tooltip key="reveal" content="在资源管理器中定位">
+            <button
+              type="button"
+              className="yarl__button"
+              aria-label="在资源管理器中定位"
+              onClick={() => {
+                const item = items[index]
+                if (item) onReveal(item.path, 'reveal')
+              }}
+            >
+              <FolderOpen size={18} />
+            </button>
+          </Tooltip>,
+          <Tooltip key="open" content="用系统默认应用打开">
+            <button
+              type="button"
+              className="yarl__button"
+              aria-label="用系统默认应用打开"
+              onClick={() => {
+                const item = items[index]
+                if (item) onReveal(item.path, 'open')
+              }}
+            >
+              <ExternalLink size={18} />
+            </button>
+          </Tooltip>,
+          <Tooltip key="copy" content="复制 UNC 路径">
+            <button
+              type="button"
+              className="yarl__button"
+              aria-label="复制 UNC 路径"
+              onClick={() => {
+                const item = items[index]
+                if (item) onCopyUnc(item.uncPath)
+              }}
+            >
+              <Copy size={18} />
+            </button>
+          </Tooltip>,
           'close',
         ],
       }}

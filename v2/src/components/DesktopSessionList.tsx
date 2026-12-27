@@ -8,6 +8,7 @@ import { formatDesktopTime, type DesktopSession } from '../lib/desktop'
 const DESKTOP_GROUP_COLLAPSED_KEY = 'claude-zh-desktop-group-collapsed'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { Button } from './ui/Button'
+import { ConfirmDialog } from './ui/ConfirmDialog'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
 
@@ -47,15 +48,6 @@ export function DesktopSessionList({ query }: { query: string }) {
       window.removeEventListener('keydown', onKey)
     }
   }, [pendingRename, renameBusy])
-
-  useEffect(() => {
-    if (!pendingDelete) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !deleteBusy) setPendingDelete(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [pendingDelete, deleteBusy])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -219,64 +211,61 @@ export function DesktopSessionList({ query }: { query: string }) {
       <DialogShell
         open={Boolean(pendingRename)}
         onClose={() => { if (!renameBusy) setPendingRename(null) }}
-        className="confirm-modal"
-        backdropClassName="modal-backdrop confirm-backdrop"
+        className="confirm-modal-v2 is-info"
+        backdropClassName="modal-backdrop confirm-backdrop-v2"
         ariaLabel="重命名桌面会话"
+        zIndex={120}
       >
-        <h3 className="confirm-title">重命名桌面会话</h3>
-        <p className="confirm-desc">
-          将通过 AT-SPI 拟人修改 :99 中的会话标题。若输入中文，发送前会自动转为纯英文写入 :99，左侧保留你的中文标题。
-        </p>
-        <input
-          ref={renameInputRef}
-          type="text"
-          className="desktop-rename-input"
-          value={renameDraft}
-          maxLength={120}
-          disabled={renameBusy}
-          placeholder="输入新标题…"
-          onChange={(event) => setRenameDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              void submitRename()
-            }
-          }}
-        />
-        <div className="confirm-actions">
-          <Button variant="ghost" disabled={renameBusy} onClick={() => setPendingRename(null)}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={renameBusy || !renameDraft.trim()} onClick={() => void submitRename()}>
-            {renameBusy ? '保存中…' : '保存'}
-          </Button>
+        <div className="confirm-v2-inner">
+          <span className="confirm-accent-glow is-info" aria-hidden="true" />
+          <div className="confirm-icon-v2 is-info desktop-rename-icon">
+            <Pencil size={18} strokeWidth={1.9} />
+          </div>
+          <h3 className="confirm-v2-title">重命名桌面会话</h3>
+          <p className="confirm-v2-desc">
+            通过 AT-SPI 修改 :99 会话标题；输入中文会自动转为纯英文写入，左侧保留你的中文标题。
+          </p>
+          <input
+            ref={renameInputRef}
+            type="text"
+            className="desktop-rename-input desktop-rename-input-v2"
+            value={renameDraft}
+            maxLength={120}
+            disabled={renameBusy}
+            placeholder="输入新标题…"
+            onChange={(event) => setRenameDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void submitRename()
+              }
+            }}
+          />
+          <div className="confirm-v2-actions">
+            <Button variant="ghost" className="confirm-v2-btn" disabled={renameBusy} onClick={() => setPendingRename(null)}>
+              <span>取消</span>
+              <kbd className="confirm-kbd">Esc</kbd>
+            </Button>
+            <Button variant="primary" className="confirm-v2-btn" disabled={renameBusy || !renameDraft.trim()} onClick={() => void submitRename()}>
+              {renameBusy ? '保存中…' : '保存'}
+            </Button>
+          </div>
         </div>
       </DialogShell>
 
-      <DialogShell
+      <ConfirmDialog
         open={Boolean(pendingDelete)}
-        onClose={() => { if (!deleteBusy) setPendingDelete(null) }}
-        className="confirm-modal"
-        backdropClassName="modal-backdrop confirm-backdrop"
-        role="alertdialog"
-        ariaLabel="删除桌面会话"
-      >
-        <div className="confirm-icon">
-          <Trash2 size={18} />
-        </div>
-        <h3 className="confirm-title">删除这个 :99 会话？</h3>
-        <p className="confirm-desc">
-          “{pendingDelete?.nameZh || pendingDelete?.name || '新对话'}”将通过 AT-SPI 拟人点击从 :99 真实 Claude Desktop 中删除，操作不可撤销。
-        </p>
-        <div className="confirm-actions">
-          <Button variant="ghost" disabled={deleteBusy} onClick={() => setPendingDelete(null)}>
-            取消
-          </Button>
-          <Button variant="danger" disabled={deleteBusy} onClick={() => void confirmDelete()}>
-            {deleteBusy ? '删除中…' : '删除会话'}
-          </Button>
-        </div>
-      </DialogShell>
+        busy={deleteBusy}
+        tone="danger"
+        icon="trash"
+        title="删除这个 :99 会话？"
+        target={pendingDelete?.nameZh || pendingDelete?.name || '新对话'}
+        description="将通过 AT-SPI 拟人点击从 :99 真实 Claude Desktop 中删除。"
+        impacts={[{ text: '操作不可撤销，请确认无误', tone: 'danger' }]}
+        confirmLabel={deleteBusy ? '删除中…' : '删除会话'}
+        onCancel={() => { if (!deleteBusy) setPendingDelete(null) }}
+        onConfirm={() => void confirmDelete()}
+      />
     </>
   )
 }

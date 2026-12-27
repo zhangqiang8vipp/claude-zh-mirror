@@ -24,6 +24,7 @@ import { ModelPicker, PermissionPicker } from './ComposerPickers'
 import { FolderPickerDialog } from './FolderPickerDialog'
 import { FileMentionMenu } from './FileMentionMenu'
 import { ComposerGitChip } from './git/ComposerGitChip'
+import { QuotaPopover } from './QuotaPopover'
 import { filterSlashCommands, SlashCommandMenu } from './SlashCommandMenu'
 import { Tooltip } from './ui/Tooltip'
 
@@ -298,23 +299,25 @@ export function Composer() {
                     <LoaderCircle size={11} className="animate-spin shrink-0 text-[var(--accent)]" />
                     <span className="composer-queue-text">{task.summary || task.description}</span>
                     {!task.isBackgrounded && (
+                      <Tooltip content="转入后台继续运行">
+                        <button
+                          type="button"
+                          className="composer-task-action"
+                          onClick={() => void backgroundTasks(task.toolUseId || undefined)}
+                        >
+                          转后台
+                        </button>
+                      </Tooltip>
+                    )}
+                    <Tooltip content="停止该任务">
                       <button
                         type="button"
-                        className="composer-task-action"
-                        onClick={() => void backgroundTasks(task.toolUseId || undefined)}
-                        title="转入后台继续运行"
+                        className="composer-task-action is-stop"
+                        onClick={() => void stopTask(task.id)}
                       >
-                        转后台
+                        停止
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="composer-task-action is-stop"
-                      onClick={() => void stopTask(task.id)}
-                      title="停止该任务"
-                    >
-                      停止
-                    </button>
+                    </Tooltip>
                   </span>
                 ))}
               </div>
@@ -338,15 +341,16 @@ export function Composer() {
 
           {!busy && suggestion && (
             <div className="composer-suggestion-strip">
-              <button
-                type="button"
-                className="composer-suggestion-chip"
-                onClick={() => void submit(undefined, suggestion.en)}
-                title={suggestion.en}
-              >
-                <Sparkles size={12} />
-                <span className="truncate">{suggestion.zh || suggestion.en}</span>
-              </button>
+              <Tooltip content={suggestion.en}>
+                <button
+                  type="button"
+                  className="composer-suggestion-chip"
+                  onClick={() => void submit(undefined, suggestion.en)}
+                >
+                  <Sparkles size={12} />
+                  <span className="truncate">{suggestion.zh || suggestion.en}</span>
+                </button>
+              </Tooltip>
               <button
                 type="button"
                 className="mini-icon-btn"
@@ -592,8 +596,9 @@ export function Composer() {
               {session && <ComposerGitChip cwd={cwd} sessionId={session.id} sessionStatus={session.status} />}
             </div>
             <div className="composer-underbar-right">
-              {showRateLimit && rateLimit && (
-                <span className={cn('rate-limit-pill', rateLimit.status === 'rejected' ? 'is-danger' : 'is-warn')}>
+              <QuotaPopover />
+              {showRateLimit && rateLimit && rateLimit.status === 'rejected' && (
+                <span className="rate-limit-pill is-danger">
                   <Gauge size={11} />
                   {formatRateLimitText(rateLimit.status, rateLimit.utilization)}
                 </span>

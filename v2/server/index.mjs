@@ -28,9 +28,10 @@ import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 import { createDesktopBridge } from './desktop-bridge.mjs'
 import { getWslDistroStatus, startWslDistro, stopWslDistro } from './wsl-control.mjs'
+import { mergeRateLimitEvent, normalizeUsageQuota } from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.3'
+const V2_VERSION = '2.0.4'
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -119,6 +120,15 @@ export async function createWorkbenchServer({
                 }
               }
             }
+            if (Array.isArray(msg.userDialogs)) {
+              for (const dlg of msg.userDialogs) {
+                if (dlg && dlg.status === 'pending') {
+                  dlg.status = 'cancelled'
+                  dlg.resolvedAt = now
+                  changed = true
+                }
+              }
+            }
           }
         }
       }
@@ -148,6 +158,61 @@ export async function createWorkbenchServer({
   const slashCommandCache = new Map()
   const slashCommandInflight = new Map()
   const SLASH_COMMAND_TTL_MS = 5 * 60_000
+  const QUOTA_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
+  const QUOTA_CACHE_TTL_MS = 60_000
+  let quotaCache = store.getLastQuota?.() || null
+  let quotaInflight = null
+
+  function updateQuotaSnapshot(next, sessionId = null) {
+    if (!next) return null
+    quotaCache = next
+    store.setLastQuota?.(next)
+    if (sessionId) emit(sessionId, { type: 'quota.updated', sessionId, quota: next })
+    return next
+  }
+
+  async function fetchLiveQuota({ force = false, sessionId = null } = {}) {
+    const now = Date.now()
+    if (!force && quotaCache && now - (quotaCache.updatedAt || 0) < QUOTA_CACHE_TTL_MS) {
+      return { ok: true, quota: quotaCache, cached: true, stale: false }
+    }
+    if (quotaInflight) return quotaInflight
+    const active = sessionId ? activeTurns.get(sessionId) : [...activeTurns.values()][0]
+    if (!force && !active) {
+      // Passive check: never wake a stopped WSL VM just to fetch quota bars.
+      const wsl = await getWslDistroStatus(settings.distro || DEFAULT_DISTRO).catch(() => null)
+      if (!wsl?.running) {
+        return { ok: Boolean(quotaCache), quota: quotaCache, cached: true, stale: true, error: 'WSL 已停止' }
+      }
+    }
+    quotaInflight = (async () => {
+      try {
+        let raw = null
+        if (active && typeof active.run?.control === 'function') {
+          raw = await active.run.control(QUOTA_METHOD, [{ skipBehaviors: true }])
+        } else if (typeof bridgeImpl.callSdkMethod === 'function') {
+          raw = await bridgeImpl.callSdkMethod({
+            cwd: settings.defaultCwd || '/home/claude',
+            sdk: { ...(settings.sdk || {}) },
+            method: QUOTA_METHOD,
+            args: [{ skipBehaviors: true }],
+            timeoutMs: 25_000,
+          })
+        }
+        const normalized = normalizeUsageQuota(raw, { now: Date.now(), source: 'sdk-usage' })
+        if (normalized) {
+          updateQuotaSnapshot(normalized, sessionId || null)
+          return { ok: true, quota: normalized, cached: false, stale: false }
+        }
+        return { ok: false, quota: quotaCache, cached: Boolean(quotaCache), stale: true, error: '当前账号未返回额度数据' }
+      } catch (error) {
+        return { ok: false, quota: quotaCache, cached: Boolean(quotaCache), stale: true, error: error?.message || String(error) }
+      } finally {
+        quotaInflight = null
+      }
+    })()
+    return quotaInflight
+  }
   let fastModeSupportCache = null
   let fastModeSupportInflight = null
   let coreCatalogInflight = new Map()
@@ -1142,6 +1207,54 @@ export async function createWorkbenchServer({
           emit(session.id, { ...event, sessionId: session.id, messageId: currentAssistant.id })
           return
         }
+        if (event.type === 'elicitation.complete') {
+          const matchTarget = (currentAssistant.elicitations || []).find(
+            (el) =>
+              el.status === 'pending' &&
+              ((event.elicitationId && el.elicitationId === event.elicitationId) ||
+                (!event.elicitationId && event.mcpServerName && el.serverName === event.mcpServerName)),
+          )
+          if (matchTarget) {
+            matchTarget.status = 'accept'
+            matchTarget.resolvedAt = Date.now()
+            store.persist()
+            emit(session.id, {
+              type: 'elicitation.resolved',
+              sessionId: session.id,
+              messageId: currentAssistant.id,
+              requestId: matchTarget.requestId,
+              action: 'accept',
+            })
+          }
+          emit(session.id, { ...event, sessionId: session.id, messageId: currentAssistant.id })
+          return
+        }
+        if (event.type === 'user_dialog.request') {
+          flushDelta()
+          if (!Array.isArray(currentAssistant.userDialogs)) currentAssistant.userDialogs = []
+          currentAssistant.userDialogs.push({
+            id: event.requestId,
+            requestId: event.requestId,
+            dialogKind: event.dialogKind || 'unknown',
+            payload: event.payload || {},
+            toolUseID: event.toolUseID || null,
+            status: 'pending',
+            createdAt: event.createdAt || Date.now(),
+          })
+          store.persist()
+          emit(session.id, { ...event, sessionId: session.id, messageId: currentAssistant.id })
+          return
+        }
+        if (event.type === 'user_dialog.resolved') {
+          const item = (currentAssistant.userDialogs || []).find((dlg) => dlg.requestId === event.requestId)
+          if (item) {
+            item.status = event.behavior === 'completed' ? 'completed' : 'cancelled'
+            item.resolvedAt = Date.now()
+          }
+          store.persist()
+          emit(session.id, { ...event, sessionId: session.id, messageId: currentAssistant.id })
+          return
+        }
         if (event.type === 'compact.boundary') {
           if (!Array.isArray(session.compactions)) session.compactions = []
           const notice = {
@@ -1172,6 +1285,27 @@ export async function createWorkbenchServer({
             }
           }
           return
+        }
+        if (event.type === 'rate.limit' && event.info) {
+          const merged = mergeRateLimitEvent(quotaCache, event.info)
+          if (merged) updateQuotaSnapshot(merged, session.id)
+        }
+        if (event.type === 'result' && event.usageReport) {
+          const fromReport = normalizeUsageQuota(
+            {
+              subscription_type: quotaCache?.subscriptionType || null,
+              rate_limits_available: Boolean(event.usageReport.rate_limits),
+              rate_limits: event.usageReport.rate_limits,
+              session: event.usageReport.session,
+            },
+            { now: Date.now(), source: 'usage-report' },
+          )
+          if (fromReport) {
+            if (!fromReport.breakdown.length && quotaCache?.breakdown?.length) {
+              fromReport.breakdown = quotaCache.breakdown
+            }
+            updateQuotaSnapshot(fromReport, session.id)
+          }
         }
         if (event.type === 'claude.init') {
           if (Array.isArray(event.capabilities) && event.capabilities.length) turn.capabilities = event.capabilities
@@ -1439,6 +1573,11 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, await probeHealth({ force: url.searchParams.get('force') === '1' }))
+    }
+    if (pathname === '/api/quota' && method === 'GET') {
+      const force = url.searchParams.get('refresh') === '1'
+      const sessionId = url.searchParams.get('sessionId') || null
+      return sendJson(res, 200, await fetchLiveQuota({ force, sessionId }))
     }
     if (pathname === '/api/wsl/status' && method === 'GET') {
       const distro = settings.distro || DEFAULT_DISTRO
@@ -2232,6 +2371,23 @@ export async function createWorkbenchServer({
         content: body.content,
       })
       if (!result) return sendJson(res, 404, { ok: false, error: 'Elicitation request not found or already resolved.' })
+      return sendJson(res, 200, { ok: true, result })
+    }
+
+    const userDialogMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/dialogs\/([^/]+)$/)
+    if (userDialogMatch && method === 'POST') {
+      const session = store.getSession(userDialogMatch[1])
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Session not found' })
+      const active = activeTurns.get(session.id)
+      if (!active || typeof active.run?.resolveUserDialog !== 'function') {
+        return sendJson(res, 409, { ok: false, error: 'No active turn with pending dialogs.' })
+      }
+      const body = await readJsonBody(req)
+      const result = active.run.resolveUserDialog(decodeURIComponent(userDialogMatch[2]), {
+        behavior: body.behavior === 'completed' ? 'completed' : 'cancelled',
+        result: body.result,
+      })
+      if (!result) return sendJson(res, 404, { ok: false, error: 'Dialog request not found or already resolved.' })
       return sendJson(res, 200, { ok: true, result })
     }
 

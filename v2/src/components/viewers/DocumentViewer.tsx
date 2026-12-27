@@ -3,6 +3,7 @@ import { LoaderCircle } from 'lucide-react'
 import { rawPreviewUrlOf } from '../../lib/reply-files'
 import { readStringPref, writeStringPref } from '../../lib/ui-prefs'
 import { DataGridTable } from './CsvTableViewer'
+import { Tooltip } from '../ui/Tooltip'
 
 const DOC_ENGINE_KEY = 'claude-zh-doc-viewer-engine'
 type DocKind = 'pdf' | 'docx' | 'pptx' | 'xlsx'
@@ -340,22 +341,24 @@ export default function DocumentViewer({ path, kind }: { path: string; kind: Doc
       <div className="doc-engine-bar">
         <span className="reply-file-chip-meta">{kind.toUpperCase()} 渲染引擎</span>
         <div className="git-scope-switch" role="group" aria-label="文档渲染引擎">
-          <button
-            type="button"
-            className={`view-switch-btn ${engine === 'oss' ? 'is-active' : ''}`}
-            title="100% 本地纯开源渲染，零外部请求"
-            onClick={() => switchEngine('oss')}
-          >
-            开源引擎
-          </button>
-          <button
-            type="button"
-            className={`view-switch-btn ${engine === 'udoc' ? 'is-active' : ''}`}
-            title="uDoc Rust/WASM 高保真排版（注意：免费模式每次打开会联网获取许可并上报匿名用量）"
-            onClick={() => switchEngine('udoc')}
-          >
-            WASM 高保真
-          </button>
+          <Tooltip content="100% 本地纯开源渲染，零外部请求">
+            <button
+              type="button"
+              className={`view-switch-btn ${engine === 'oss' ? 'is-active' : ''}`}
+              onClick={() => switchEngine('oss')}
+            >
+              开源引擎
+            </button>
+          </Tooltip>
+          <Tooltip content="uDoc Rust/WASM 高保真排版（注意：免费模式每次打开会联网获取许可并上报匿名用量）">
+            <button
+              type="button"
+              className={`view-switch-btn ${engine === 'udoc' ? 'is-active' : ''}`}
+              onClick={() => switchEngine('udoc')}
+            >
+              WASM 高保真
+            </button>
+          </Tooltip>
         </div>
       </div>
 

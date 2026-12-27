@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Check, ExternalLink, HelpCircle, LoaderCircle, Plug, X } from 'lucide-react'
-import type { ElicitationRequest, PermissionRequest } from '../types'
+import type { ElicitationRequest, PermissionRequest, UserDialogRequest } from '../types'
 import { api } from '../lib/api'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn } from '../lib/utils'
@@ -239,6 +239,70 @@ export function ElicitationCard({ elicitation }: { elicitation: ElicitationReque
         <button type="button" className="btn-primary btn-compact" onClick={() => void submit('accept')} disabled={busy}>
           {busy ? <LoaderCircle size={12} className="animate-spin" /> : <Check size={12} />}
           确认
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Interactive host dialog card for official SDK `onUserDialog` requests (e.g. `refusal_fallback_prompt`).
+ */
+export function UserDialogCard({ dialog }: { dialog: UserDialogRequest }) {
+  const resolveUserDialog = useWorkbench((state) => state.resolveUserDialog)
+  const [busy, setBusy] = useState(false)
+
+  if (dialog.status !== 'pending') {
+    return (
+      <div className={cn('permission-card is-resolved', dialog.status === 'completed' ? 'is-allowed' : 'is-denied')}>
+        <HelpCircle size={13} />
+        <span className="truncate">
+          {dialog.dialogKind === 'refusal_fallback_prompt' ? '模型拒答回退' : dialog.dialogKind} ·{' '}
+          {dialog.status === 'completed' ? '已同意' : '已取消'}
+        </span>
+      </div>
+    )
+  }
+
+  const p = dialog.payload || {}
+  const origModel = typeof p.originalModel === 'string' ? p.originalModel : typeof p.original_model === 'string' ? p.original_model : ''
+  const fallbackModel = typeof p.fallbackModel === 'string' ? p.fallbackModel : typeof p.fallback_model === 'string' ? p.fallback_model : ''
+  const reason = typeof p.explanation === 'string' ? p.explanation : typeof p.message === 'string' ? p.message : typeof p.reason === 'string' ? p.reason : ''
+
+  async function submit(behavior: 'completed' | 'cancelled') {
+    setBusy(true)
+    await resolveUserDialog(
+      dialog.requestId,
+      behavior === 'completed' ? { behavior, result: { accepted: true, confirmed: true } } : { behavior },
+    )
+    setBusy(false)
+  }
+
+  return (
+    <div className="ask-card" role="dialog" aria-label="Claude 交互确认">
+      <div className="ask-card-head">
+        <HelpCircle size={14} className="text-[var(--warn)]" />
+        <span className="ask-card-title">
+          {dialog.dialogKind === 'refusal_fallback_prompt' ? '模型拒答，是否切换备用模型重试？' : `交互确认 · ${dialog.dialogKind}`}
+        </span>
+      </div>
+      <div className="ask-card-body">
+        {reason && <div className="ask-question-text">{reason}</div>}
+        {(origModel || fallbackModel) && (
+          <div className="ask-option-desc">
+            {origModel ? `当前模型：${origModel}` : ''}
+            {origModel && fallbackModel ? ' → ' : ''}
+            {fallbackModel ? `备用模型：${fallbackModel}` : ''}
+          </div>
+        )}
+      </div>
+      <div className="ask-card-actions">
+        <button type="button" className="btn-ghost btn-compact" onClick={() => void submit('cancelled')} disabled={busy}>
+          <X size={12} /> 取消
+        </button>
+        <button type="button" className="btn-primary btn-compact" onClick={() => void submit('completed')} disabled={busy}>
+          {busy ? <LoaderCircle size={12} className="animate-spin" /> : <Check size={12} />}
+          同意并继续
         </button>
       </div>
     </div>

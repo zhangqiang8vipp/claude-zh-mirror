@@ -19,10 +19,12 @@ import type {
   ContextUsageSummary,
   ElicitationRequest,
   FilePreview,
+  UserDialogRequest,
   FileTree,
   Health,
   PermissionDecision,
   PermissionRequest,
+  PlanQuotaSnapshot,
   PromptSuggestion,
   QueuedTurnItem,
   RateLimitInfo,
@@ -267,6 +269,9 @@ interface WorkbenchState {
   suggestionBySession: Record<string, PromptSuggestion | null>
   rateLimitBySession: Record<string, RateLimitInfo | null>
   contextUsageBySession: Record<string, ContextUsageSummary | null>
+  planQuota: PlanQuotaSnapshot | null
+  planQuotaLoading: boolean
+  planQuotaError: string | null
   composerError: string | null
   composerDraft: string
   inspectorOpen: boolean
@@ -300,9 +305,11 @@ interface WorkbenchState {
   ) => Promise<void>
   clearSuggestion: (sessionId: string) => void
   refreshContextUsage: (sessionId?: string) => Promise<void>
+  refreshPlanQuota: (force?: boolean) => Promise<void>
   stopTask: (taskId: string) => Promise<void>
   backgroundTasks: (toolUseId?: string) => Promise<void>
   resolveElicitation: (requestId: string, decision: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }) => Promise<boolean>
+  resolveUserDialog: (requestId: string, decision: { behavior: 'completed' | 'cancelled'; result?: unknown }) => Promise<boolean>
   cancelTurn: () => Promise<void>
   updateSettings: (patch: Partial<Settings>) => Promise<boolean>
   updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; fastMode?: boolean; ultracode?: boolean; permissionMode?: string; title?: string }) => Promise<void>
@@ -375,6 +382,9 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   suggestionBySession: {},
   rateLimitBySession: {},
   contextUsageBySession: {},
+  planQuota: null,
+  planQuotaLoading: false,
+  planQuotaError: null,
   composerError: null,
   composerDraft: readStringPref(CLI_DRAFT_KEY) || '',
   inspectorOpen: readBoolPref(INSPECTOR_OPEN_KEY, true),
@@ -801,6 +811,24 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  async refreshPlanQuota(force = false) {
+    if (get().planQuotaLoading) return
+    set({ planQuotaLoading: true })
+    try {
+      const res = await api.quota({ refresh: force, sessionId: get().activeId || undefined })
+      set({
+        planQuota: res.quota ?? get().planQuota,
+        planQuotaError: res.ok ? null : (res.error || null),
+        planQuotaLoading: false,
+      })
+    } catch (error) {
+      set({
+        planQuotaError: error instanceof Error ? error.message : '读取额度失败',
+        planQuotaLoading: false,
+      })
+    }
+  },
+
   async stopTask(taskId) {
     const id = get().activeId
     if (!id || !taskId) return
@@ -832,6 +860,18 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       return true
     } catch (error) {
       get().toast(error instanceof Error ? error.message : 'MCP 表单提交失败', 'error')
+      return false
+    }
+  },
+
+  async resolveUserDialog(requestId, decision) {
+    const sessionId = get().activeId
+    if (!sessionId) return false
+    try {
+      await api.resolveUserDialog(sessionId, requestId, decision)
+      return true
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : '交互弹窗响应失败', 'error')
       return false
     }
   },
@@ -1226,6 +1266,39 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         })
         return
       }
+      case 'user_dialog.request': {
+        const messageId = event.messageId as string
+        const item: UserDialogRequest = {
+          id: String(event.requestId),
+          requestId: String(event.requestId),
+          dialogKind: String(event.dialogKind || 'unknown'),
+          payload: (event.payload as Record<string, unknown>) || {},
+          toolUseID: (event.toolUseID as string | null) || null,
+          status: 'pending',
+          createdAt: Number(event.createdAt) || Date.now(),
+        }
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            userDialogs: [...(message.userDialogs || []), item],
+          })),
+        })
+        return
+      }
+      case 'user_dialog.resolved': {
+        const messageId = event.messageId as string
+        const requestId = String(event.requestId || '')
+        const nextStatus: UserDialogRequest['status'] = event.behavior === 'completed' ? 'completed' : 'cancelled'
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            userDialogs: (message.userDialogs || []).map((dlg) =>
+              dlg.requestId === requestId ? { ...dlg, status: nextStatus, resolvedAt: Date.now() } : dlg,
+            ),
+          })),
+        })
+        return
+      }
       case 'compact.boundary': {
         const notice = event.compaction as CompactionNotice | undefined
         if (!notice?.id) return
@@ -1249,6 +1322,12 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         set((state) => ({
           rateLimitBySession: { ...state.rateLimitBySession, [activeId]: info },
         }))
+        return
+      }
+      case 'quota.updated': {
+        const quota = event.quota as PlanQuotaSnapshot | null
+        if (!quota) return
+        set({ planQuota: quota, planQuotaError: null })
         return
       }
       case 'thinking.tokens': {

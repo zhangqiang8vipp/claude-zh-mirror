@@ -29,7 +29,7 @@ import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from
 import { createDesktopBridge } from './desktop-bridge.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.0'
+const V2_VERSION = '2.0.1'
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',

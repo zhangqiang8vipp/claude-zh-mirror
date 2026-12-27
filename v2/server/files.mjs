@@ -1,6 +1,6 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import {
   ALLOWED_HOME,
@@ -8,10 +8,137 @@ import {
   DEFAULT_DISTRO,
   isBlockedPosix,
   isSafeCwd,
+  isWindows,
   normalizePosix,
   toUncFilePath,
   toWslUnc,
 } from './paths.mjs'
+
+const IMAGE_MIME_MAP = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+}
+const VIDEO_MIME_MAP = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+}
+const AUDIO_MIME_MAP = {
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.weba': 'audio/webm',
+}
+const SAFE_OPEN_EXTS = new Set([
+  ...Object.keys(IMAGE_MIME_MAP),
+  ...Object.keys(VIDEO_MIME_MAP),
+  ...Object.keys(AUDIO_MIME_MAP),
+  '.pdf',
+  '.txt',
+  '.md',
+  '.json',
+  '.csv',
+  '.tsv',
+  '.docx',
+  '.pptx',
+  '.xlsx',
+  '.blend',
+  '.glb',
+  '.gltf',
+  '.obj',
+  '.hdr',
+  '.exr',
+  '.tif',
+  '.tiff',
+  '.zip',
+])
+
+const RAW_PREVIEW_MIME_MAP = {
+  ...IMAGE_MIME_MAP,
+  ...VIDEO_MIME_MAP,
+  ...AUDIO_MIME_MAP,
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.obj': 'text/plain; charset=utf-8',
+  '.hdr': 'application/octet-stream',
+  '.exr': 'image/x-exr',
+  '.zip': 'application/zip',
+  '.db': 'application/x-sqlite3',
+  '.sqlite': 'application/x-sqlite3',
+  '.sqlite3': 'application/x-sqlite3',
+}
+
+const PREVIEW_KIND_MAP = {
+  '.pdf': 'pdf',
+  '.docx': 'docx',
+  '.pptx': 'pptx',
+  '.xlsx': 'xlsx',
+  '.csv': 'csv',
+  '.tsv': 'csv',
+  '.glb': 'model3d',
+  '.gltf': 'model3d',
+  '.obj': 'model3d',
+  '.hdr': 'envmap',
+  '.exr': 'envmap',
+  '.zip': 'zip',
+  '.db': 'sqlite',
+  '.sqlite': 'sqlite',
+  '.sqlite3': 'sqlite',
+}
+
+const CODE_EXTS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.json', '.jsonc', '.md', '.mdx',
+  '.css', '.scss', '.less', '.html', '.htm', '.xml', '.yaml', '.yml', '.toml', '.ini', '.conf',
+  '.sh', '.bash', '.zsh', '.ps1', '.bat', '.sql', '.rs', '.go', '.java', '.kt', '.c', '.h',
+  '.cpp', '.hpp', '.cs', '.rb', '.php', '.lua', '.r', '.vue', '.svelte', '.graphql', '.env',
+  '.log', '.txt', '.gitignore', '.dockerfile',
+])
+
+const BINARY_PREVIEW_KINDS = new Set(['image', 'video', 'audio', 'pdf', 'docx', 'pptx', 'xlsx', 'model3d', 'envmap', 'zip', 'sqlite'])
+const MAX_STAT_BATCH = 40
+
+export function getMediaInfo(posixPath) {
+  const ext = path.posix.extname(String(posixPath || '')).toLowerCase()
+  if (ext in IMAGE_MIME_MAP) return { mediaKind: 'image', mimeType: IMAGE_MIME_MAP[ext] }
+  if (ext in VIDEO_MIME_MAP) return { mediaKind: 'video', mimeType: VIDEO_MIME_MAP[ext] }
+  if (ext in AUDIO_MIME_MAP) return { mediaKind: 'audio', mimeType: AUDIO_MIME_MAP[ext] }
+  return { mediaKind: null, mimeType: null }
+}
+
+export function getPreviewInfo(posixPath) {
+  const base = path.posix.basename(String(posixPath || '')).toLowerCase()
+  const ext = path.posix.extname(base)
+  const { mediaKind, mimeType: mediaMime } = getMediaInfo(posixPath)
+  if (mediaKind) {
+    return { mediaKind, previewKind: mediaKind, mimeType: mediaMime }
+  }
+  if (ext in PREVIEW_KIND_MAP) {
+    return { mediaKind: null, previewKind: PREVIEW_KIND_MAP[ext], mimeType: RAW_PREVIEW_MIME_MAP[ext] || 'application/octet-stream' }
+  }
+  if (CODE_EXTS.has(ext) || base === 'dockerfile' || base === 'makefile' || base === 'readme') {
+    return { mediaKind: null, previewKind: 'code', mimeType: 'text/plain; charset=utf-8' }
+  }
+  return { mediaKind: null, previewKind: null, mimeType: null }
+}
 
 const execFileAsync = promisify(execFile)
 const MAX_GIT_DIFF_BYTES = 200_000
@@ -19,6 +146,8 @@ const SKIP_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache_
 const SKIP_SEARCH_NAMES = new Set([...SKIP_NAMES, 'colab-cli-venv', 'site-packages', 'include', 'snap'])
 const MAX_ENTRIES = 500
 const MAX_PREVIEW_BYTES = 256 * 1024
+const MAX_CODE_PREVIEW_BYTES = 2 * 1024 * 1024
+const MAX_RAW_PREVIEW_BYTES = 150 * 1024 * 1024
 const MODEL_CATALOG_DIR = '/home/claude/.claude/cache/model-catalog'
 
 const FALLBACK_MODELS = [
@@ -163,6 +292,88 @@ export class WorkspaceFiles {
     }
   }
 
+  /**
+   * Bounded BFS file and folder search under a workspace root for @path composer mentions.
+   * Skips heavy build/vendor directories and stays strictly inside safe WSL paths.
+   */
+  async searchFiles(rawQuery, { root = ALLOWED_HOME, limit = 30 } = {}) {
+    const query = String(rawQuery ?? '').trim().toLowerCase().replace(/^@+/, '')
+    const normalizedRoot = normalizePosix(root || ALLOWED_HOME) || ALLOWED_HOME
+    if (!isSafeCwd(normalizedRoot)) {
+      throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
+    }
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 30, 60))
+    const startedAt = Date.now()
+    const maxDepth = 5
+    const maxScanned = 1200
+    const timeBudgetMs = 1000
+    const queue = [{ dir: normalizedRoot, depth: 0 }]
+    const results = []
+    let scanned = 0
+    let truncated = false
+
+    while (queue.length) {
+      if (Date.now() - startedAt > timeBudgetMs || scanned >= maxScanned) {
+        truncated = true
+        break
+      }
+      const { dir, depth } = queue.shift()
+      let dirents
+      try {
+        dirents = await fsp.readdir(toWslUnc(dir, this.distro), { withFileTypes: true })
+      } catch {
+        continue
+      }
+      scanned += 1
+      const visible = dirents
+        .filter((entry) => !entry.name.startsWith('.') && !SKIP_SEARCH_NAMES.has(entry.name))
+        .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+        .slice(0, 250)
+      for (const entry of visible) {
+        const child = dir === '/' ? `/${entry.name}` : `${dir}/${entry.name}`
+        if (isBlockedPosix(child)) continue
+        const relPath = normalizedRoot === '/' ? child.slice(1) : child.slice(normalizedRoot.length + 1)
+        const lowerName = entry.name.toLowerCase()
+        const lowerRel = relPath.toLowerCase()
+        if (!query || lowerName.includes(query) || lowerRel.includes(query)) {
+          const isDir = entry.isDirectory()
+          const score = !query
+            ? (depth === 0 ? 500 : 300 - depth * 40) + (isDir ? 10 : 0)
+            : lowerName === query
+              ? 1000
+              : lowerName.startsWith(query)
+                ? 800 - Math.min(lowerName.length - query.length, 40)
+                : lowerRel.startsWith(query)
+                  ? 700
+                  : 500 - depth * 12
+          results.push({
+            name: entry.name,
+            relPath: isDir ? `${relPath}/` : relPath,
+            posixPath: child,
+            type: isDir ? 'directory' : 'file',
+            score,
+          })
+          if (!query && results.length >= safeLimit && depth >= 1) {
+            truncated = true
+            break
+          }
+        }
+        if (entry.isDirectory() && depth + 1 < maxDepth && visible.length <= 200) {
+          queue.push({ dir: child, depth: depth + 1 })
+        }
+      }
+      if (truncated) break
+    }
+
+    results.sort((a, b) => b.score - a.score || a.relPath.length - b.relPath.length || a.relPath.localeCompare(b.relPath))
+    return {
+      root: normalizedRoot,
+      results: results.slice(0, safeLimit).map(({ score, ...rest }) => rest),
+      truncated: truncated || results.length > safeLimit,
+      scanned,
+    }
+  }
+
   /** Create a new folder in any writable WSL directory (never root). */
   async createFolder(parentPath, rawName) {
     const parent = normalizePosix(parentPath || ALLOWED_PROJECTS)
@@ -230,8 +441,33 @@ export class WorkspaceFiles {
     const unc = toUncFilePath(normalized, this.distro)
     const stat = await fsp.stat(unc)
     if (!stat.isFile()) throw new Error('not a regular file')
-    if (stat.size > MAX_PREVIEW_BYTES) {
-      return { path: normalized, uncPath: unc, size: stat.size, binary: false, truncated: true, text: '' }
+    const { mediaKind, previewKind, mimeType } = getPreviewInfo(normalized)
+    if (previewKind && BINARY_PREVIEW_KINDS.has(previewKind)) {
+      return {
+        path: normalized,
+        uncPath: unc,
+        size: stat.size,
+        binary: true,
+        truncated: stat.size > MAX_RAW_PREVIEW_BYTES,
+        text: '',
+        mediaKind,
+        previewKind,
+        mimeType,
+      }
+    }
+    const maxBytes = previewKind === 'code' || previewKind === 'csv' ? MAX_CODE_PREVIEW_BYTES : MAX_PREVIEW_BYTES
+    if (stat.size > maxBytes) {
+      return {
+        path: normalized,
+        uncPath: unc,
+        size: stat.size,
+        binary: false,
+        truncated: true,
+        text: '',
+        mediaKind: null,
+        previewKind: previewKind || 'text',
+        mimeType: mimeType || 'text/plain; charset=utf-8',
+      }
     }
     const buffer = await fsp.readFile(unc)
     const binary = looksBinary(buffer)
@@ -242,30 +478,175 @@ export class WorkspaceFiles {
       binary,
       truncated: false,
       text: binary ? '' : buffer.toString('utf8'),
+      mediaKind: null,
+      previewKind: binary ? null : (previewKind || 'text'),
+      mimeType: binary ? null : (mimeType || 'text/plain; charset=utf-8'),
     }
+  }
+
+  /** Validate and locate any safe previewable file (Office, PDF, 3D, Zip, SQLite, CSV, media) for /api/files/raw. */
+  async resolveRawPreviewFile(posixPath) {
+    const normalized = normalizePosix(posixPath)
+    if (!normalized || !isSafeCwd(normalized)) {
+      throw Object.assign(new Error('path must be an accessible WSL file'), { statusCode: 400 })
+    }
+    const ext = path.posix.extname(normalized).toLowerCase()
+    const mimeType = RAW_PREVIEW_MIME_MAP[ext]
+    if (!mimeType) {
+      throw Object.assign(new Error('unsupported preview file type'), { statusCode: 415 })
+    }
+    const { mediaKind, previewKind } = getPreviewInfo(normalized)
+    const uncPath = toUncFilePath(normalized, this.distro)
+    let stat
+    try {
+      stat = await fsp.stat(uncPath)
+    } catch (error) {
+      if (error.code === 'ENOENT') throw Object.assign(new Error('file not found'), { statusCode: 404 })
+      throw error
+    }
+    if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { statusCode: 400 })
+    if (stat.size > MAX_RAW_PREVIEW_BYTES) {
+      throw Object.assign(new Error('file exceeds 150 MB preview limit'), { statusCode: 413 })
+    }
+    return { path: normalized, uncPath, size: stat.size, mediaKind, previewKind, mimeType, mtimeMs: stat.mtimeMs }
+  }
+
+  /** Batch stat safe WSL paths so assistant replies only show existing files and media cards. */
+  async statBatch(rawPaths) {
+    const list = Array.isArray(rawPaths) ? rawPaths.slice(0, MAX_STAT_BATCH) : []
+    const seen = new Set()
+    const items = []
+    for (const raw of list) {
+      const normalized = normalizePosix(typeof raw === 'string' ? raw : '')
+      if (!normalized || !isSafeCwd(normalized) || seen.has(normalized)) continue
+      seen.add(normalized)
+      const uncPath = toUncFilePath(normalized, this.distro)
+      try {
+        const stat = await fsp.stat(uncPath)
+        const isDir = stat.isDirectory()
+        const isFile = stat.isFile()
+        if (!isDir && !isFile) {
+          items.push({ path: normalized, exists: false, kind: null, size: null, mtime: null, mediaKind: null, mimeType: null, uncPath })
+          continue
+        }
+        const { mediaKind, mimeType } = isFile ? getMediaInfo(normalized) : { mediaKind: null, mimeType: null }
+        items.push({
+          path: normalized,
+          exists: true,
+          kind: isDir ? 'directory' : 'file',
+          size: isFile ? stat.size : null,
+          mtime: stat.mtimeMs,
+          mediaKind,
+          mimeType,
+          uncPath,
+        })
+      } catch {
+        items.push({ path: normalized, exists: false, kind: null, size: null, mtime: null, mediaKind: null, mimeType: null, uncPath })
+      }
+    }
+    return { items }
+  }
+
+  /** Validate and locate a readable image/video/audio file for streaming over /api/files/media. */
+  async resolveMediaFile(posixPath) {
+    const normalized = normalizePosix(posixPath)
+    if (!normalized || !isSafeCwd(normalized)) {
+      throw Object.assign(new Error('path must be an accessible WSL file'), { statusCode: 400 })
+    }
+    const { mediaKind, mimeType } = getMediaInfo(normalized)
+    if (!mediaKind || !mimeType) {
+      throw Object.assign(new Error('unsupported media file type'), { statusCode: 415 })
+    }
+    const uncPath = toUncFilePath(normalized, this.distro)
+    let stat
+    try {
+      stat = await fsp.stat(uncPath)
+    } catch (error) {
+      if (error.code === 'ENOENT') throw Object.assign(new Error('file not found'), { statusCode: 404 })
+      throw error
+    }
+    if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { statusCode: 400 })
+    return { path: normalized, uncPath, size: stat.size, mediaKind, mimeType, mtimeMs: stat.mtimeMs }
+  }
+
+  /** Reveal a WSL file/folder in Windows Explorer, or open a safe non-executable file in its default app. */
+  async revealOrOpen(posixPath, action = 'reveal') {
+    const normalized = normalizePosix(posixPath)
+    if (!normalized || !isSafeCwd(normalized)) {
+      throw Object.assign(new Error('path must be an accessible WSL path'), { statusCode: 400 })
+    }
+    const uncPath = toUncFilePath(normalized, this.distro)
+    let stat
+    try {
+      stat = await fsp.stat(uncPath)
+    } catch (error) {
+      if (error.code === 'ENOENT') throw Object.assign(new Error('目标路径不存在'), { statusCode: 404 })
+      throw error
+    }
+    if (!isWindows()) {
+      throw Object.assign(new Error('仅支持在 Windows 上打开资源管理器'), { statusCode: 501 })
+    }
+    const mode = action === 'open' ? 'open' : 'reveal'
+    if (mode === 'open') {
+      if (!stat.isFile()) {
+        const child = spawn('explorer.exe', [uncPath], { detached: true, stdio: 'ignore', windowsHide: false })
+        child.unref()
+        return { action: 'reveal', path: normalized, uncPath }
+      }
+      const ext = path.posix.extname(normalized).toLowerCase()
+      if (!SAFE_OPEN_EXTS.has(ext)) {
+        throw Object.assign(new Error(`出于安全考虑，不支持直接运行 ${ext || '该类型'} 文件，请改用「在资源管理器定位」`), { statusCode: 403 })
+      }
+      const child = spawn('explorer.exe', [uncPath], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.unref()
+      return { action: 'open', path: normalized, uncPath }
+    }
+    if (stat.isDirectory()) {
+      const child = spawn('explorer.exe', [uncPath], { detached: true, stdio: 'ignore', windowsHide: false })
+      child.unref()
+    } else {
+      const arg = uncPath.includes(' ') ? `/select,"${uncPath}"` : `/select,${uncPath}`
+      const child = spawn('explorer.exe', [arg], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+        windowsVerbatimArguments: uncPath.includes(' '),
+      })
+      child.unref()
+    }
+    return { action: 'reveal', path: normalized, uncPath }
   }
 
   /**
    * Read Claude Code's own cached model catalog (the same catalog the CLI/SDK uses for /model).
    * Read-only from WSL: nothing is installed or modified in the distro.
    */
-  async _git(cwd, args, { timeout = 8000 } = {}) {
+  async _git(cwd, args, { timeout = 15_000 } = {}) {
     const { stdout } = await execFileAsync(
       'wsl.exe',
-      ['-d', this.distro, '--', 'git', '-C', cwd, '--no-pager', ...args],
+      // 必须用 --exec 直连 execvp，避免 wsl.exe -- 把含括号或特殊字符的路径/参数拼接进 /bin/bash -c
+      ['-d', this.distro, '--exec', 'git', '-C', cwd, '--no-pager', ...args],
       {
         timeout,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
         encoding: 'utf8',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat' },
+        env: {
+          ...process.env,
+          WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER']
+            .filter(Boolean)
+            .join(':'),
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_PAGER: 'cat',
+        },
       },
     )
     return stdout
   }
 
   /** Read-only working tree summary + unified diff via WSL git (never writes to the workspace). */
-  async gitDiff(rawCwd, { scope = 'all' } = {}) {
+  async gitDiff(rawCwd, { scope = 'all', skipStatus = false } = {}) {
     const cwd = normalizePosix(rawCwd)
     if (!cwd || !isSafeCwd(cwd)) {
       throw Object.assign(new Error('该目录不可用（系统虚拟目录或 Windows 挂载被禁止）'), { statusCode: 400 })
@@ -276,10 +657,12 @@ export class WorkspaceFiles {
       if (!toplevel || !isSafeCwd(toplevel)) {
         return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }
       }
-      const [branchRaw, statusRaw] = await Promise.all([
-        this._git(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => ''),
-        this._git(toplevel, ['status', '--short', '--untracked-files=all']),
-      ])
+      const [branchRaw, statusRaw] = skipStatus
+        ? ['', '']
+        : await Promise.all([
+            this._git(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => ''),
+            this._git(toplevel, ['status', '--short', '--untracked-files=normal']),
+          ])
       const statusLines = statusRaw.split(/\r?\n/).filter(Boolean).slice(0, 400)
       const untracked = statusLines.filter((line) => line.startsWith('??')).map((line) => line.slice(3)).slice(0, 100)
       let diffArgs

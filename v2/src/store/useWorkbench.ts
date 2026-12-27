@@ -1,23 +1,41 @@
 import { create } from 'zustand'
+import { flushSync } from 'react-dom'
 import { toast as sonnerToast } from 'sonner'
 import { api, ApiError, subscribeSessionEvents } from '../lib/api'
-import { applyTheme } from '../lib/utils'
+import { applyTheme, applyThemeWithTransition, type ThemeTransitionOrigin } from '../lib/utils'
+import { readBoolPref, readStringPref, writeBoolPref, writeStringPref } from '../lib/ui-prefs'
+
+const INSPECTOR_OPEN_KEY = 'claude-zh-inspector-open'
+const TERMINAL_OPEN_KEY = 'claude-zh-terminal-open'
+const SIDEBAR_OPEN_KEY = 'claude-zh-sidebar-open'
+const ACTIVE_SESSION_KEY = 'claude-zh-active-session-id'
+const CLI_DRAFT_KEY = 'claude-zh-cli-draft'
+const SESSION_DEFAULT_KEYS = ['model', 'effort', 'fastMode', 'ultracode', 'permissionMode'] as const
 import type {
   AssistantMessage,
+  AttachmentPayload,
   ClaudeModelInfo,
+  CompactionNotice,
+  ContextUsageSummary,
+  ElicitationRequest,
   FilePreview,
   FileTree,
   Health,
   PermissionDecision,
   PermissionRequest,
+  PromptSuggestion,
+  QueuedTurnItem,
+  RateLimitInfo,
   SdkCapabilities,
   Session,
   SessionEvent,
   SessionSummary,
+  SessionTask,
   Settings,
   SlashCommandInfo,
   ToastKind,
   ToolCall,
+  TurnPriority,
   UserMessage,
   WorkspaceProject,
 } from '../types'
@@ -25,51 +43,200 @@ import type {
 let closeEvents: (() => void) | null = null
 let subscribedSession: string | null = null
 
-type PendingDelta = { sessionId: string; messageId: string; text: string }
-let pendingDelta: PendingDelta | null = null
-let pendingDeltaTimer: ReturnType<typeof setTimeout> | null = null
+type PendingToolProgress = {
+  tool?: ToolCall | null
+  toolId?: string | null
+  elapsedSeconds?: number | null
+  taskId?: string | null
+  subagentType?: string | null
+  description?: string | null
+}
+
+type PendingFrame = {
+  sessionId: string
+  messageId: string
+  deltaText: string
+  thinkingText: string
+  thinkingReplace: boolean
+  translation: { messageId: string; textZh: string; status: AssistantMessage['translationStatus'] } | null
+  toolProgress: Map<string, PendingToolProgress>
+}
+
+let pendingFrame: PendingFrame | null = null
+let pendingFrameRaf: number | null = null
+let pendingFrameTimer: ReturnType<typeof setTimeout> | null = null
 
 function cancelPendingDelta() {
-  if (pendingDeltaTimer) {
-    clearTimeout(pendingDeltaTimer)
-    pendingDeltaTimer = null
+  if (pendingFrameRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(pendingFrameRaf)
   }
-  pendingDelta = null
+  pendingFrameRaf = null
+  if (pendingFrameTimer) {
+    clearTimeout(pendingFrameTimer)
+    pendingFrameTimer = null
+  }
+  pendingFrame = null
+}
+
+function schedulePendingFrame() {
+  if (pendingFrameRaf !== null || pendingFrameTimer) return
+  if (typeof requestAnimationFrame === 'function' && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+    pendingFrameRaf = requestAnimationFrame(() => {
+      pendingFrameRaf = null
+      flushPendingDeltas()
+    })
+  } else {
+    pendingFrameTimer = setTimeout(() => {
+      pendingFrameTimer = null
+      flushPendingDeltas()
+    }, 16)
+  }
+}
+
+function ensurePendingFrame(sessionId: string, messageId: string): PendingFrame {
+  if (pendingFrame && pendingFrame.sessionId !== sessionId) {
+    flushPendingDeltas()
+  }
+  if (pendingFrame && pendingFrame.messageId && messageId && pendingFrame.messageId !== messageId) {
+    flushPendingDeltas()
+  }
+  if (!pendingFrame) {
+    pendingFrame = {
+      sessionId,
+      messageId,
+      deltaText: '',
+      thinkingText: '',
+      thinkingReplace: false,
+      translation: null,
+      toolProgress: new Map(),
+    }
+  } else if (!pendingFrame.messageId && messageId) {
+    pendingFrame.messageId = messageId
+  }
+  return pendingFrame
 }
 
 function flushPendingDeltas() {
-  if (pendingDeltaTimer) {
-    clearTimeout(pendingDeltaTimer)
-    pendingDeltaTimer = null
+  if (pendingFrameRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(pendingFrameRaf)
   }
-  const pending = pendingDelta
-  pendingDelta = null
-  if (!pending || !pending.text) return
+  pendingFrameRaf = null
+  if (pendingFrameTimer) {
+    clearTimeout(pendingFrameTimer)
+    pendingFrameTimer = null
+  }
+  const frame = pendingFrame
+  pendingFrame = null
+  if (!frame) return
+  const hasWork =
+    Boolean(frame.deltaText) ||
+    Boolean(frame.thinkingText) ||
+    frame.thinkingReplace ||
+    Boolean(frame.translation) ||
+    frame.toolProgress.size > 0
+  if (!hasWork) return
   const state = useWorkbench.getState()
-  if (state.activeId !== pending.sessionId) return
+  if (state.activeId !== frame.sessionId) return
   const current = state.session
-  if (!current || current.id !== pending.sessionId) return
+  if (!current || current.id !== frame.sessionId) return
+  const targetId = frame.messageId || frame.translation?.messageId || ''
+  if (!targetId) return
   useWorkbench.setState({
-    session: updateAssistant(current, pending.messageId, (message) => ({
-      ...message,
-      textEn: `${message.textEn || ''}${pending.text}`,
-      status: 'streaming',
-      updatedAt: Date.now(),
-    })),
+    session: updateAssistant(current, targetId, (message) => {
+      let next = message
+      if (frame.deltaText) {
+        next = {
+          ...next,
+          textEn: `${next.textEn || ''}${frame.deltaText}`,
+          status: 'streaming',
+          updatedAt: Date.now(),
+        }
+      }
+      if (frame.thinkingText || frame.thinkingReplace) {
+        next = {
+          ...next,
+          thinkingText: frame.thinkingReplace ? frame.thinkingText : `${next.thinkingText || ''}${frame.thinkingText}`,
+        }
+      }
+      if (frame.translation && frame.translation.messageId === next.id) {
+        next = {
+          ...next,
+          textZh: frame.translation.textZh,
+          translationStatus: frame.translation.status,
+          updatedAt: Date.now(),
+        }
+      }
+      if (frame.toolProgress.size > 0) {
+        let tools = next.tools
+        for (const patch of frame.toolProgress.values()) {
+          if (patch.tool) {
+            const incoming = patch.tool
+            tools = tools.some((item) => item.id === incoming.id)
+              ? tools.map((item) => (item.id === incoming.id ? incoming : item))
+              : [...tools, incoming]
+          } else if (patch.toolId) {
+            tools = tools.map((item) =>
+              item.id === patch.toolId
+                ? {
+                    ...item,
+                    progress: {
+                      elapsedSeconds: patch.elapsedSeconds ?? null,
+                      taskId: patch.taskId ?? null,
+                      subagentType: patch.subagentType ?? null,
+                      description: patch.description ?? null,
+                    },
+                  }
+                : item,
+            )
+          }
+        }
+        next = { ...next, tools }
+      }
+      return next
+    }),
   })
 }
 
 function queuePendingDelta(sessionId: string, messageId: string, text: string) {
   if (!text) return
-  if (pendingDelta && (pendingDelta.sessionId !== sessionId || pendingDelta.messageId !== messageId)) {
-    flushPendingDeltas()
+  const frame = ensurePendingFrame(sessionId, messageId)
+  frame.deltaText += text
+  schedulePendingFrame()
+}
+
+function queuePendingThinking(sessionId: string, messageId: string, text: string, replace = false) {
+  if (!text && !replace) return
+  const frame = ensurePendingFrame(sessionId, messageId)
+  if (replace) {
+    frame.thinkingText = text
+    frame.thinkingReplace = true
+  } else {
+    frame.thinkingText += text
   }
-  if (!pendingDelta) pendingDelta = { sessionId, messageId, text }
-  else pendingDelta.text += text
-  if (!pendingDeltaTimer) {
-    // Batch token deltas before touching React state so long replies stay responsive.
-    pendingDeltaTimer = setTimeout(flushPendingDeltas, 55)
-  }
+  schedulePendingFrame()
+}
+
+function queuePendingTranslation(sessionId: string, messageId: string, textZh: string, status: AssistantMessage['translationStatus']) {
+  if (!messageId) return
+  const frame = ensurePendingFrame(sessionId, messageId)
+  frame.translation = { messageId, textZh, status }
+  schedulePendingFrame()
+}
+
+function queuePendingToolProgress(sessionId: string, messageId: string, event: SessionEvent) {
+  const tool = (event.tool as ToolCall | null) || null
+  const key = tool?.id || String(event.toolId || '')
+  if (!key) return
+  const frame = ensurePendingFrame(sessionId, messageId)
+  frame.toolProgress.set(key, {
+    tool,
+    toolId: (event.toolId as string | null) ?? null,
+    elapsedSeconds: (event.elapsedSeconds as number | null) ?? null,
+    taskId: (event.taskId as string | null) ?? null,
+    subagentType: (event.subagentType as string | null) ?? null,
+    description: (event.description as string | null) ?? null,
+  })
+  schedulePendingFrame()
 }
 
 function detachSessionEvents() {
@@ -95,6 +262,11 @@ interface WorkbenchState {
   session: Session | null
   sseState: 'closed' | 'connecting' | 'open' | 'error'
   sending: boolean
+  queuedBySession: Record<string, QueuedTurnItem[]>
+  tasksBySession: Record<string, SessionTask[]>
+  suggestionBySession: Record<string, PromptSuggestion | null>
+  rateLimitBySession: Record<string, RateLimitInfo | null>
+  contextUsageBySession: Record<string, ContextUsageSummary | null>
   composerError: string | null
   composerDraft: string
   inspectorOpen: boolean
@@ -110,6 +282,8 @@ interface WorkbenchState {
   files: FileTree | null
   filePreview: FilePreview | null
   fileLoading: boolean
+  gitRefreshTick: number
+  inspectorTabRequest: { view: 'files' | 'git'; gitTab?: 'changes' | 'history'; nonce: number } | null
 
   bootstrap: () => Promise<void>
   refreshHealth: (force?: boolean) => Promise<void>
@@ -120,7 +294,15 @@ interface WorkbenchState {
   openSession: (id: string) => Promise<void>
   newSession: (cwd?: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
-  sendMessage: (text: string) => Promise<void>
+  sendMessage: (
+    text: string,
+    options?: { mode?: 'queue' | 'interrupt'; priority?: TurnPriority; attachments?: AttachmentPayload[] },
+  ) => Promise<void>
+  clearSuggestion: (sessionId: string) => void
+  refreshContextUsage: (sessionId?: string) => Promise<void>
+  stopTask: (taskId: string) => Promise<void>
+  backgroundTasks: (toolUseId?: string) => Promise<void>
+  resolveElicitation: (requestId: string, decision: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }) => Promise<boolean>
   cancelTurn: () => Promise<void>
   updateSettings: (patch: Partial<Settings>) => Promise<boolean>
   updateActiveSession: (patch: { cwd?: string; model?: string; effort?: string; fastMode?: boolean; ultracode?: boolean; permissionMode?: string; title?: string }) => Promise<void>
@@ -140,6 +322,9 @@ interface WorkbenchState {
   loadFileTree: (path: string) => Promise<void>
   openFile: (path: string) => Promise<void>
   closeFile: () => void
+  bumpGitRefresh: () => void
+  openGitPanelTab: (tab?: 'changes' | 'history') => void
+  clearInspectorTabRequest: () => void
   toast: (message: string, kind?: ToastKind) => void
   applyEvent: (event: SessionEvent) => void
 }
@@ -185,21 +370,28 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   session: null,
   sseState: 'closed',
   sending: false,
+  queuedBySession: {},
+  tasksBySession: {},
+  suggestionBySession: {},
+  rateLimitBySession: {},
+  contextUsageBySession: {},
   composerError: null,
-  composerDraft: '',
-  inspectorOpen: true,
+  composerDraft: readStringPref(CLI_DRAFT_KEY) || '',
+  inspectorOpen: readBoolPref(INSPECTOR_OPEN_KEY, true),
   settingsOpen: false,
   sdkOpen: false,
-  terminalOpen: true,
+  terminalOpen: readBoolPref(TERMINAL_OPEN_KEY, true),
   commandOpen: false,
   sdkCapabilities: null,
   sdkLoading: false,
   sdkError: null,
-  sidebarOpen: true,
+  sidebarOpen: readBoolPref(SIDEBAR_OPEN_KEY, true),
   workspaces: [],
   files: null,
   filePreview: null,
   fileLoading: false,
+  gitRefreshTick: 0,
+  inspectorTabRequest: null,
 
   toast(message, kind = 'info') {
     if (kind === 'error') sonnerToast.error(message)
@@ -230,7 +422,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         booted: true,
         loading: false,
       })
-      const target = sessionsRes.sessions[0]
+      const savedActiveId = readStringPref(ACTIVE_SESSION_KEY)
+      const target = (savedActiveId && sessionsRes.sessions.find((item) => item.id === savedActiveId)) || sessionsRes.sessions[0]
       if (target) {
         await get().openSession(target.id)
       } else {
@@ -302,6 +495,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     closeEvents?.()
     closeEvents = null
     subscribedSession = id
+    writeStringPref(ACTIVE_SESSION_KEY, id)
     set({ activeId: id, sseState: 'connecting', composerError: null, filePreview: null })
     try {
       const res = await api.session(id)
@@ -312,6 +506,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       if ((error instanceof ApiError && error.status === 404) || /session not found/i.test(message)) {
         detachSessionEvents()
         subscribedSession = null
+        writeStringPref(ACTIVE_SESSION_KEY, null)
         set({ session: null, activeId: null, filePreview: null, sseState: 'closed' })
         await get().refreshSessions()
         const next = get().sessions[0]
@@ -337,6 +532,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       // Reuse an unspoken draft instead of replacing its session id (which breaks other open views).
       if (current && !current.messages.some((message) => message.role === 'user')) {
         set({ composerDraft: '', composerError: null })
+        writeStringPref(CLI_DRAFT_KEY, null)
         return
       }
       const targetCwd = cwd || current?.cwd || get().workspaces[0]?.posixPath || get().settings?.defaultCwd || '/home/claude'
@@ -367,6 +563,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       if (get().activeId === id) {
         detachSessionEvents()
         subscribedSession = null
+        writeStringPref(ACTIVE_SESSION_KEY, null)
         const next = remaining[0]
         if (next) await get().openSession(next.id)
         else await get().newSession()
@@ -376,46 +573,61 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  async sendMessage(text) {
+  async sendMessage(text, options) {
     const session = get().session
     if (!session || get().sending) return
     const trimmed = text.trim()
-    if (!trimmed) return
+    const hasAttachments = Boolean(options?.attachments?.length)
+    if (!trimmed && !hasAttachments) return
     set({ sending: true, composerError: null })
+    set((state) => ({ suggestionBySession: { ...state.suggestionBySession, [session.id]: null } }))
     try {
-      const res = await api.sendMessage(session.id, trimmed)
+      const res = await api.sendMessage(session.id, trimmed, options)
+      if (Array.isArray(res.queue)) {
+        set((state) => ({ queuedBySession: { ...state.queuedBySession, [session.id]: res.queue! } }))
+      }
       // SSE normally delivers message.created before the HTTP response resolves. Reconcile if it was missed.
       const latest = get().session
       if (latest && latest.id === session.id) {
-        const hasUser = latest.messages.some((message) => message.id === (res.userMessage as UserMessage).id)
+        const user = res.userMessage as UserMessage
+        const hasUser = latest.messages.some((message) => message.id === user.id)
         if (!hasUser) {
-          const user = res.userMessage as UserMessage
-          const assistant: AssistantMessage = {
-            id: res.assistantMessageId,
-            role: 'assistant',
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            status: 'streaming',
-            textEn: '',
-            textZh: null,
-            translationStatus: 'pending',
-            blocks: [],
-            tools: [],
-            usage: null,
-            costUsd: null,
-            durationMs: null,
-            error: null,
+          if (res.queued) {
+            set({
+              session: {
+                ...latest,
+                messages: [...latest.messages, user],
+              },
+            })
+          } else {
+            const assistant: AssistantMessage = {
+              id: res.assistantMessageId,
+              role: 'assistant',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              status: 'streaming',
+              textEn: '',
+              textZh: null,
+              translationStatus: 'pending',
+              blocks: [],
+              tools: [],
+              usage: null,
+              costUsd: null,
+              durationMs: null,
+              error: null,
+            }
+            set({
+              session: {
+                ...latest,
+                messages: [...latest.messages, user, assistant],
+                status: 'running',
+              },
+            })
           }
-          set({
-            session: {
-              ...latest,
-              messages: [...latest.messages, user, assistant],
-              status: 'running',
-            },
-          })
         }
       }
       set({ composerDraft: '' })
+      writeStringPref(CLI_DRAFT_KEY, null)
       void get().refreshSessions()
     } catch (error) {
       const message = error instanceof Error ? error.message : '发送失败'
@@ -468,12 +680,31 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       const res = await api.updateSession(session.id, patch)
       set({ session: { ...get().session!, ...res.session } })
       await get().refreshSessions()
+      // Also persist composer picker choices as defaults so new sessions & restarts keep them.
+      const defaultsPatch: Partial<Settings> = {}
+      for (const key of SESSION_DEFAULT_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined) {
+          ;(defaultsPatch as Record<string, unknown>)[key] = patch[key]
+        }
+      }
+      if (Object.keys(defaultsPatch).length > 0) {
+        api.updateSettings(defaultsPatch)
+          .then((settingsRes) => {
+            const settings = settingsRes.settings
+            set((state) => ({
+              settings,
+              health: state.health ? { ...state.health, settings } : state.health,
+            }))
+          })
+          .catch(() => {})
+      }
     } catch (error) {
       get().toast(error instanceof Error ? error.message : '更新会话失败', 'error')
     }
   },
 
   setComposerDraft(text) {
+    writeStringPref(CLI_DRAFT_KEY, text || null)
     set({ composerDraft: text })
   },
 
@@ -482,7 +713,24 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   setInspectorOpen(open) {
+    writeBoolPref(INSPECTOR_OPEN_KEY, open)
     set({ inspectorOpen: open })
+  },
+
+  bumpGitRefresh() {
+    set((state) => ({ gitRefreshTick: state.gitRefreshTick + 1 }))
+  },
+
+  openGitPanelTab(gitTab = 'changes') {
+    writeBoolPref(INSPECTOR_OPEN_KEY, true)
+    set({
+      inspectorOpen: true,
+      inspectorTabRequest: { view: 'git', gitTab, nonce: Date.now() },
+    })
+  },
+
+  clearInspectorTabRequest() {
+    set({ inspectorTabRequest: null })
   },
 
   setSettingsOpen(open) {
@@ -495,6 +743,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   setTerminalOpen(open) {
+    writeBoolPref(TERMINAL_OPEN_KEY, open)
     set({ terminalOpen: open })
   },
 
@@ -532,6 +781,58 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       set({ sdkError: message })
       get().toast(message, 'error')
       return { ok: false, error: message }
+    }
+  },
+
+  clearSuggestion(sessionId) {
+    set((state) => ({ suggestionBySession: { ...state.suggestionBySession, [sessionId]: null } }))
+  },
+
+  async refreshContextUsage(sessionId) {
+    const id = sessionId || get().activeId
+    if (!id) return
+    try {
+      const res = await api.contextUsage(id, 'summary')
+      if (res?.ok && res.usage) {
+        set((state) => ({ contextUsageBySession: { ...state.contextUsageBySession, [id]: res.usage } }))
+      }
+    } catch {
+      // Optional telemetry: ignore errors cleanly.
+    }
+  },
+
+  async stopTask(taskId) {
+    const id = get().activeId
+    if (!id || !taskId) return
+    try {
+      await api.stopTask(id, taskId)
+      get().toast('已发送停止任务请求', 'info')
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : '停止任务失败', 'error')
+    }
+  },
+
+  async backgroundTasks(toolUseId) {
+    const id = get().activeId
+    if (!id) return
+    try {
+      const res = await api.backgroundTasks(id, toolUseId)
+      if (res.backgrounded) get().toast('已转入后台运行', 'success')
+      else get().toast('当前没有可转后台的前台任务', 'info')
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : '转后台失败', 'error')
+    }
+  },
+
+  async resolveElicitation(requestId, decision) {
+    const sessionId = get().activeId
+    if (!sessionId) return false
+    try {
+      await api.resolveElicitation(sessionId, requestId, decision)
+      return true
+    } catch (error) {
+      get().toast(error instanceof Error ? error.message : 'MCP 表单提交失败', 'error')
+      return false
     }
   },
 
@@ -608,6 +909,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   setSidebarOpen(open) {
+    writeBoolPref(SIDEBAR_OPEN_KEY, open)
     set({ sidebarOpen: open })
   },
 
@@ -645,6 +947,23 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     if (event.sessionId && event.sessionId !== activeId && event.type !== 'settings.updated') return
     if (event.type === 'assistant.delta') {
       queuePendingDelta(activeId, String(event.messageId || ''), String(event.text || ''))
+      return
+    }
+    if (event.type === 'assistant.thinking') {
+      queuePendingThinking(activeId, String(event.messageId || ''), String(event.text || ''), Boolean(event.replace))
+      return
+    }
+    if (event.type === 'translation.delta') {
+      queuePendingTranslation(
+        activeId,
+        String(event.messageId || ''),
+        String(event.textZh || ''),
+        (event.status as AssistantMessage['translationStatus']) || 'translating',
+      )
+      return
+    }
+    if (event.type === 'tool.progress') {
+      queuePendingToolProgress(activeId, String(event.messageId || ''), event)
       return
     }
     flushPendingDeltas()
@@ -848,6 +1167,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         set({ session: { ...current, status } })
         if (status === 'idle' || status === 'error' || status === 'cancelled' || status === 'completed') {
           void get().refreshSessions()
+          if (status === 'completed' || status === 'idle') void get().refreshContextUsage(activeId)
         }
         return
       }
@@ -862,6 +1182,185 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         if (settings) set({ settings })
         return
       }
+      case 'queue.updated': {
+        const queue = Array.isArray(event.queue) ? (event.queue as QueuedTurnItem[]) : []
+        set((state) => ({ queuedBySession: { ...state.queuedBySession, [activeId]: queue } }))
+        return
+      }
+      case 'elicitation.request': {
+        const messageId = event.messageId as string
+        const item: ElicitationRequest = {
+          id: String(event.requestId),
+          requestId: String(event.requestId),
+          serverName: String(event.serverName || 'mcp'),
+          message: String(event.message || ''),
+          mode: event.mode === 'url' ? 'url' : 'form',
+          url: (event.url as string | null) || null,
+          elicitationId: (event.elicitationId as string | null) || null,
+          requestedSchema: (event.requestedSchema as Record<string, unknown> | null) || null,
+          title: (event.title as string | null) || null,
+          displayName: (event.displayName as string | null) || null,
+          description: (event.description as string | null) || null,
+          status: 'pending',
+          createdAt: Number(event.createdAt || Date.now()),
+        }
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            elicitations: [...(message.elicitations || []).filter((el) => el.requestId !== item.requestId), item],
+          })),
+        })
+        return
+      }
+      case 'elicitation.resolved': {
+        const messageId = event.messageId as string
+        const requestId = String(event.requestId || '')
+        const action = (event.action as ElicitationRequest['status']) || 'decline'
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            elicitations: (message.elicitations || []).map((el) =>
+              el.requestId === requestId ? { ...el, status: action, resolvedAt: Date.now() } : el,
+            ),
+          })),
+        })
+        return
+      }
+      case 'compact.boundary': {
+        const notice = event.compaction as CompactionNotice | undefined
+        if (!notice?.id) return
+        const compactions = [...(current.compactions || []), notice]
+        set({ session: { ...current, compactions } })
+        void get().refreshContextUsage(activeId)
+        return
+      }
+      case 'prompt.suggestion': {
+        const en = String(event.suggestionEn || '').trim()
+        if (!en) return
+        const zh = event.suggestionZh ? String(event.suggestionZh) : null
+        set((state) => ({
+          suggestionBySession: { ...state.suggestionBySession, [activeId]: { en, zh } },
+        }))
+        return
+      }
+      case 'rate.limit': {
+        const info = event.info as RateLimitInfo | null
+        if (!info) return
+        set((state) => ({
+          rateLimitBySession: { ...state.rateLimitBySession, [activeId]: info },
+        }))
+        return
+      }
+      case 'thinking.tokens': {
+        const messageId = event.messageId as string
+        const tokens = typeof event.estimatedTokens === 'number' ? event.estimatedTokens : null
+        if (!messageId || tokens === null) return
+        set({
+          session: updateAssistant(current, messageId, (message) => ({
+            ...message,
+            thinkingTokens: tokens,
+          })),
+        })
+        return
+      }
+      case 'commands.changed': {
+        void get().loadSlashCommands(current.cwd, true)
+        return
+      }
+      case 'conversation.reset': {
+        get().toast(`会话已重置（${String(event.reason || 'clear')}）`, 'info')
+        return
+      }
+      case 'sdk.status': {
+        if (event.compactError) {
+          get().toast(`上下文压缩失败：${String(event.compactError)}`, 'error')
+        }
+        return
+      }
+      case 'task.started': {
+        const raw = event.task as { id?: string; runId?: string; toolUseId?: string; description?: string; subagentType?: string; isBackgrounded?: boolean } | undefined
+        if (!raw?.id) return
+        const nextTask: SessionTask = {
+          id: raw.id,
+          runId: raw.runId || null,
+          toolUseId: raw.toolUseId || null,
+          description: raw.description || '后台任务',
+          subagentType: raw.subagentType || null,
+          isBackgrounded: Boolean(raw.isBackgrounded),
+          status: 'running',
+        }
+        set((state) => {
+          const prev = state.tasksBySession[activeId] || []
+          return {
+            tasksBySession: {
+              ...state.tasksBySession,
+              [activeId]: [...prev.filter((t) => t.id !== nextTask.id), nextTask],
+            },
+          }
+        })
+        return
+      }
+      case 'task.updated': {
+        const taskId = String(event.taskId || '')
+        const patch = (event.patch as { is_backgrounded?: boolean; status?: string; description?: string }) || {}
+        if (!taskId) return
+        set((state) => {
+          const prev = state.tasksBySession[activeId] || []
+          return {
+            tasksBySession: {
+              ...state.tasksBySession,
+              [activeId]: prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      isBackgrounded: patch.is_backgrounded ?? t.isBackgrounded,
+                      status: patch.status || t.status,
+                      description: patch.description || t.description,
+                    }
+                  : t,
+              ),
+            },
+          }
+        })
+        return
+      }
+      case 'task.progress': {
+        const taskId = String(event.taskId || '')
+        if (!taskId) return
+        set((state) => {
+          const prev = state.tasksBySession[activeId] || []
+          return {
+            tasksBySession: {
+              ...state.tasksBySession,
+              [activeId]: prev.map((t) =>
+                t.id === taskId
+                  ? {
+                      ...t,
+                      description: (event.description as string) || t.description,
+                      lastToolName: (event.lastToolName as string) || t.lastToolName,
+                      summary: (event.summary as string) || t.summary,
+                    }
+                  : t,
+              ),
+            },
+          }
+        })
+        return
+      }
+      case 'task.completed': {
+        const taskId = String(event.taskId || '')
+        if (!taskId) return
+        set((state) => {
+          const prev = state.tasksBySession[activeId] || []
+          return {
+            tasksBySession: {
+              ...state.tasksBySession,
+              [activeId]: prev.filter((t) => t.id !== taskId),
+            },
+          }
+        })
+        return
+      }
       default: {
         if (event.messageId && event.type !== 'result' && event.type !== 'claude.stderr') {
           const messageId = event.messageId as string
@@ -874,4 +1373,46 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 }))
+
+/**
+ * Optimistically flip light/dark theme inside a circular View Transition while persisting to the server.
+ * Rolls back automatically if persisting the setting fails.
+ */
+export function switchThemeWithTransition(
+  nextTheme: Settings['theme'],
+  origin?: ThemeTransitionOrigin | null,
+) {
+  const prevSettings = useWorkbench.getState().settings
+  const prevTheme = prevSettings?.theme
+
+  applyThemeWithTransition(nextTheme, origin, () => {
+    flushSync(() => {
+      useWorkbench.setState((state) => {
+        if (!state.settings) return state
+        const nextSettings = { ...state.settings, theme: nextTheme }
+        return {
+          settings: nextSettings,
+          health: state.health ? { ...state.health, settings: nextSettings } : state.health,
+        }
+      })
+    })
+  })
+
+  void useWorkbench
+    .getState()
+    .updateSettings({ theme: nextTheme })
+    .then((ok) => {
+      if (!ok && prevTheme && prevTheme !== nextTheme) {
+        applyTheme(prevTheme)
+        useWorkbench.setState((state) => {
+          if (!state.settings) return state
+          const restored = { ...state.settings, theme: prevTheme }
+          return {
+            settings: restored,
+            health: state.health ? { ...state.health, settings: restored } : state.health,
+          }
+        })
+      }
+    })
+}
 

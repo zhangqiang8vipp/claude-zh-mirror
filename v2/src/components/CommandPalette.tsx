@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Command } from 'cmdk'
 import {
+  Blocks,
+  ExternalLink,
   FolderTree,
   MessageSquarePlus,
   Moon,
@@ -10,7 +12,8 @@ import {
   Sun,
   TerminalSquare,
 } from 'lucide-react'
-import { useWorkbench } from '../store/useWorkbench'
+import { postHostMessage } from './desktop/DesktopScreenPane'
+import { switchThemeWithTransition, useWorkbench } from '../store/useWorkbench'
 import { useDesktop } from '../store/useDesktop'
 import { cn, formatTime } from '../lib/utils'
 import { DialogShell } from './ui/DialogShell'
@@ -34,13 +37,14 @@ export function CommandPalette() {
   const setInspectorOpen = useWorkbench((state) => state.setInspectorOpen)
   const setTerminalOpen = useWorkbench((state) => state.setTerminalOpen)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const updateSettings = useWorkbench((state) => state.updateSettings)
+  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
 
   const channel = useDesktop((state) => state.channel)
   const desktopSessions = useDesktop((state) => state.sessions)
   const desktopActiveUuid = useDesktop((state) => state.activeUuid)
   const desktopNewChat = useDesktop((state) => state.newChat)
   const desktopOpenSession = useDesktop((state) => state.openSession)
+  const quickComposerHotkey = useDesktop((state) => state.quickComposerHotkey)
   const isDesktop = channel === 'desktop'
   const [query, setQuery] = useState('')
 
@@ -126,7 +130,30 @@ export function CommandPalette() {
                 <kbd>Ctrl `</kbd>
               </Command.Item>
               <Command.Item
-                value="设置 settings"
+                value="呼出桌面快捷输入框 quick desktop composer ctrl alt space"
+                className="cmdk-item"
+                onSelect={() => run(() => useDesktop.getState().toggleQuickComposer())}
+              >
+                <MessageSquarePlus size={14} />
+                <span>呼出桌面快捷输入框（翻译发往 :99）</span>
+                <kbd>{quickComposerHotkey}</kbd>
+              </Command.Item>
+              <Command.Item
+                value="独立窗口 弹出 :99 画面 screen popout"
+                className="cmdk-item"
+                onSelect={() =>
+                  run(() => {
+                    if (!postHostMessage({ type: 'open-screen-window' })) {
+                      window.open('/?window=screen', 'claude-zh-screen', 'width=1280,height=780')
+                    }
+                  })
+                }
+              >
+                <ExternalLink size={14} />
+                <span>弹出 :99 画面独立窗口</span>
+              </Command.Item>
+              <Command.Item
+                value="打开设置 settings"
                 className="cmdk-item"
                 onSelect={() => run(() => setSettingsOpen(true))}
               >
@@ -135,11 +162,19 @@ export function CommandPalette() {
                 <kbd>Ctrl ,</kbd>
               </Command.Item>
               <Command.Item
+                value="sdk console mcp usage subagents 控制台 用量"
+                className="cmdk-item"
+                onSelect={() => run(() => setSdkOpen(true))}
+              >
+                <Blocks size={14} />
+                <span>打开 SDK 控制台（MCP / 会话 / 用量 / 控制）</span>
+              </Command.Item>
+              <Command.Item
                 value="切换主题 theme dark light"
                 className="cmdk-item"
                 onSelect={() =>
                   run(() => {
-                    void updateSettings({ theme: dark ? 'light' : 'dark' })
+                    switchThemeWithTransition(dark ? 'light' : 'dark')
                   })
                 }
               >

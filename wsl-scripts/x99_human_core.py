@@ -939,10 +939,160 @@ def _get_sidebar_target(title):
     return None
 
 
+def composer_safe_click_zone(box, is_card=False):
+    """Compute a conservative text-input target box (x0, y0, x1, y1) inside a composer rect.
+
+    Keeps wide clearance from the right edge (mic / voice / send buttons) and,
+    for full rounded composer cards or tall containers, stays strictly in the upper
+    textarea band above the bottom toolbar row (+ / mic / voice / send).
+    """
+    bx, by, bw, bh = [float(v) for v in box]
+    left_pad = min(28.0, bw * 0.08)
+    right_pad = max(165.0 if is_card else 130.0, bw * 0.28)
+    x0 = bx + left_pad
+    x1 = bx + max(left_pad + 36.0, bw - right_pad)
+    if x1 > bx + bw - 12.0:
+        x1 = bx + max(left_pad + 8.0, bw - 12.0)
+
+    if is_card:
+        if bh >= 82.0:
+            y0 = by + 18.0
+            y1 = by + min(40.0, bh - 54.0)
+        elif bh >= 48.0:
+            y0 = by + 12.0
+            y1 = by + max(20.0, bh * 0.42)
+        else:
+            y0 = by + bh * 0.24
+            y1 = by + bh * 0.56
+    else:
+        if bh <= 42.0:
+            y0 = by + bh * 0.25
+            y1 = by + bh * 0.72
+        else:
+            y0 = by + 12.0
+            y1 = by + min(bh * 0.48, max(26.0, bh - 46.0))
+    if y1 <= y0:
+        y0 = by + bh * 0.25
+        y1 = by + bh * 0.60
+    return (x0, y0, x1, y1)
+
+
+def _point_hits_any(x, y, rects, pad=12.0):
+    for rx, ry, rw, rh in rects or ():
+        if rx - pad <= x <= rx + rw + pad and ry - pad <= y <= ry + rh + pad:
+            return True
+    return False
+
+
+def _pick_safe_point(zone, avoid_rects=()):
+    x0, y0, x1, y1 = zone
+    for _ in range(18):
+        tx = rand_float(x0, x1)
+        ty = rand_float(y0, y1)
+        if not _point_hits_any(tx, ty, avoid_rects):
+            return tx, ty
+    # Deterministic fallback: left-center of the safe text zone.
+    return x0 + (x1 - x0) * 0.25, (y0 + y1) * 0.5
+
+
+def detect_composer_card_from_rgb(arr, wx=0, wy=0, ww=None, wh=None):
+    """Find the Claude composer rounded card [x, y, w, h] from an RGB numpy array.
+
+    Works for both dark and light themes and for both New Session (centered vertically)
+    and Active Chat (docked near the bottom) without relying on AT-SPI.
+    """
+    import numpy as np
+
+    H, W = arr.shape[:2]
+    rx0 = max(0, int(wx))
+    ry0 = max(0, int(wy))
+    rw = int(ww or (W - rx0))
+    rh = int(wh or (H - ry0))
+    if rw < 420 or rh < 300:
+        return None
+    sidebar_w = int(rw * 0.19) if rw >= 1100 else int(rw * 0.16)
+    scan_x0 = min(W - 40, rx0 + sidebar_w)
+    scan_x1 = min(W - 12, rx0 + rw - 16)
+    if scan_x1 - scan_x0 < 300:
+        return None
+
+    # Estimate main-pane background from top band above centered cards (away from titlebar & sidebar).
+    bg_y0 = ry0 + max(60, int(rh * 0.16))
+    bg_y1 = ry0 + max(bg_y0 - ry0 + 40, int(rh * 0.34))
+    bg_sample = arr[bg_y0:bg_y1, scan_x0 + 40:scan_x1 - 40]
+    if bg_sample.size == 0:
+        return None
+    bg = np.median(bg_sample.reshape(-1, 3), axis=0).astype(np.float32)
+
+    sub = arr[ry0:ry0 + rh, scan_x0:scan_x1].astype(np.float32)
+    diff = np.linalg.norm(sub - bg, axis=2)
+    # Neutral gray composer card stands out cleanly from background in both dark & light themes.
+    rgb_spread = sub.max(axis=2) - sub.min(axis=2)
+    mask = (diff >= 10.0) & (diff <= 115.0) & (rgb_spread <= 28.0)
+
+    min_row_px = max(240, int((scan_x1 - scan_x0) * 0.24))
+    row_counts = mask.sum(axis=1)
+    y_min = int(rh * 0.32)
+    y_max = rh - 6
+
+    candidates = []
+    in_seg = False
+    start = 0
+    for y in range(y_min, y_max + 1):
+        hit = (y < y_max) and (row_counts[y] >= min_row_px)
+        if hit and not in_seg:
+            in_seg = True
+            start = y
+        elif not hit and in_seg:
+            in_seg = False
+            seg_h = y - start
+            if 42 <= seg_h <= 260:
+                seg_mask = mask[start:y, :]
+                col_hits = seg_mask.sum(axis=0)
+                cols = np.where(col_hits >= max(10, seg_h * 0.45))[0]
+                if len(cols) >= 300:
+                    cx0 = int(cols[0])
+                    cx1 = int(cols[-1])
+                    cw = cx1 - cx0 + 1
+                    fill_density = float(seg_mask[:, cx0:cx1 + 1].mean())
+                    if 300 <= cw <= int((scan_x1 - scan_x0) * 0.92) and fill_density >= 0.72:
+                        candidates.append([scan_x0 + cx0, ry0 + start, cw, seg_h])
+
+    if not candidates:
+        return None
+    # The composer is the lowest qualifying neutral rounded card (below messages/code blocks).
+    candidates.sort(key=lambda r: (r[1] + r[3], r[2]), reverse=True)
+    return candidates[0]
+
+
+def _detect_composer_card_visual(rect=None):
+    """Capture :99 root window once and locate the visible composer card via pixels."""
+    try:
+        import io
+        import numpy as np
+        from PIL import Image
+
+        env = dict(os.environ)
+        env["DISPLAY"] = DISPLAY
+        raw = subprocess.check_output(
+            ["import", "-window", "root", "png:-"],
+            env=env,
+            stderr=subprocess.DEVNULL,
+            timeout=2.5,
+        )
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        arr = np.array(img)
+        if rect:
+            wx, wy, ww, wh = rect
+            return detect_composer_card_from_rgb(arr, wx=wx, wy=wy, ww=ww, wh=wh)
+        return detect_composer_card_from_rgb(arr)
+    except Exception:
+        return None
+
+
 def click_input_box(inp, rect=None):
-    # 优先用 AT-SPI 动态定位真实输入框：开了右侧 artifact 面板后聊天气泡列会变窄，
-    # 写死的 1280 布局坐标会点到右侧预览区；同时避免模型选择器等弹层挡住点击。
-    info = _get_composer_info()
+    # Always probe live AT-SPI first (avoid stale cached rects right after New/switch/resize).
+    info = _get_composer_info(force=True)
     if info and info.get("menu"):
         inp.tap_code(inp.k_escape, hold_ms=rand_int(35, 60))
         sleep_ms(rand_int(120, 190))
@@ -956,24 +1106,48 @@ def click_input_box(inp, rect=None):
         info = _get_composer_info(force=True) or info
         if info and info.get("focused"):
             return {"ok": True, "method": "a11y-focus", "entry": info["entry"]}
-        ex, ey, ew, eh = info["entry"]
+        avoid = info.get("buttons") or ()
+        zone = composer_safe_click_zone(info["entry"], is_card=False)
         sx, sy = inp.pointer()
-        if ex - 10 <= sx <= ex + ew + 10 and ey - 10 <= sy <= ey + eh + 10:
+        if zone[0] <= sx <= zone[2] and zone[1] <= sy <= zone[3] and not _point_hits_any(sx, sy, avoid):
             tx = sx + rand_float(-2.0, 2.0)
             ty = sy + rand_float(-1.0, 1.0)
         else:
-            tx = ex + rand_float(0.22, 0.78) * ew
-            ty = ey + rand_float(0.35, 0.65) * eh
+            tx, ty = _pick_safe_point(zone, avoid)
         res = human_move_and_click(
             inp, tx, ty,
-            target_width=max(60.0, min(180.0, float(ew) * 0.8)),
+            target_width=max(50.0, min(160.0, zone[2] - zone[0])),
             hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95),
         )
         if isinstance(res, dict):
             res.setdefault("method", "a11y-rect-click")
             res.setdefault("entry", info["entry"])
+            res.setdefault("safe_zone", [round(v, 1) for v in zone])
         return res
-    # Fallback for the full-width chat layout when a11y is unavailable.
+
+    # AT-SPI disabled or New Session placeholder unrecognized: detect the composer card visually.
+    # Handles BOTH centered New Session ("What's up next?") and bottom Active Chat boxes.
+    card = _detect_composer_card_visual(rect)
+    if card:
+        zone = composer_safe_click_zone(card, is_card=True)
+        sx, sy = inp.pointer()
+        if zone[0] <= sx <= zone[2] and zone[1] <= sy <= zone[3]:
+            tx = sx + rand_float(-2.0, 2.0)
+            ty = sy + rand_float(-1.0, 1.0)
+        else:
+            tx, ty = _pick_safe_point(zone)
+        res = human_move_and_click(
+            inp, tx, ty,
+            target_width=max(50.0, min(160.0, zone[2] - zone[0])),
+            hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95),
+        )
+        if isinstance(res, dict):
+            res.setdefault("method", "visual-card-click")
+            res.setdefault("card", card)
+            res.setdefault("safe_zone", [round(v, 1) for v in zone])
+        return res
+
+    # Last-resort fallback kept strictly in the upper-left textarea band above bottom icon buttons.
     fb_w = getattr(inp, "screen_w", SCREEN_W)
     fb_h = getattr(inp, "screen_h", SCREEN_H)
     wx, wy, ww, wh = rect or (0, 0, fb_w, fb_h)
@@ -982,15 +1156,18 @@ def click_input_box(inp, rect=None):
     def py(v):
         return wy + v * wh / 960.0
     sx, sy = inp.pointer()
-    in_box = px(400) <= sx <= px(1160) and py(830) <= sy <= py(885)
-    if in_box:
-        # Already in composer: just settle and click in place without drifting away.
-        tx = sx + rand_float(-2.5, 2.5)
-        ty = sy + rand_float(-1.5, 1.5)
+    safe_x0, safe_x1 = px(460), px(790)
+    safe_y0, safe_y1 = py(852), py(876)
+    if safe_x0 <= sx <= safe_x1 and safe_y0 <= sy <= safe_y1:
+        tx = sx + rand_float(-2.0, 2.0)
+        ty = sy + rand_float(-1.0, 1.0)
     else:
-        tx = px(rand_int(470, 810))
-        ty = py(rand_int(883, 907))
-    return human_move_and_click(inp, tx, ty, target_width=180.0, hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95))
+        tx = rand_float(safe_x0, safe_x1)
+        ty = rand_float(safe_y0, safe_y1)
+    res = human_move_and_click(inp, tx, ty, target_width=140.0, hover_ms=rand_int(45, 105), button_dwell_ms=rand_int(50, 95))
+    if isinstance(res, dict):
+        res.setdefault("method", "fallback-safe-click")
+    return res
 
 
 # ---------- Typing model (lognormal IKI, bigram/hand factors, bursts, typos) ----------

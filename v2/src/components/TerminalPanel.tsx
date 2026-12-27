@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, ExternalLink, RotateCw, Search, TerminalSquare, X } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -7,7 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { useWorkbench } from '../store/useWorkbench'
 import { api } from '../lib/api'
-import { cn } from '../lib/utils'
+import { cn, copyText } from '../lib/utils'
 import { Tooltip } from './ui/Tooltip'
 
 type ConnState = 'connecting' | 'ready' | 'exited' | 'error'
@@ -108,6 +108,64 @@ export function TerminalPanel() {
     term.loadAddon(search)
     term.loadAddon(links)
     term.open(host)
+
+    // Seamless clipboard shortcuts: Ctrl+C copies when text is selected (else sends SIGINT),
+    // Ctrl+V / Ctrl+Shift+V pastes silently, and right-click copies selection or pastes.
+    let lastShortcutPasteAt = 0
+    const pasteFromClipboard = async () => {
+      try {
+        const text = await navigator.clipboard.readText()
+        if (text && !disposed) term.paste(text)
+      } catch {
+        // ignore denied clipboard reads outside WebView2
+      }
+    }
+    const onNativePaste = (event: ClipboardEvent) => {
+      if (Date.now() - lastShortcutPasteAt < 180) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+    host.addEventListener('paste', onNativePaste, true)
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true
+      const mod = event.ctrlKey || event.metaKey
+      if (!mod || event.altKey) return true
+      const key = event.key.toLowerCase()
+      if (key === 'c') {
+        if (event.shiftKey || term.hasSelection()) {
+          const sel = term.getSelection()
+          if (sel) {
+            void copyText(sel)
+            if (!event.shiftKey) term.clearSelection()
+          }
+          event.preventDefault()
+          return false
+        }
+        return true
+      }
+      if (key === 'v') {
+        lastShortcutPasteAt = Date.now()
+        event.preventDefault()
+        void pasteFromClipboard()
+        return false
+      }
+      return true
+    })
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault()
+      if (term.hasSelection()) {
+        const sel = term.getSelection()
+        if (sel) {
+          void copyText(sel)
+          term.clearSelection()
+        }
+      } else {
+        void pasteFromClipboard()
+      }
+    }
+    host.addEventListener('contextmenu', onContextMenu)
+
     termRef.current = term
     fitRef.current = fit
     searchRef.current = search
@@ -184,6 +242,8 @@ export function TerminalPanel() {
 
     return () => {
       disposed = true
+      host.removeEventListener('paste', onNativePaste, true)
+      host.removeEventListener('contextmenu', onContextMenu)
       observer.disconnect()
       inputDisposable.dispose()
       try {
@@ -201,7 +261,8 @@ export function TerminalPanel() {
     }
   }, [cwd, generation])
 
-  useEffect(() => {
+  // Sync xterm theme synchronously inside React commit so View Transitions capture the updated terminal canvas.
+  useLayoutEffect(() => {
     if (termRef.current) termRef.current.options.theme = dark ? DARK_THEME : LIGHT_THEME
   }, [dark])
 

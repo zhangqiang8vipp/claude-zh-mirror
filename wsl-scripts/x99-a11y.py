@@ -1049,28 +1049,74 @@ def _is_focused(acc):
         return False
 
 
+COMPOSER_SKIP_NAMES = ("search", "rename", "filter", "find", "command")
+COMPOSER_BUTTON_HINTS = (
+    "send", "voice", "dictat", "mic", "speech", "audio", "record",
+    "submit", "stop", "attach", "add ", "use ", "talk", "model:", "permission mode:",
+)
+
+
+def _is_editable(acc):
+    try:
+        return bool(acc.get_state_set().contains(Atspi.StateType.EDITABLE))
+    except Exception:
+        return False
+
+
 def _scan_composer(frame):
-    """Return (entry_accessibility_node, entry_rect, menu_rect) for the composer."""
-    entry_acc = None
-    entry = None
-    entry_focused = False
+    """Return (entry_acc, entry_rect, entry_focused, menu_rect, button_rects) for the composer."""
+    frame_rect = _node_visible_rect(frame)
+    sidebar_cutoff = 0
+    if frame_rect and frame_rect[2] >= 900:
+        sidebar_cutoff = frame_rect[0] + int(frame_rect[2] * 0.17)
+
+    candidates = []
     menus = []
+    buttons = []
     for n in iter_nodes(frame, 6000):
         role = role_of(n)
-        if role not in ("entry", "menu"):
+        if role not in ("entry", "menu", "push button", "toggle button"):
             continue
         rect = _node_visible_rect(n)
         if not rect:
             continue
         if role == "entry":
             nm = (name_of(n) or "").strip().lower()
-            if entry is None and (nm == "prompt" or "write your prompt" in nm or "reply" in nm or "message" in nm):
-                entry_acc = n
-                entry = rect
-                entry_focused = _is_focused(n)
+            if nm in COMPOSER_SKIP_NAMES or nm.startswith("search"):
+                continue
+            if sidebar_cutoff and rect[0] + rect[2] < sidebar_cutoff + 80:
+                continue
+            named_match = (
+                nm == "prompt"
+                or "write your prompt" in nm
+                or "reply" in nm
+                or "message" in nm
+                or "describe" in nm
+                or "ask a question" in nm
+                or "how can i help" in nm
+                or "task" in nm
+                or "talk to" in nm
+            )
+            editable = _is_editable(n)
+            if named_match or (editable and rect[2] >= 180):
+                score = (100 if named_match else 0) + (50 if editable else 0) + min(rect[2], 1200) / 100.0 + rect[1] / 5000.0
+                candidates.append((score, n, rect, _is_focused(n)))
         elif role == "menu":
             menus.append(rect)
+        else:
+            nm = (name_of(n) or "").strip().lower()
+            if any(h in nm for h in COMPOSER_BUTTON_HINTS):
+                buttons.append(rect)
+
+    entry_acc = None
+    entry = None
+    entry_focused = False
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _, entry_acc, entry, entry_focused = candidates[0]
+
     menu = None
+    nearby_buttons = []
     if entry:
         ix, iy, iw, ih = entry
         for m in menus:
@@ -1079,17 +1125,21 @@ def _scan_composer(frame):
             if not (mx + mw < ix - 30 or mx > ix + iw + 30 or my + mh < iy - 60 or my > iy + ih + 40):
                 if menu is None or mw * mh > menu[2] * menu[3]:
                     menu = m
-    return entry_acc, entry, entry_focused, menu
+        for b in buttons:
+            bx, by, bw, bh = b
+            if not (bx + bw < ix - 20 or bx > ix + iw + 60 or by + bh < iy - 24 or by > iy + ih + 72):
+                nearby_buttons.append(b)
+    return entry_acc, entry, entry_focused, menu, nearby_buttons
 
 
 def composer_info():
-    """Locate the real Claude composer entry + any open menu covering it (screen coords on :99)."""
+    """Locate the real Claude composer entry + any open menu/buttons near it (screen coords on :99)."""
     app = find_claude_app(1.5)
     if not app:
         return {"ok": False, "error": "Claude app not found"}
     frame = find_main_frame(app) or app
-    _, entry, entry_focused, menu = _scan_composer(frame)
-    return {"ok": True, "entry": entry, "focused": entry_focused, "menu": menu}
+    _, entry, entry_focused, menu, buttons = _scan_composer(frame)
+    return {"ok": True, "entry": entry, "focused": entry_focused, "menu": menu, "buttons": buttons}
 
 
 def focus_composer(timeout=0.7):
@@ -1102,23 +1152,24 @@ def focus_composer(timeout=0.7):
     if not app:
         return {"ok": False, "error": "Claude app not found"}
     frame = find_main_frame(app) or app
-    entry_acc, entry, focused, menu = _scan_composer(frame)
+    entry_acc, entry, focused, menu, buttons = _scan_composer(frame)
     if entry_acc is None:
         return {"ok": False, "error": "composer entry not found"}
     if menu:
         return {"ok": False, "error": "composer obscured by menu", "entry": entry, "menu": menu}
     if focused:
-        return {"ok": True, "focused": True, "entry": entry, "method": "a11y-focus"}
+        return {"ok": True, "focused": True, "entry": entry, "buttons": buttons, "method": "a11y-focus"}
     grab_ok = _safe(lambda: entry_acc.grab_focus(), False)
     deadline = time.time() + max(0.1, float(timeout))
     while time.time() < deadline:
         if _is_focused(entry_acc):
-            return {"ok": True, "focused": True, "entry": entry, "method": "a11y-focus", "grab_focus": bool(grab_ok)}
+            return {"ok": True, "focused": True, "entry": entry, "buttons": buttons, "method": "a11y-focus", "grab_focus": bool(grab_ok)}
         time.sleep(0.04)
     return {
         "ok": False,
         "focused": _is_focused(entry_acc),
         "entry": entry,
+        "buttons": buttons,
         "method": "a11y-focus",
         "grab_focus": bool(grab_ok),
         "error": "composer did not take focus",

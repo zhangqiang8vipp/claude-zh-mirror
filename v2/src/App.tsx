@@ -1,6 +1,6 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type TouchEvent, type WheelEvent } from 'react'
 import { ArrowDown, CircleAlert, LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
-import { Group, Panel, Separator } from 'react-resizable-panels'
+import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Toaster } from 'sonner'
 import { useWorkbench } from './store/useWorkbench'
@@ -8,6 +8,7 @@ import { useDesktop } from './store/useDesktop'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { DesktopChatPane, DesktopRuntimeBridge, DesktopScreenPane } from './components/DesktopWorkspace'
+import { DesktopQuickComposer } from './components/desktop/DesktopQuickComposer'
 import { TooltipProvider } from './components/ui/Tooltip'
 import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
@@ -16,10 +17,63 @@ import { InspectorPanel } from './components/InspectorPanel'
 import { cn } from './lib/utils'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
+const SdkDialog = lazy(() => import('./components/SdkDialog').then((module) => ({ default: module.SdkDialog })))
 const TerminalPanel = lazy(() => import('./components/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })))
 
+// While dragging a splitter, stop the VNC iframe from stealing pointer moves;
+// otherwise the divider sticks as soon as the cursor crosses into :99.
+function holdPanelPointer() {
+  document.body.classList.add('is-resizing-panels')
+  const release = () => {
+    document.body.classList.remove('is-resizing-panels')
+    window.removeEventListener('pointerup', release)
+    window.removeEventListener('pointercancel', release)
+    window.removeEventListener('blur', release)
+  }
+  window.addEventListener('pointerup', release)
+  window.addEventListener('pointercancel', release)
+  window.addEventListener('blur', release)
+}
+
+function StandaloneScreenApp() {
+  const theme = useWorkbench((state) => state.settings?.theme)
+
+  return (
+    <TooltipProvider delayDuration={320} skipDelayDuration={120}>
+      <div className="standalone-screen-shell">
+        <DesktopRuntimeBridge forceActive />
+        <DesktopScreenPane standalone />
+        <DesktopQuickComposer
+          onSubmittedInStandalone={() => {
+            window.setTimeout(() => {
+              document.querySelector<HTMLIFrameElement>('.desktop-vnc-frame')?.focus()
+            }, 60)
+          }}
+        />
+        <Toaster
+          position="top-center"
+          theme={theme === 'dark' ? 'dark' : 'light'}
+          toastOptions={{ className: 'claude-toast' }}
+          richColors
+        />
+      </div>
+    </TooltipProvider>
+  )
+}
+
 export default function App() {
+  const isScreenWindow = useMemo(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('window') === 'screen',
+    [],
+  )
+  if (isScreenWindow) {
+    return <StandaloneScreenApp />
+  }
+  return <WorkbenchApp />
+}
+
+function WorkbenchApp() {
   const booted = useWorkbench((state) => state.booted)
   const loading = useWorkbench((state) => state.loading)
   const bootError = useWorkbench((state) => state.bootError)
@@ -36,6 +90,36 @@ export default function App() {
   const channel = useDesktop((state) => state.channel)
   const screenOpen = useDesktop((state) => state.screenOpen)
   const startedRef = useRef(false)
+  const outerPanelIds = useMemo(
+    () => (inspectorOpen ? ['main-column', 'inspector'] : ['main-column']),
+    [inspectorOpen],
+  )
+  const stackPanelIds = useMemo(
+    () => (terminalOpen ? ['workspace', 'terminal'] : ['workspace']),
+    [terminalOpen],
+  )
+  const workspacePanelIds = useMemo(
+    () => (screenOpen ? ['chat', 'desktop-screen'] : ['chat']),
+    [screenOpen],
+  )
+  const outerLayout = useDefaultLayout({
+    id: 'claude-zh-layout-outer',
+    panelIds: outerPanelIds,
+    storage: localStorage,
+    onlySaveAfterUserInteractions: true,
+  })
+  const stackLayout = useDefaultLayout({
+    id: 'claude-zh-layout-stack',
+    panelIds: stackPanelIds,
+    storage: localStorage,
+    onlySaveAfterUserInteractions: true,
+  })
+  const workspaceLayout = useDefaultLayout({
+    id: 'claude-zh-layout-workspace',
+    panelIds: workspacePanelIds,
+    storage: localStorage,
+    onlySaveAfterUserInteractions: true,
+  })
 
   useEffect(() => {
     if (startedRef.current) return
@@ -108,6 +192,7 @@ export default function App() {
     <TooltipProvider delayDuration={320} skipDelayDuration={120}>
       <div className="app-shell">
       <DesktopRuntimeBridge />
+      <DesktopQuickComposer />
       <div className={cn('sidebar-slot', !sidebarOpen && 'is-collapsed')}>
         <Sidebar />
       </div>
@@ -117,17 +202,26 @@ export default function App() {
         <Group
           orientation="horizontal"
           className="app-main-body"
+          defaultLayout={outerLayout.defaultLayout}
+          onLayoutChanged={outerLayout.onLayoutChanged}
           style={{ flex: 1, minHeight: 0, minWidth: 0, height: 'auto' }}
         >
           <Panel id="main-column" minSize="30%" style={{ overflow: 'hidden' }}>
             <Group
               orientation="vertical"
               className="main-column-stack"
+              defaultLayout={stackLayout.defaultLayout}
+              onLayoutChanged={stackLayout.onLayoutChanged}
               style={{ height: '100%', minHeight: 0, minWidth: 0 }}
             >
               <Panel id="workspace" minSize="28%" style={{ overflow: 'hidden' }}>
-                <Group orientation="horizontal" className="workspace-body">
-                  <Panel id="chat" minSize="34%" style={{ overflow: 'hidden' }}>
+                <Group
+                  orientation="horizontal"
+                  className="workspace-body"
+                  defaultLayout={workspaceLayout.defaultLayout}
+                  onLayoutChanged={workspaceLayout.onLayoutChanged}
+                >
+                  <Panel id="chat" className="app-panel-chat" minSize="0px" style={{ overflow: 'hidden' }}>
                     {channel === 'desktop' ? (
                       <div className="chat-pane">
                         <DesktopChatPane />
@@ -141,6 +235,7 @@ export default function App() {
                       <Separator
                         className="resize-sep resize-sep-vertical"
                         title="拖动调整对话 / :99 画面宽度（原生最大 1600px）"
+                        onPointerDown={holdPanelPointer}
                       />
                       <Panel
                         id="desktop-screen"
@@ -157,7 +252,7 @@ export default function App() {
               </Panel>
               {terminalOpen && (
                 <>
-                  <Separator className="resize-sep resize-sep-horizontal" />
+                  <Separator className="resize-sep resize-sep-horizontal" onPointerDown={holdPanelPointer} />
                   <Panel
                     id="terminal"
                     defaultSize="286px"
@@ -176,7 +271,7 @@ export default function App() {
           </Panel>
           {inspectorOpen && (
             <>
-              <Separator className="resize-sep resize-sep-vertical" />
+              <Separator className="resize-sep resize-sep-vertical" onPointerDown={holdPanelPointer} />
               <Panel
                 id="inspector"
                 defaultSize="306px"
@@ -193,7 +288,8 @@ export default function App() {
       </main>
       <Suspense fallback={null}>
         <SettingsDialog />
-                <CommandPalette />
+        <SdkDialog />
+        <CommandPalette />
       </Suspense>
       <Toaster
         position="bottom-right"
@@ -222,12 +318,15 @@ function ChatPane() {
   const toast = useWorkbench((state) => state.toast)
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollFrameRef = useRef(0)
+  const touchYRef = useRef<number | null>(null)
   const [pinned, setPinned] = useState(true)
   const sessionId = session?.id
   const messages = session?.messages || []
-  const virtualized = messages.length > 40
+  const isEmpty = messages.length === 0
+  const messageCount = messages.length
+  const virtualized = messageCount > 40
   const virtualizer = useVirtualizer({
-    count: messages.length,
+    count: messageCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => {
       const message = messages[index]
@@ -244,10 +343,12 @@ function ChatPane() {
     setPinned(true)
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-    if (virtualized && messages.length) {
-      requestAnimationFrame(() => virtualizer.scrollToIndex(messages.length - 1, { align: 'end' }))
+    if (virtualized && messageCount) {
+      requestAnimationFrame(() => virtualizer.scrollToIndex(messageCount - 1, { align: 'end' }))
     }
-  }, [sessionId, messages.length === 0])
+    // Only reset pinning when switching sessions or transitioning out of the empty state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, isEmpty])
 
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -259,12 +360,12 @@ function ChatPane() {
       const node = scrollRef.current
       if (!node || !pinned) return
       if (virtualized) {
-        virtualizer.scrollToIndex(messages.length - 1, { align: 'end' })
+        virtualizer.scrollToIndex(messageCount - 1, { align: 'end' })
       } else {
         node.scrollTop = node.scrollHeight
       }
     })
-  }, [messages, pinned, sessionId, virtualized, virtualizer])
+  }, [messages, messageCount, pinned, sessionId, virtualized, virtualizer])
 
   useEffect(() => () => {
     if (scrollFrameRef.current) {
@@ -277,27 +378,59 @@ function ChatPane() {
     const el = scrollRef.current
     if (!el) return
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight
-    setPinned(distance < 140)
+    // Re-pin only when the user is truly back near the bottom so small upward scrolls stay put.
+    if (distance < 40) setPinned(true)
+    else if (distance > 140) setPinned(false)
+  }
+
+  function handleWheel(event: WheelEvent<HTMLDivElement>) {
+    if (event.deltaY < 0 && pinned) setPinned(false)
+  }
+
+  function handleTouchStart(event: TouchEvent<HTMLDivElement>) {
+    touchYRef.current = event.touches[0]?.clientY ?? null
+  }
+
+  function handleTouchMove(event: TouchEvent<HTMLDivElement>) {
+    const prev = touchYRef.current
+    const current = event.touches[0]?.clientY ?? null
+    touchYRef.current = current
+    if (prev !== null && current !== null && current > prev + 6 && pinned) {
+      setPinned(false)
+    }
   }
 
   function scrollToBottom() {
     const el = scrollRef.current
     if (!el) return
     setPinned(true)
-    if (virtualized && messages.length) {
-      virtualizer.scrollToIndex(messages.length - 1, { align: 'end' })
+    if (virtualized && messageCount) {
+      virtualizer.scrollToIndex(messageCount - 1, { align: 'end' })
     } else {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     }
   }
 
-  const isEmpty = messages.length === 0
   const last = messages[messages.length - 1]
   const streaming = last?.role === 'assistant' && last.status === 'streaming'
+  const compactionsByAfterId = new Map<string, NonNullable<typeof session>['compactions']>()
+  for (const item of session?.compactions || []) {
+    const key = item.afterMessageId || '__end__'
+    const list = compactionsByAfterId.get(key) || []
+    list.push(item)
+    compactionsByAfterId.set(key, list)
+  }
 
   return (
     <div className="chat-pane">
-      <div ref={scrollRef} className="chat-scroll" onScroll={handleScroll}>
+      <div
+        ref={scrollRef}
+        className="chat-scroll"
+        onScroll={handleScroll}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+      >
         <div className={cn('chat-inner', isEmpty && 'chat-inner-empty')}>
           {isEmpty ? (
             <EmptyState />
@@ -307,6 +440,7 @@ function ChatPane() {
                 ? virtualItems.map((virtualRow) => {
                     const message = messages[virtualRow.index]
                     if (!message) return null
+                    const compactions = compactionsByAfterId.get(message.id)
                     return (
                       <div
                         key={message.id}
@@ -321,18 +455,32 @@ function ChatPane() {
                           showThinking={settings?.showThinking || false}
                           onToast={toast}
                         />
+                        {compactions?.map((cmp) => (
+                          <div key={cmp.id} className="compact-divider" role="separator" aria-label="上下文已压缩">
+                            <span>上下文已压缩{cmp.preTokens ? `（压缩前 ${Math.round(cmp.preTokens / 1000)}k）` : ''}</span>
+                          </div>
+                        ))}
                       </div>
                     )
                   })
-                : messages.map((message) => (
-                    <MessageItem
-                      key={message.id}
-                      message={message}
-                      displayMode={settings?.displayMode || 'zh'}
-                      showThinking={settings?.showThinking || false}
-                      onToast={toast}
-                    />
-                  ))}
+                : messages.map((message) => {
+                    const compactions = compactionsByAfterId.get(message.id)
+                    return (
+                      <div key={message.id} className="message-group-slot">
+                        <MessageItem
+                          message={message}
+                          displayMode={settings?.displayMode || 'zh'}
+                          showThinking={settings?.showThinking || false}
+                          onToast={toast}
+                        />
+                        {compactions?.map((cmp) => (
+                          <div key={cmp.id} className="compact-divider" role="separator" aria-label="上下文已压缩">
+                            <span>上下文已压缩{cmp.preTokens ? `（压缩前 ${Math.round(cmp.preTokens / 1000)}k）` : ''}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  })}
             </div>
           )}
         </div>

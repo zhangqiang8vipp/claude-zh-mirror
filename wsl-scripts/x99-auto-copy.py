@@ -345,11 +345,11 @@ def _park_cursor_after_copy(gray=None, spread="composer"):
     if spread == "composer" and _human_core is not None:
         try:
             info = _human_core._get_composer_info()
-            if info and info.get("entry"):
-                ex, ey, ew, eh = info["entry"]
-                tx = ex + random.uniform(0.20, 0.72) * ew
-                ty = ey + random.uniform(0.25, 0.75) * eh
-                bezier_move(tx, ty, target_width=max(48.0, min(180.0, ew * 0.6)))
+            if info and info.get("entry") and hasattr(_human_core, "composer_safe_click_zone"):
+                zx0, zy0, zx1, zy1 = _human_core.composer_safe_click_zone(info["entry"], is_card=False)
+                tx = random.uniform(zx0, zx1)
+                ty = random.uniform(zy0, zy1)
+                bezier_move(tx, ty, target_width=max(48.0, min(160.0, zx1 - zx0)))
                 return
         except Exception:
             pass
@@ -357,8 +357,9 @@ def _park_cursor_after_copy(gray=None, spread="composer"):
         tx = random.randint(int(gw * 0.34), int(gw * 0.62))
         ty = random.randint(int(gh * 0.48), int(gh * 0.76))
     else:
-        tx = random.randint(int(gw * 0.36), int(gw * 0.62))
-        ty = random.randint(max(60, gh - 84), max(80, gh - 36))
+        # Stay in the left-center safe text area above bottom voice/send icons.
+        tx = random.randint(int(gw * 0.38), int(gw * 0.58))
+        ty = random.randint(max(60, gh - 104), max(80, gh - 72))
     bezier_move(tx, ty, target_width=120.0)
 
 

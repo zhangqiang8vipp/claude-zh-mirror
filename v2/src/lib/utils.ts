@@ -104,8 +104,12 @@ export async function copyText(text: string) {
   }
 }
 
+export function resolveIsDarkTheme(theme: 'system' | 'light' | 'dark'): boolean {
+  return theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+}
+
 export function applyTheme(theme: 'system' | 'light' | 'dark') {
-  const dark = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  const dark = resolveIsDarkTheme(theme)
   document.documentElement.classList.toggle('dark', dark)
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   try {
@@ -113,6 +117,112 @@ export function applyTheme(theme: 'system' | 'light' | 'dark') {
   } catch {
     // ignore
   }
+}
+
+export interface ThemeTransitionOrigin {
+  x: number
+  y: number
+}
+
+export function getThemeOriginFromEvent(
+  event?: { clientX?: number; clientY?: number; currentTarget?: EventTarget | null } | null,
+): ThemeTransitionOrigin {
+  if (event && typeof event.clientX === 'number' && typeof event.clientY === 'number' && (event.clientX > 0 || event.clientY > 0)) {
+    return { x: event.clientX, y: event.clientY }
+  }
+  const el = event?.currentTarget
+  if (el instanceof HTMLElement) {
+    const rect = el.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  }
+  return { x: window.innerWidth / 2, y: window.innerHeight / 2 }
+}
+
+type ViewTransitionLike = {
+  ready: Promise<void>
+  finished: Promise<void>
+}
+
+let activeThemeFadeTimer: number | null = null
+
+/**
+ * Switch light/dark theme with a circular View Transition reveal expanding from the click origin.
+ * Falls back to a brief color fade when View Transitions are unavailable or reduced motion is preferred.
+ */
+export function applyThemeWithTransition(
+  theme: 'system' | 'light' | 'dark',
+  origin?: ThemeTransitionOrigin | null,
+  commitSync?: () => void,
+) {
+  const root = document.documentElement
+  const nextDark = resolveIsDarkTheme(theme)
+  const prevDark = root.classList.contains('dark')
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+
+  if (nextDark === prevDark || reducedMotion) {
+    applyTheme(theme)
+    commitSync?.()
+    return
+  }
+
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void) => ViewTransitionLike
+  }
+
+  if (typeof doc.startViewTransition !== 'function') {
+    root.classList.add('theme-fade-fallback')
+    applyTheme(theme)
+    commitSync?.()
+    if (activeThemeFadeTimer !== null) window.clearTimeout(activeThemeFadeTimer)
+    activeThemeFadeTimer = window.setTimeout(() => {
+      root.classList.remove('theme-fade-fallback')
+      activeThemeFadeTimer = null
+    }, 340)
+    return
+  }
+
+  const x = origin ? Math.max(0, Math.min(origin.x, window.innerWidth)) : window.innerWidth / 2
+  const y = origin ? Math.max(0, Math.min(origin.y, window.innerHeight)) : window.innerHeight / 2
+  const endRadius = Math.hypot(
+    Math.max(x, window.innerWidth - x),
+    Math.max(y, window.innerHeight - y),
+  )
+
+  root.classList.add('theme-transitioning')
+  const transition = doc.startViewTransition(() => {
+    applyTheme(theme)
+    commitSync?.()
+  })
+
+  transition.ready
+    .then(() => {
+      root.animate(
+        {
+          clipPath: [
+            `circle(0px at ${x}px ${y}px)`,
+            `circle(${endRadius}px at ${x}px ${y}px)`,
+          ],
+        },
+        {
+          duration: 540,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          pseudoElement: '::view-transition-new(root)',
+        },
+      )
+    })
+    .catch(() => {
+      // Ignore skipped transitions triggered by rapid consecutive toggles.
+    })
+
+  transition.finished
+    .finally(() => {
+      root.classList.remove('theme-transitioning')
+    })
+    .catch(() => {
+      // Ignore rejected transition cleanup.
+    })
 }
 
 export function summarizeToolInput(input: Record<string, unknown> | undefined) {

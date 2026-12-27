@@ -126,10 +126,17 @@ async function humanMouseMoveAndClick(win) {
   let sx = cur.x > 0 && cur.x < wx + ww - 5 ? cur.x : rand(Math.round(px(520)), Math.round(px(760)));
   let sy = cur.y > 0 && cur.y < wy + wh - 5 ? cur.y : rand(Math.round(py(420)), Math.round(py(680)));
 
-  // If cursor is already inside the bottom Reply input box, NEVER jump/drift away — just click gently!
-  const alreadyInBox = entry
-    ? (sx >= entry[0] - 10 && sx <= entry[0] + entry[2] + 10 && sy >= entry[1] - 10 && sy <= entry[1] + entry[3] + 10)
-    : (sx >= px(400) && sx <= px(1160) && sy >= py(830) && sy <= py(885));
+  // Keep clicks strictly inside the upper-left/center textarea zone, away from right-side voice/mic/send buttons.
+  const safe = entry
+    ? {
+        x0: entry[0] + Math.min(28, entry[2] * 0.08),
+        x1: entry[0] + Math.max(Math.min(28, entry[2] * 0.08) + 36, entry[2] - Math.max(130, entry[2] * 0.28)),
+        y0: entry[3] <= 42 ? entry[1] + entry[3] * 0.25 : entry[1] + 12,
+        y1: entry[3] <= 42 ? entry[1] + entry[3] * 0.72 : entry[1] + Math.min(entry[3] * 0.48, Math.max(26, entry[3] - 46)),
+      }
+    : { x0: px(460), x1: px(790), y0: py(852), y1: py(876) };
+
+  const alreadyInBox = sx >= safe.x0 && sx <= safe.x1 && sy >= safe.y0 && sy <= safe.y1;
   if (alreadyInBox) {
     await sleep(rand(40, 100));
     xdo(["click", "1"]);
@@ -137,9 +144,9 @@ async function humanMouseMoveAndClick(win) {
     return;
   }
 
-  // Target: inside the detected composer entry, else scaled 1280x960 reference
-  const tx = entry ? entry[0] + (0.22 + Math.random() * 0.56) * entry[2] : px(rand(470, 810));
-  const ty = entry ? entry[1] + (0.35 + Math.random() * 0.30) * entry[3] : py(rand(883, 907));
+  // Target: inside the safe text zone only.
+  const tx = safe.x0 + Math.random() * Math.max(1, safe.x1 - safe.x0);
+  const ty = safe.y0 + Math.random() * Math.max(1, safe.y1 - safe.y0);
 
   // Only when cursor is far away/parked, occasionally (~30%) enter from left/right edge
   if (Math.random() < 0.30) {

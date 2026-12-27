@@ -610,6 +610,78 @@ class A11yPriorityTest(unittest.TestCase):
         self.assertEqual(partial["name"], "Your first chat with Claude")
         self.assertIsNone(missing)
 
+    def test_safe_click_zone_avoids_bottom_toolbar_and_right_buttons(self):
+        # Measured live New Session card on 1600x900: text sits at y=463..482, icons at y=518..537 and x>=1100.
+        card = [647, 448, 597, 102]
+        x0, y0, x1, y1 = core.composer_safe_click_zone(card, is_card=True)
+        self.assertGreaterEqual(x0, 670)
+        self.assertLessEqual(x1, 1080)
+        self.assertGreaterEqual(y0, 464)
+        self.assertLessEqual(y1, 492)
+
+    def test_click_input_box_moves_cursor_away_from_voice_button_and_uses_visual_card(self):
+        card = [647, 448, 597, 102]
+        clicks = []
+        inp = FakeInput(x=1210.0, y=528.0)  # Hovering directly over Voice/Send button!
+        with mock.patch.object(core, "_get_composer_info", return_value={"ok": True, "entry": None, "focused": False, "menu": None}), \
+             mock.patch.object(core, "_detect_composer_card_visual", return_value=card), \
+             mock.patch.object(core, "sleep_ms", lambda ms: None), \
+             mock.patch.object(core, "human_move_and_click",
+                               side_effect=lambda _inp, x, y, **kw: clicks.append((x, y)) or {"ok": True}):
+            res = core.click_input_box(inp)
+        self.assertEqual(res.get("method"), "visual-card-click")
+        self.assertEqual(len(clicks), 1)
+        tx, ty = clicks[0]
+        self.assertTrue(675 <= tx <= 1079, (tx, ty))
+        self.assertTrue(466 <= ty <= 492, (tx, ty))
+
+    def test_detect_composer_card_visual_finds_centered_new_session_and_bottom_chat(self):
+        import numpy as np
+
+        # Dark theme New Session (centered box)
+        img = np.full((900, 1600, 3), 25, dtype=np.uint8)
+        img[448:550, 647:1244] = 48
+        self.assertEqual(core.detect_composer_card_from_rgb(img), [647, 448, 597, 102])
+
+        # Light theme Active Chat (message/code card above + bottom composer card)
+        light = np.full((900, 1600, 3), 250, dtype=np.uint8)
+        light[260:420, 560:1180] = 232  # earlier code block
+        light[760:864, 560:1220] = 236  # bottom composer
+        card = core.detect_composer_card_from_rgb(light)
+        self.assertEqual(card, [560, 760, 660, 104])
+
+    def test_a11y_scan_composer_matches_describe_task_and_avoids_search(self):
+        spec = importlib.util.spec_from_file_location("x99_a11y_scan_test", SCRIPTS / "x99-a11y.py")
+        a11y = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(a11y)
+
+        class FakeNode:
+            def __init__(self, role, name, rect, editable=False, focused=False):
+                self._role = role
+                self._name = name
+                self._rect = rect
+                self._editable = editable
+                self._focused = focused
+
+        frame = FakeNode("frame", "Claude", [0, 0, 1600, 900])
+        search = FakeNode("entry", "Search", [40, 80, 200, 28], editable=True)
+        prompt = FakeNode("entry", "Describe a task or ask a question", [655, 462, 560, 48], editable=True)
+        voice_btn = FakeNode("push button", "Use voice mode", [1202, 514, 30, 30])
+        nodes = [frame, search, prompt, voice_btn]
+
+        with mock.patch.object(a11y, "iter_nodes", return_value=nodes), \
+             mock.patch.object(a11y, "role_of", side_effect=lambda n: n._role), \
+             mock.patch.object(a11y, "name_of", side_effect=lambda n: n._name), \
+             mock.patch.object(a11y, "_node_visible_rect", side_effect=lambda n: n._rect), \
+             mock.patch.object(a11y, "_is_editable", side_effect=lambda n: n._editable), \
+             mock.patch.object(a11y, "_is_focused", side_effect=lambda n: n._focused):
+            acc, rect, focused, menu, buttons = a11y._scan_composer(frame)
+        self.assertIs(acc, prompt)
+        self.assertEqual(rect, [655, 462, 560, 48])
+        self.assertFalse(focused)
+        self.assertIsNone(menu)
+        self.assertEqual(buttons, [[1202, 514, 30, 30]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

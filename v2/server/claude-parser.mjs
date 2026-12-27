@@ -101,6 +101,7 @@ export class ClaudeTurnParser {
           sessionId: this.sessionId,
           model: this.model,
           cwd: obj.cwd || null,
+          capabilities: Array.isArray(obj.capabilities) ? obj.capabilities : [],
         })
       } else {
         const mapped = mapSystemMessage(obj)
@@ -367,6 +368,17 @@ export class ClaudeTurnParser {
       return events
     }
 
+    if (topType === 'conversation_reset') {
+      if (obj.session_id) this.sessionId = obj.session_id
+      events.push({
+        type: 'conversation.reset',
+        messageId: this.messageId,
+        newConversationId: obj.new_conversation_id || null,
+        reason: obj.reason || null,
+      })
+      return events
+    }
+
     if (topType === 'result') {
       if (obj.session_id) this.sessionId = obj.session_id
       this.usage = obj.usage || this.usage
@@ -387,6 +399,9 @@ export class ClaudeTurnParser {
         modelUsage: this.modelUsage,
         costUsd: this.costUsd,
         durationMs: this.durationMs,
+        queuedTurnCount: typeof obj.queued_turn_count === 'number' ? obj.queued_turn_count : 0,
+        userMessageUuid: typeof obj.user_message_uuid === 'string' ? obj.user_message_uuid : null,
+        userMessageUuids: Array.isArray(obj.user_message_uuids) ? obj.user_message_uuids : [],
       })
       return events
     }
@@ -608,6 +623,39 @@ function mapSystemMessage(obj) {
       return { type: 'sdk.informational', content: obj.content || '', level: obj.level || 'info' }
     case 'notification':
       return { type: 'sdk.notification', content: obj.content || obj.message || '', level: obj.level || 'info' }
+    case 'model_refusal_fallback':
+      return {
+        type: 'model.refusal_fallback',
+        direction: obj.direction || 'retry',
+        scope: obj.scope || 'session',
+        originalModel: obj.original_model || null,
+        fallbackModel: obj.fallback_model || null,
+      }
+    case 'model_refusal_no_fallback':
+      return {
+        type: 'model.refusal_no_fallback',
+        originalModel: obj.original_model || null,
+        category: obj.api_refusal_category || null,
+        explanation: obj.api_refusal_explanation || null,
+        content: obj.content || '',
+      }
+    case 'memory_recall':
+      return {
+        type: 'memory.recall',
+        mode: obj.mode || 'select',
+        memories: Array.isArray(obj.memories) ? obj.memories : [],
+      }
+    case 'mirror_error':
+      return {
+        type: 'mirror.error',
+        error: obj.error || '',
+        key: obj.key || null,
+      }
+    case 'worker_shutting_down':
+      return {
+        type: 'worker.shutting_down',
+        reason: obj.reason || null,
+      }
     default:
       return obj.subtype
         ? { type: 'sdk.event', rawType: 'system', subtype: obj.subtype, payload: obj }

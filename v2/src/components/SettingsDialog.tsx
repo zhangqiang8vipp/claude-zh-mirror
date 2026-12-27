@@ -1,20 +1,25 @@
-import { useEffect, useState, type ComponentType } from 'react'
+import { useEffect, useState, type ComponentType, type MouseEvent } from 'react'
+import { toast } from 'sonner'
 import {
   Check,
   CircleAlert,
   Cpu,
+  Keyboard,
   Languages,
   LoaderCircle,
   Monitor,
   Moon,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sun,
   Wrench,
   X,
 } from 'lucide-react'
-import { useWorkbench } from '../store/useWorkbench'
-import { compactPath, cn } from '../lib/utils'
+import { switchThemeWithTransition, useWorkbench } from '../store/useWorkbench'
+import { useDesktop } from '../store/useDesktop'
+import { DEFAULT_QUICK_HOTKEY, formatHotkeyFromEvent } from '../lib/hotkey'
+import { compactPath, cn, getThemeOriginFromEvent } from '../lib/utils'
 import { buildModelChoices, EFFORT_OPTIONS, PERMISSION_OPTIONS, resolveModelValue } from '../lib/agent-options'
 import type { DisplayMode, EffortLevel, PermissionMode, Settings, ThemeMode } from '../types'
 import { Button } from './ui/Button'
@@ -75,14 +80,21 @@ export function SettingsDialog() {
   const dirty = settings ? JSON.stringify(draft) !== JSON.stringify(settings) : false
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((current) => (current ? { ...current, [key]: value } : current))
 
-  async function save() {
+  async function save(event?: MouseEvent<HTMLButtonElement>) {
     if (!draft || !settings || saving) return
     setSaving(true)
     const patch: Partial<Settings> = {}
     for (const key of Object.keys(draft) as Array<keyof Settings>) {
       if (draft[key] !== settings[key]) (patch as Record<string, unknown>)[key] = draft[key]
     }
-    await updateSettings(patch)
+    const nextTheme = patch.theme
+    if (nextTheme) {
+      delete patch.theme
+      switchThemeWithTransition(nextTheme, getThemeOriginFromEvent(event))
+    }
+    if (Object.keys(patch).length > 0) {
+      await updateSettings(patch)
+    }
     setSaving(false)
     setSettingsOpen(false)
   }
@@ -188,6 +200,11 @@ export function SettingsDialog() {
                   checked={draft.showThinking}
                   onChange={(value) => set('showThinking', value)}
                 />
+              </section>
+
+              <section className="settings-section">
+                <div className="settings-section-title">快捷键</div>
+                <HotkeySettingRow />
               </section>
             </>
           )}
@@ -342,7 +359,7 @@ export function SettingsDialog() {
           <Button variant="ghost" onClick={() => setSettingsOpen(false)}>
             取消
           </Button>
-          <Button variant="primary" onClick={() => void save()} disabled={saving || !dirty}>
+          <Button variant="primary" onClick={(event) => void save(event)} disabled={saving || !dirty}>
             {saving && <LoaderCircle size={13} className="animate-spin" />}
             {saving ? '保存中…' : '保存'}
           </Button>
@@ -373,5 +390,94 @@ function ToggleRow({
         <span className="toggle-thumb" />
       </span>
     </button>
+  )
+}
+
+function postHotkeyMsg(msg: Record<string, unknown>) {
+  const wv = (window as unknown as { chrome?: { webview?: { postMessage?: (m: unknown) => void } } }).chrome?.webview
+  wv?.postMessage?.(msg)
+}
+
+function HotkeySettingRow() {
+  const hotkey = useDesktop((state) => state.quickComposerHotkey)
+  const registered = useDesktop((state) => state.quickComposerHotkeyRegistered)
+  const setHotkey = useDesktop((state) => state.setQuickComposerHotkey)
+  const [recording, setRecording] = useState(false)
+
+  useEffect(() => {
+    if (!recording) {
+      delete document.body.dataset.hotkeyRecording
+      postHotkeyMsg({ type: 'hotkey-recording', active: false })
+      return
+    }
+    document.body.dataset.hotkeyRecording = '1'
+    postHotkeyMsg({ type: 'hotkey-recording', active: true })
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      if (event.key === 'Escape') {
+        setRecording(false)
+        return
+      }
+      const combo = formatHotkeyFromEvent(event)
+      if (!combo) return
+      const saved = setHotkey(combo)
+      setRecording(false)
+      toast.success(`已设置快捷桌面输入框快捷键：${saved}`)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      delete document.body.dataset.hotkeyRecording
+      postHotkeyMsg({ type: 'hotkey-recording', active: false })
+    }
+  }, [recording, setHotkey])
+
+  const statusText =
+    registered === true
+      ? '程序内最高优先级（可穿透 :99 画面与终端）'
+      : registered === false
+        ? '系统级已被其他程序占用，当前仅程序内捕获优先'
+        : '程序内最高优先级，保存即时生效'
+
+  return (
+    <div className="hotkey-row">
+      <div className="hotkey-copy">
+        <span className="hotkey-title">
+          <Keyboard size={14} className="opacity-70 shrink-0" />
+          <span>呼出桌面 Claude 快捷输入框</span>
+        </span>
+        <span className="toggle-desc">{statusText}</span>
+      </div>
+      <div className="hotkey-controls">
+        <kbd className={cn('hotkey-kbd', recording && 'is-recording')}>
+          {recording ? '请按下组合键…' : hotkey}
+        </kbd>
+        <button
+          type="button"
+          className={cn('btn-ghost btn-compact', recording && 'is-accent')}
+          onClick={() => setRecording((v) => !v)}
+        >
+          {recording ? '取消' : '录制'}
+        </button>
+        {hotkey !== DEFAULT_QUICK_HOTKEY && (
+          <Tooltip content={`恢复默认 ${DEFAULT_QUICK_HOTKEY}`}>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              aria-label="恢复默认快捷键"
+              onClick={() => {
+                setHotkey(DEFAULT_QUICK_HOTKEY)
+                toast.success(`已恢复默认快捷键：${DEFAULT_QUICK_HOTKEY}`)
+              }}
+            >
+              <RotateCcw size={13} />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    </div>
   )
 }

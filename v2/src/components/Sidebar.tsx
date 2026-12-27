@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent } from 'react'
 import {
+  Blocks,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -11,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Settings2,
   Stethoscope,
   Sun,
   TerminalSquare,
@@ -19,10 +19,13 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react'
-import { useWorkbench } from '../store/useWorkbench'
+import { switchThemeWithTransition, useWorkbench } from '../store/useWorkbench'
 import { useDesktop } from '../store/useDesktop'
-import { cn, formatTime } from '../lib/utils'
+import { cn, formatTime, getThemeOriginFromEvent } from '../lib/utils'
+import { readStringSetPref, writeStringSetPref } from '../lib/ui-prefs'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
+
+const COLLAPSED_PROJECTS_KEY = 'claude-zh-collapsed-projects'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
 import { Tooltip } from './ui/Tooltip'
@@ -44,8 +47,7 @@ export function Sidebar() {
   const openSession = useWorkbench((state) => state.openSession)
   const newSession = useWorkbench((state) => state.newSession)
   const deleteSession = useWorkbench((state) => state.deleteSession)
-  const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
-  const updateSettings = useWorkbench((state) => state.updateSettings)
+  const setSdkOpen = useWorkbench((state) => state.setSdkOpen)
   const channel = useDesktop((state) => state.channel)
   const setChannel = useDesktop((state) => state.setChannel)
   const desktopSessions = useDesktop((state) => state.sessions)
@@ -56,7 +58,9 @@ export function Sidebar() {
   const refreshDesktopSessions = useDesktop((state) => state.refreshSessions)
   const [query, setQuery] = useState('')
   const [desktopQuery, setDesktopQuery] = useState('')
-  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set())
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() =>
+    readStringSetPref(COLLAPSED_PROJECTS_KEY),
+  )
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
   const [envOpen, setEnvOpen] = useState(false)
 
@@ -91,6 +95,7 @@ export function Sidebar() {
       const next = new Set(current)
       if (next.has(cwd)) next.delete(cwd)
       else next.add(cwd)
+      writeStringSetPref(COLLAPSED_PROJECTS_KEY, next)
       return next
     })
   }
@@ -110,9 +115,9 @@ export function Sidebar() {
     await deleteSession(target.id)
   }
 
-  function toggleTheme() {
+  function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
     const next = settings?.theme === 'dark' ? 'light' : 'dark'
-    void updateSettings({ theme: next })
+    switchThemeWithTransition(next, getThemeOriginFromEvent(event))
   }
 
   return (
@@ -325,19 +330,25 @@ export function Sidebar() {
       <div className="sidebar-bottom">
         <SidebarRuntimeCard />
         <div className="sidebar-footer">
+          {channel === 'cli' && (
+            <Tooltip content="SDK 控制台：MCP、历史会话、用量统计、子代理与实时控制">
+              <button type="button" className="footer-btn" onClick={() => setSdkOpen(true)}>
+                <Blocks size={13} />
+                <span>SDK</span>
+              </button>
+            </Tooltip>
+          )}
           <Tooltip content="环境体检与按需服务">
             <button type="button" className="footer-btn" onClick={() => setEnvOpen(true)}>
-              <Stethoscope size={14} />
+              <Stethoscope size={13} />
               <span>环境</span>
             </button>
           </Tooltip>
-          <button type="button" className="footer-btn" onClick={() => void openSettings()}>
-            <Settings2 size={14} />
-            <span>设置</span>
-          </button>
           <Tooltip content="切换明暗主题">
             <button type="button" className="footer-btn" onClick={toggleTheme}>
-              {settings?.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              <span key={settings?.theme === 'dark' ? 'dark' : 'light'} className="theme-icon-pop">
+                {settings?.theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
+              </span>
               <span>{settings?.theme === 'dark' ? '浅色' : '深色'}</span>
             </button>
           </Tooltip>
@@ -372,10 +383,6 @@ export function Sidebar() {
       <EnvironmentDialog open={envOpen} onClose={() => setEnvOpen(false)} />
     </aside>
   )
-
-  function openSettings() {
-    setSettingsOpen(true)
-  }
 }
 
 export function SidebarRailButton() {

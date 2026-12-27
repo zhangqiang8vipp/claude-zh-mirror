@@ -173,16 +173,7 @@ export function TopBar() {
           </div>
         )}
 
-        <Tooltip content="命令面板 (Ctrl K)">
-          <button
-            type="button"
-            className={cn('icon-btn', commandOpen && 'is-active')}
-            aria-label="命令面板"
-            onClick={() => setCommandOpen(true)}
-          >
-            <CommandIcon size={16} />
-          </button>
-        </Tooltip>
+        <span className="toolbar-divider hide-sm" aria-hidden="true" />
         <Tooltip content={inspectorOpen ? '关闭工作区' : '打开 WSL 工作区'}>
           <button
             type="button"
@@ -191,7 +182,7 @@ export function TopBar() {
             aria-pressed={inspectorOpen}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
-            <FolderTree size={16} />
+            <FolderTree size={15} />
           </button>
         </Tooltip>
         <Tooltip content={terminalOpen ? '关闭 WSL 终端' : '打开 WSL 终端'}>
@@ -202,7 +193,7 @@ export function TopBar() {
             aria-pressed={terminalOpen}
             onClick={() => setTerminalOpen(!terminalOpen)}
           >
-            <TerminalSquare size={16} />
+            <TerminalSquare size={15} />
           </button>
         </Tooltip>
         <Tooltip content={screenOpen ? '隐藏 :99 画面' : '显示 :99 画面'}>
@@ -213,12 +204,23 @@ export function TopBar() {
             aria-pressed={screenOpen}
             onClick={() => setScreenOpen(!screenOpen)}
           >
-            {screenOpen ? <Monitor size={16} /> : <MonitorOff size={16} />}
+            {screenOpen ? <Monitor size={15} /> : <MonitorOff size={15} />}
+          </button>
+        </Tooltip>
+        <span className="toolbar-divider" aria-hidden="true" />
+        <Tooltip content="命令面板 (Ctrl K)">
+          <button
+            type="button"
+            className={cn('icon-btn', commandOpen && 'is-active')}
+            aria-label="命令面板"
+            onClick={() => setCommandOpen(true)}
+          >
+            <CommandIcon size={15} />
           </button>
         </Tooltip>
         <Tooltip content="设置 (Ctrl ,)">
           <button type="button" className="icon-btn" aria-label="设置" onClick={() => setSettingsOpen(true)}>
-            <Settings2 size={16} />
+            <Settings2 size={15} />
           </button>
         </Tooltip>
       </div>

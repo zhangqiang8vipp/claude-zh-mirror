@@ -513,3 +513,152 @@ test('official SDK bridge keeps a settings file path and warns when ultracode ca
   assert.match(stderr.join(''), /Fast mode toggle ignored/)
   await run.done
 })
+
+test('ignores empty synthetic result after resume task notification without closing streamInput', async () => {
+  const child = new FakeChild()
+  const stderr = []
+  const currentUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  const sdkQueryImpl = () =>
+    (async function* () {
+      yield { type: 'system', subtype: 'init', session_id: 'resume-notif', model: 'claude-opus-5-6', cwd: '/tmp' }
+      yield {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'bsrhe0n8w',
+        status: 'stopped',
+        reason: 'unfinished_at_resume',
+        output_file: '',
+        summary: 'Background shell command stopped',
+      }
+      yield { type: 'result', subtype: 'success', is_error: false, duration_ms: 52, session_id: 'resume-notif', result: '' }
+      yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } }
+      yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Done reading skill' } } }
+      yield {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        duration_ms: 1200,
+        session_id: 'resume-notif',
+        user_message_uuid: currentUuid,
+        result: 'Done reading skill',
+      }
+    })()
+
+  const bridge = new ClaudeSdkBridge({ spawnImpl: () => child, platform: 'linux', sdkQueryImpl })
+  const events = []
+  const run = bridge.runTurn({
+    prompt: 'Check skill and continue',
+    messageId: 'm-resume-notif',
+    userMessageUuid: currentUuid,
+    cwd: '/tmp',
+    onEvent: (event) => events.push(event),
+    onStderr: (chunk) => stderr.push(chunk),
+    onTurnBoundary: async () => null,
+  })
+  const final = await run.done
+  assert.equal(final.message.status, 'completed')
+  assert.equal(final.message.textEn, 'Done reading skill')
+  assert.equal(final.message.error, null)
+  assert.equal(events.filter((e) => e.type === 'assistant.completed').length, 1)
+  assert.match(stderr.join(''), /ignored empty synthetic result boundary/)
+})
+
+test('ignores empty result attributed to a different user_message_uuid and still fails on genuine empty turns', async () => {
+  const child = new FakeChild()
+  const currentUuid = '11111111-1111-4111-8111-111111111111'
+  const otherUuid = '22222222-2222-4222-8222-222222222222'
+  const bridgeOk = new ClaudeSdkBridge({
+    spawnImpl: () => child,
+    platform: 'linux',
+    sdkQueryImpl: () =>
+      (async function* () {
+        yield {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          duration_ms: 80,
+          session_id: 'mismatch-sess',
+          user_message_uuid: otherUuid,
+          user_message_uuids: [otherUuid],
+          result: '',
+        }
+        yield {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          duration_ms: 900,
+          session_id: 'mismatch-sess',
+          user_message_uuid: currentUuid,
+          result: 'Real reply',
+        }
+      })(),
+  })
+  const okRun = bridgeOk.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-mismatch',
+    userMessageUuid: currentUuid,
+    cwd: '/tmp',
+    onTurnBoundary: async () => null,
+  })
+  const okRes = await okRun.done
+  assert.equal(okRes.message.status, 'completed')
+  assert.equal(okRes.message.textEn, 'Real reply')
+
+  // Genuine empty result matching currentUuid must still fail immediately.
+  const bridgeEmpty = new ClaudeSdkBridge({
+    spawnImpl: () => new FakeChild(),
+    platform: 'linux',
+    sdkQueryImpl: () =>
+      (async function* () {
+        yield {
+          type: 'user',
+          message: { role: 'user', content: '<task-notification>x</task-notification>' },
+        }
+        yield {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          duration_ms: 52,
+          session_id: 'empty-real',
+          user_message_uuid: currentUuid,
+          result: '',
+        }
+      })(),
+  })
+  const stderr = []
+  const emptyRun = bridgeEmpty.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-empty-real',
+    userMessageUuid: currentUuid,
+    cwd: '/tmp',
+    onStderr: (chunk) => stderr.push(chunk),
+    onTurnBoundary: async () => null,
+  })
+  const emptyRes = await emptyRun.done
+  assert.equal(emptyRes.message.status, 'error')
+  assert.equal(emptyRes.message.error, 'Claude Code returned an empty response.')
+  assert.match(stderr.join(''), /empty result boundary/)
+  assert.match(stderr.join(''), /matchedUuid=true/)
+
+  // Repeated unattributed empty results after task notification hit the cap instead of looping.
+  const bridgeCap = new ClaudeSdkBridge({
+    spawnImpl: () => new FakeChild(),
+    platform: 'linux',
+    sdkQueryImpl: () =>
+      (async function* () {
+        for (let i = 0; i < 3; i++) {
+          yield { type: 'system', subtype: 'task_notification', task_id: `t${i}`, status: 'stopped', output_file: '', summary: 'stopped' }
+          yield { type: 'result', subtype: 'success', is_error: false, duration_ms: 40, session_id: 'cap-sess', result: '' }
+        }
+      })(),
+  })
+  const capRes = await bridgeCap.runTurn({
+    prompt: 'Hello',
+    messageId: 'm-empty-cap',
+    userMessageUuid: currentUuid,
+    cwd: '/tmp',
+    onTurnBoundary: async () => null,
+  }).done
+  assert.equal(capRes.message.status, 'error')
+  assert.equal(capRes.message.error, 'Claude Code returned an empty response.')
+})

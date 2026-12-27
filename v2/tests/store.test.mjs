@@ -118,3 +118,16 @@ test('hides blank draft sessions until the first user message', async () => {
   assert.equal(list[0].id, draft.id)
   assert.equal(list[0].messageCount, 2)
 })
+
+test('coalesces burst persist calls and flushes latest state cleanly', async () => {
+  const dir = await tempDir()
+  const store = await new WorkbenchStore({ dataDir: dir, persistDelayMs: 60 }).load()
+  const session = store.createSession({ title: 'S1', cwd: '/home/claude/projects/demo' })
+  speak(session, 'hi')
+  for (let i = 0; i < 10; i += 1) {
+    store.updateSession(session.id, { title: `Title ${i}` })
+  }
+  await store.flush()
+  const reloaded = await new WorkbenchStore({ dataDir: dir }).load()
+  assert.equal(reloaded.getSession(session.id).title, 'Title 9')
+})

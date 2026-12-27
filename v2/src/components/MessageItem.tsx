@@ -1,16 +1,16 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
   CircleAlert,
   Copy,
   CornerDownRight,
+  FileText,
   GitFork,
   Languages,
   LoaderCircle,
   RotateCcw,
   Square,
-  UserRound,
   X,
 } from 'lucide-react'
 import type { AssistantMessage, DisplayMode, RewindFilesResult, ToolCall, UserMessage } from '../types'
@@ -19,17 +19,58 @@ import { useWorkbench } from '../store/useWorkbench'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { ToolCard } from './ToolCard'
 import { PermissionCard } from './PermissionCard'
+import { ElicitationCard } from './AskUserQuestionCard'
 import { TurnUsagePopover } from './TurnUsagePopover'
+import { StreamingStatus } from './StreamingStatus'
+import { MessageTelemetryStrip } from './MessageTelemetryStrip'
+import { ReplyMediaStrip } from './ReplyMediaStrip'
+import type { ReplyFileRef } from '../lib/reply-files'
 import { Tooltip } from './ui/Tooltip'
 
 // Markdown/Streamdown (with syntax highlighting and diagrams) is heavy; load it on demand so the
 // workbench shell, sidebar and session list paint quickly even for long conversations.
 const MarkdownView = lazy(() => import('./MarkdownView').then((module) => ({ default: module.MarkdownView })))
 
-function LazyMarkdownView({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
+
+/**
+ * Strip untranslated English tail blocks shared with rawText so bilingual streaming renders
+ * translated Chinese paragraphs above and the live English stream below without duplication.
+ */
+function stripSharedEnglishTail(zhText: string, rawText: string) {
+  if (!zhText || !rawText) return zhText
+  const parts = zhText.split('\n\n')
+  while (parts.length > 0) {
+    const tail = parts[parts.length - 1]
+    if (!tail.trim()) {
+      parts.pop()
+      continue
+    }
+    if (!CJK_CHAR_RE.test(tail) && rawText.endsWith(tail)) {
+      parts.pop()
+      continue
+    }
+    break
+  }
+  return parts.join('\n\n').trim()
+}
+
+function LazyMarkdownView({
+  text,
+  streaming = false,
+  baseDir,
+  knownRefs,
+  existingPaths,
+}: {
+  text: string
+  streaming?: boolean
+  baseDir?: string
+  knownRefs?: readonly ReplyFileRef[]
+  existingPaths?: ReadonlySet<string>
+}) {
   return (
     <Suspense fallback={<div className={cn('markdown-body markdown-fallback', streaming && 'is-streaming')}>{text}</div>}>
-      <MarkdownView text={text} streaming={streaming} />
+      <MarkdownView text={text} streaming={streaming} baseDir={baseDir} knownRefs={knownRefs} existingPaths={existingPaths} />
     </Suspense>
   )
 }
@@ -43,18 +84,25 @@ interface MessageItemProps {
 
 export const MessageItem = memo(function MessageItem({ message, displayMode, showThinking, onToast }: MessageItemProps) {
   if (message.role === 'user') {
-    return <UserMessageView message={message} onToast={onToast} />
+    return <UserMessageView message={message} displayMode={displayMode} />
   }
   return <AssistantMessageView message={message} displayMode={displayMode} showThinking={showThinking} onToast={onToast} />
 })
 
-function UserMessageView({ message, onToast }: { message: UserMessage; onToast: MessageItemProps['onToast'] }) {
+function UserMessageView({ message, displayMode }: { message: UserMessage; displayMode: DisplayMode }) {
   const [showEnglish, setShowEnglish] = useState(false)
   const [copied, setCopied] = useState(false)
-  const translated = message.translationStatus === 'translated' && message.textEn && message.textEn !== message.textZh
+  const translated = message.translationStatus === 'translated' && Boolean(message.textEn) && message.textEn !== message.textZh
+  const primary = displayMode === 'en' ? message.textEn || message.textZh : message.textZh
+  const showInlineEnglish = translated && (displayMode === 'bilingual' || (displayMode === 'zh' && showEnglish))
+
+  useEffect(() => {
+    setShowEnglish(false)
+  }, [displayMode])
 
   async function handleCopy() {
-    if (await copyText(message.textZh)) {
+    const copyValue = displayMode === 'bilingual' && translated ? `${message.textZh}\n\n${message.textEn}` : primary
+    if (await copyText(copyValue)) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1400)
     }
@@ -62,24 +110,50 @@ function UserMessageView({ message, onToast }: { message: UserMessage; onToast: 
 
   return (
     <div className="message-row message-row-user group">
-      <div className="user-message-card">
-        <div className="user-message-text">{message.textZh}</div>
-        {(translated || showEnglish) && (
-          <div className="user-message-tools">
-            {translated && (
-              <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => setShowEnglish((value) => !value)}>
+      <div className="user-message-col">
+        <div className="user-message-card">
+          {(message.attachments?.length ?? 0) > 0 && (
+            <div className="user-attachments">
+              {message.attachments!.map((att) => (
+                <div key={att.id} className="user-attachment-item">
+                  {att.kind === 'image' && att.thumbDataUrl ? (
+                    <img src={att.thumbDataUrl} alt={att.name} className="user-attachment-img" />
+                  ) : (
+                    <span className="user-attachment-file">
+                      <FileText size={12} /> {att.name}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {primary && <div className="user-message-text">{primary}</div>}
+          {showInlineEnglish && <div className="user-message-en">{message.textEn}</div>}
+        </div>
+        <div className={cn('user-message-tools', (message.queued || (showEnglish && displayMode === 'zh')) && 'is-open')}>
+          {message.queued && (
+            <span className={cn('user-queue-badge', message.priority === 'now' && 'is-urgent')}>
+              {message.priority === 'now' ? '待插队' : '排队中'}
+            </span>
+          )}
+          {translated && displayMode === 'zh' && (
+            <Tooltip content={showEnglish ? '收起发给 Claude 的英文' : '查看发给 Claude 的英文'}>
+              <button
+                type="button"
+                className={cn('user-tool-btn', showEnglish && 'is-active')}
+                onClick={() => setShowEnglish((value) => !value)}
+              >
                 <Languages size={12} />
-                {showEnglish ? '收起英文' : '查看发给 Claude 的英文'}
-              </button>
-            )}
-            <Tooltip content="复制">
-              <button type="button" className="mini-icon-btn" onClick={handleCopy}>
-                {copied ? <Check size={13} /> : <Copy size={13} />}
+                <span>{showEnglish ? '收起英文' : '英文'}</span>
               </button>
             </Tooltip>
-          </div>
-        )}
-        {showEnglish && translated && <div className="user-message-en">{message.textEn}</div>}
+          )}
+          <Tooltip content="复制">
+            <button type="button" className="mini-icon-btn" aria-label="复制" onClick={handleCopy}>
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+            </button>
+          </Tooltip>
+        </div>
       </div>
     </div>
   )
@@ -98,6 +172,14 @@ function AssistantMessageView({
 }) {
   const [localMode, setLocalMode] = useState<DisplayMode | null>(null)
   const [copied, setCopied] = useState(false)
+  const [resolvedRefs, setResolvedRefs] = useState<{ refs: ReplyFileRef[]; existing: Set<string> }>({
+    refs: [],
+    existing: new Set(),
+  })
+  const handleResolvedRefs = useCallback((refs: ReplyFileRef[], existing: Set<string>) => {
+    setResolvedRefs({ refs, existing })
+  }, [])
+  const sessionCwd = useWorkbench((state) => state.session?.cwd || '/home/claude')
   const [rewindPreview, setRewindPreview] = useState<RewindFilesResult | null>(null)
   const [rewindBusy, setRewindBusy] = useState(false)
   const [forkBusy, setForkBusy] = useState(false)
@@ -114,6 +196,10 @@ function AssistantMessageView({
   const rawText = message.textEn || ''
   const zhText = message.textZh || ''
   const streamingZh = streaming && mode !== 'en' && Boolean(zhText)
+  const streamingBilingualZh = useMemo(
+    () => (streaming && mode === 'bilingual' ? stripSharedEnglishTail(zhText, rawText) : ''),
+    [streaming, mode, zhText, rawText],
+  )
 
   async function handleRewindPreview() {
     setRewindBusy(true)
@@ -164,17 +250,11 @@ function AssistantMessageView({
   return (
     <div className="message-row message-row-assistant group">
       <div className="assistant-avatar">
-        <ClaudeBrandIcon size={17} />
+        <ClaudeBrandIcon size={18} />
       </div>
       <div className="assistant-body">
         <div className="assistant-head">
           <span className="assistant-name">Claude</span>
-          {streaming && (
-            <span className="assistant-state">
-              <span className="pulse-dot" />
-              {tools.some((tool) => tool.status === 'running') ? '正在使用工具' : '正在思考'}
-            </span>
-          )}
           {message.status === 'cancelled' && (
             <span className="assistant-state assistant-state-muted">
               <Square size={11} /> 已停止
@@ -185,7 +265,7 @@ function AssistantMessageView({
               <CircleAlert size={12} /> 执行出错
             </span>
           )}
-          {translationLabel && (message.translationStatus === 'translating' || message.translationStatus === 'failed') && (
+          {!streaming && translationLabel && (message.translationStatus === 'translating' || message.translationStatus === 'failed') && (
             <Tooltip content={message.translationError} side="bottom">
               <span
                 className={cn(
@@ -205,34 +285,74 @@ function AssistantMessageView({
 
         <div className="assistant-content">
           {hasBlocks ? (
-            <BlockList blocks={blocks} tools={tools} streaming={false} mode={mode} zhText={zhText} rawText={rawText} showThinking={showThinking} />
+            <BlockList
+              blocks={blocks}
+              tools={tools}
+              streaming={false}
+              mode={mode}
+              zhText={zhText}
+              rawText={rawText}
+              showThinking={showThinking}
+              baseDir={sessionCwd}
+              knownRefs={resolvedRefs.refs}
+              existingPaths={resolvedRefs.existing}
+            />
           ) : (
             <>
               {tools.map((tool) => (
                 <ToolCard key={tool.id} tool={tool} />
               ))}
-              {streamingZh ? (
-                <LazyMarkdownView
-                  text={mode === 'bilingual' && rawText ? `${zhText}\n\n---\n\n${rawText}` : zhText}
-                  streaming={streaming}
-                />
+              {streamingZh && mode === 'bilingual' ? (
+                <>
+                  {streamingBilingualZh ? <LazyMarkdownView text={streamingBilingualZh} streaming={false} /> : null}
+                  {rawText ? (
+                    <div className={cn(streamingBilingualZh && 'desktop-en-sub')}>
+                      <LazyMarkdownView text={rawText} streaming={streaming} />
+                    </div>
+                  ) : null}
+                </>
+              ) : streamingZh ? (
+                <LazyMarkdownView text={zhText} streaming={streaming} />
               ) : rawText ? (
                 <LazyMarkdownView text={rawText} streaming={streaming} />
-              ) : message.error ? null : streaming ? (
-                <div className="thinking-skeleton" aria-label="Claude 正在思考">
-                  <span />
-                  <span />
-                  <span />
-                </div>
               ) : null}
+              {streaming && (
+                <StreamingStatus
+                  label={
+                    tools.some((tool) => tool.status === 'running')
+                      ? '正在执行工具…'
+                      : message.translationStatus === 'translating'
+                        ? '正在生成并同步翻译…'
+                        : rawText
+                          ? '正在生成…'
+                          : message.thinkingTokens
+                            ? `正在思考… (~${message.thinkingTokens} tokens)`
+                            : '正在思考…'
+                  }
+                />
+              )}
             </>
           )}
         </div>
+
+        {!streaming && rawText && (
+          <ReplyMediaStrip text={rawText} baseDir={sessionCwd} onResolvedRefs={handleResolvedRefs} />
+        )}
+
+        <MessageTelemetryStrip message={message} />
 
         {(message.permissions?.length ?? 0) > 0 && (
           <div className="permission-list">
             {message.permissions!.map((permission) => (
               <PermissionCard key={permission.requestId} permission={permission} />
+            ))}
+          </div>
+        )}
+
+        {(message.elicitations?.length ?? 0) > 0 && (
+          <div className="permission-list">
+            {message.elicitations!.map((elicitation) => (
+              <ElicitationCard key={elicitation.requestId} elicitation={elicitation} />
             ))}
           </div>
         )}
@@ -427,6 +547,9 @@ function BlockList({
   zhText,
   rawText,
   showThinking,
+  baseDir,
+  knownRefs,
+  existingPaths,
 }: {
   blocks: AssistantMessage['blocks']
   tools: ToolCall[]
@@ -435,6 +558,9 @@ function BlockList({
   zhText: string
   rawText: string
   showThinking: boolean
+  baseDir?: string
+  knownRefs?: readonly ReplyFileRef[]
+  existingPaths?: ReadonlySet<string>
 }) {
   const toolById = new Map(tools.map((tool) => [tool.id, tool]))
   const flowBlocks = blocks.filter((block) => block.type === 'thinking' || block.type === 'tool_use')
@@ -466,7 +592,15 @@ function BlockList({
         }
         return null
       })}
-      {finalText ? <LazyMarkdownView text={finalText} streaming={streaming} /> : null}
+      {finalText ? (
+        <LazyMarkdownView
+          text={finalText}
+          streaming={streaming}
+          baseDir={baseDir}
+          knownRefs={knownRefs}
+          existingPaths={existingPaths}
+        />
+      ) : null}
     </>
   )
 }

@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
+import { readQuickHotkeyPref, writeQuickHotkeyPref } from '../lib/hotkey'
+import { readStringPref, writeBoolPref, writeStringPref } from '../lib/ui-prefs'
 import {
   blocksHaveZh,
   desktopRequest,
@@ -26,6 +28,17 @@ const SCALE_KEY = 'claude-zh-desktop-scale'
 const TYPE_SPEED_KEY = 'claude-zh-desktop-type-speed'
 const SEND_MODE_KEY = 'claude-zh-desktop-send-mode'
 const A11Y_ENABLED_KEY = 'claude-zh-desktop-a11y-enabled'
+const SCREEN_OPEN_KEY = 'claude-zh-desktop-screen-open'
+const DESKTOP_DRAFT_KEY = 'claude-zh-desktop-draft'
+export const DESKTOP_ENABLED_KEY = 'claude-zh-desktop-enabled'
+export const GRAB_MODE_LAST_KEY = 'claude-zh-desktop-grab-mode-last'
+
+function initialScreenOpen(): boolean {
+  const saved = readStringPref(SCREEN_OPEN_KEY)
+  if (saved === '1' || saved === 'true') return true
+  if (saved === '0' || saved === 'false') return false
+  return initialChannel() === 'desktop'
+}
 const GRAB_MODES: DesktopGrabMode[] = ['off', 'hybrid', 'a11y', 'auto-copy', 'ocr', 'sse', 'vision', 'rapid+llm', 'rapid']
 const TYPE_SPEEDS: DesktopTypeSpeed[] = ['slow', 'natural', 'fast']
 const SEND_MODES: DesktopSendMode[] = ['bg-x99', 'wsl-type', 'clipboard']
@@ -48,6 +61,8 @@ const EMPTY_META: DesktopX99Meta = {
   checkedAt: null,
 }
 let liveOcrInFlight = false
+let lastQuickToggleAt = 0
+let bridgeStatusFailures = 0
 
 function initialScale(): DesktopScreenScale {
   try {
@@ -145,6 +160,11 @@ interface DesktopState {
   newChatBusy: boolean
   screenOpen: boolean
   screenExpanded: boolean
+  screenPoppedOut: boolean
+  screenTopmost: boolean
+  quickComposerOpen: boolean
+  quickComposerHotkey: string
+  quickComposerHotkeyRegistered: boolean | null
   screenScale: DesktopScreenScale
   vncNonce: number
   grabMode: DesktopGrabMode
@@ -177,10 +197,16 @@ interface DesktopState {
   loadMessages: (uuid: string, opts?: { force?: boolean; title?: string; nameZh?: string }) => Promise<void>
   reloadMessages: (force?: boolean) => Promise<void>
   newChat: () => Promise<void>
-  sendMessage: (text: string) => Promise<void>
+  sendMessage: (text: string) => Promise<boolean>
   clearSendError: () => void
   setScreenOpen: (open: boolean) => void
   setScreenExpanded: (expanded: boolean) => void
+  setScreenPoppedOut: (open: boolean) => void
+  setScreenTopmost: (topmost: boolean) => void
+  setQuickComposerOpen: (open: boolean) => void
+  toggleQuickComposer: () => void
+  setQuickComposerHotkey: (hotkey: string) => string
+  setQuickComposerHotkeyStatus: (hotkey: string, registered: boolean) => void
   setScreenScale: (scale: DesktopScreenScale) => void
   setGrabMode: (mode: DesktopGrabMode) => Promise<void>
   setTypeSpeed: (speed: DesktopTypeSpeed) => void
@@ -417,13 +443,18 @@ export const useDesktop = create<DesktopState>((set, get) => {
     messages: [],
     messagesLoading: false,
     messagesError: null,
-    draft: '',
+    draft: readStringPref(DESKTOP_DRAFT_KEY) || '',
     sending: false,
     sendError: null,
     actionBusy: null,
     newChatBusy: false,
-    screenOpen: initialChannel() === 'desktop',
+    screenOpen: initialScreenOpen(),
     screenExpanded: false,
+    screenPoppedOut: false,
+    screenTopmost: false,
+    quickComposerOpen: false,
+    quickComposerHotkey: readQuickHotkeyPref(),
+    quickComposerHotkeyRegistered: null,
     screenScale: initialScale(),
     vncNonce: Date.now(),
     grabMode: initialGrabMode(),
@@ -446,13 +477,15 @@ export const useDesktop = create<DesktopState>((set, get) => {
       }
       set((state) => ({
         channel,
-        // Switching channels only swaps the chat pane; keep the shared :99 panel
-        // and panel layout untouched. Opening the desktop channel shows :99 by default.
-        screenOpen: channel === 'desktop' ? true : state.screenOpen,
+        // Preserve an explicit user screen visibility preference; only auto-open :99 on first desktop visit.
+        screenOpen: channel === 'desktop' && readStringPref(SCREEN_OPEN_KEY) === null ? true : state.screenOpen,
       }))
     },
 
-    setDraft: (draft) => set({ draft }),
+    setDraft: (draft) => {
+      writeStringPref(DESKTOP_DRAFT_KEY, draft || null)
+      set({ draft })
+    },
 
     connectEvents: () => {
       if (desktopEventSource) return
@@ -476,6 +509,25 @@ export const useDesktop = create<DesktopState>((set, get) => {
               localStorage.setItem(A11Y_ENABLED_KEY, data.a11yEnabled ? '1' : '0')
             } catch {
               // ignore
+            }
+          }
+          // Hydrate unset local defaults from legacy config.json uiState without overriding explicit user choices.
+          if (data.uiState && typeof data.uiState === 'object') {
+            const ui = data.uiState as Record<string, unknown>
+            if (readStringPref(SEND_MODE_KEY) === null && typeof ui.mode === 'string' && (SEND_MODES as string[]).includes(ui.mode)) {
+              const mode = ui.mode as DesktopSendMode
+              set({ sendMode: mode })
+              writeStringPref(SEND_MODE_KEY, mode)
+            }
+            if (readStringPref(TYPE_SPEED_KEY) === null && typeof ui.speed === 'string' && (TYPE_SPEEDS as string[]).includes(ui.speed)) {
+              const speed = ui.speed as DesktopTypeSpeed
+              set({ typeSpeed: speed })
+              writeStringPref(TYPE_SPEED_KEY, speed)
+            }
+            if (readStringPref(SCALE_KEY) === null && (ui.vncScaleMode === 'actual' || ui.vncScaleMode === 'scale' || ui.vncScaleMode === 'fit')) {
+              const scale: DesktopScreenScale = ui.vncScaleMode === 'actual' ? 'actual' : 'fit'
+              set({ screenScale: scale })
+              writeStringPref(SCALE_KEY, scale)
             }
           }
           const state = get()
@@ -765,15 +817,25 @@ export const useDesktop = create<DesktopState>((set, get) => {
 
     refreshBridgeStatus: async () => {
       try {
-        const data = await desktopRequest<DesktopBridgeStatus>('/api/desktop/status', undefined, 5000)
+        const data = await desktopRequest<DesktopBridgeStatus>('/api/desktop/status', undefined, 10_000)
+        bridgeStatusFailures = 0
         const next: DesktopBridgeStatus = { ...emptyBridge, ...data, starting: false, checked: true, error: null }
         set({ bridge: next })
         return next
       } catch (error) {
+        bridgeStatusFailures += 1
+        const message = error instanceof Error ? error.message : '无法读取桌面桥状态'
+        const prev = get().bridge
+        // Keep the previous ready state on a single transient timeout so the whole desktop UI does not flicker offline.
+        if (prev.ready && bridgeStatusFailures < 2) {
+          const next: DesktopBridgeStatus = { ...prev, checked: true, error: message }
+          set({ bridge: next })
+          return next
+        }
         const next: DesktopBridgeStatus = {
           ...emptyBridge,
           checked: true,
-          error: error instanceof Error ? error.message : '无法读取桌面桥状态',
+          error: message,
         }
         set({ bridge: next })
         return next
@@ -786,6 +848,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
       }))
       try {
         const data = await desktopRequest<DesktopBridgeStatus>('/api/desktop/ensure', { method: 'POST' }, 45_000)
+        if (data.ready) bridgeStatusFailures = 0
         const next: DesktopBridgeStatus = {
           ...emptyBridge,
           ...data,
@@ -1177,7 +1240,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
 
     sendMessage: async (text) => {
       const content = text.trim()
-      if (!content || get().sending) return
+      if (!content || get().sending) return false
       const { sendMode, typeSpeed } = get()
       const previousAssistantCount = get().messages.filter((message) => message.role === 'assistant').length
       const localId = `desktop_local_${Date.now()}`
@@ -1189,6 +1252,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
         ts: Date.now(),
         _pending: true,
       }
+      writeStringPref(DESKTOP_DRAFT_KEY, null)
       set((state) => ({
         draft: '',
         sending: true,
@@ -1224,29 +1288,68 @@ export const useDesktop = create<DesktopState>((set, get) => {
         }))
         if (sendMode === 'clipboard') {
           toast.success('美式英文已复制到剪贴板，请到 :99 粘贴并发送')
-          return
+          return true
         }
         // Discover newly created :99 sessions / updated titles, then poll AT-SPI history until the reply arrives.
         window.setTimeout(() => {
           void get().refreshSessions({ force: true, silent: true })
         }, 1500)
         startDesktopReplyWatch(previousAssistantCount)
+        return true
       } catch (error) {
         const message = error instanceof Error ? error.message : '发送到 :99 失败'
-        set((state) => ({
-          sending: false,
-          sendError: message,
-          draft: state.draft ? state.draft : content,
-          messages: state.messages.filter((item) => !(item.id === localId && item._pending)),
-        }))
+        set((state) => {
+          const restoredDraft = state.draft ? state.draft : content
+          writeStringPref(DESKTOP_DRAFT_KEY, restoredDraft || null)
+          return {
+            sending: false,
+            sendError: message,
+            draft: restoredDraft,
+            messages: state.messages.filter((item) => !(item.id === localId && item._pending)),
+          }
+        })
+        return false
       }
     },
 
     clearSendError: () => set({ sendError: null }),
 
-    setScreenOpen: (open) => set({ screenOpen: open, screenExpanded: open ? get().screenExpanded : false }),
+    setScreenOpen: (open) => {
+      writeBoolPref(SCREEN_OPEN_KEY, open)
+      set({ screenOpen: open, screenExpanded: open ? get().screenExpanded : false })
+    },
 
     setScreenExpanded: (expanded) => set({ screenExpanded: expanded }),
+
+    setScreenPoppedOut: (open) =>
+      set((state) => ({
+        screenPoppedOut: open,
+        screenExpanded: open ? false : state.screenExpanded,
+      })),
+
+    setScreenTopmost: (topmost) => set({ screenTopmost: topmost }),
+
+    setQuickComposerOpen: (open) => set({ quickComposerOpen: open }),
+
+    toggleQuickComposer: () => {
+      const now = Date.now()
+      if (now - lastQuickToggleAt < 140) return
+      lastQuickToggleAt = now
+      set((state) => ({ quickComposerOpen: !state.quickComposerOpen }))
+    },
+
+    setQuickComposerHotkey: (hotkey) => {
+      const canonical = writeQuickHotkeyPref(hotkey)
+      set({ quickComposerHotkey: canonical, quickComposerHotkeyRegistered: null })
+      const wv = (window as unknown as { chrome?: { webview?: { postMessage?: (msg: unknown) => void } } }).chrome?.webview
+      wv?.postMessage?.({ type: 'set-quick-hotkey', hotkey: canonical })
+      return canonical
+    },
+
+    setQuickComposerHotkeyStatus: (hotkey, registered) => {
+      const canonical = writeQuickHotkeyPref(hotkey)
+      set({ quickComposerHotkey: canonical, quickComposerHotkeyRegistered: registered })
+    },
 
     setScreenScale: (scale) => {
       try {
@@ -1265,7 +1368,11 @@ export const useDesktop = create<DesktopState>((set, get) => {
         ...(mode === 'ocr' ? { screenScale: 'fit' as DesktopScreenScale, screenOpen: true } : {}),
         ...(mode !== 'ocr' ? { liveOcr: { ...EMPTY_LIVE_OCR } } : { liveOcr: state.liveOcr }),
       }))
+      if (mode !== 'off') {
+        writeStringPref(GRAB_MODE_LAST_KEY, mode)
+      }
       if (mode === 'ocr') {
+        writeBoolPref(SCREEN_OPEN_KEY, true)
         try {
           localStorage.setItem(SCALE_KEY, 'fit')
         } catch {

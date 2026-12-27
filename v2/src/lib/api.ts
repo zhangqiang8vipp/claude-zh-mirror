@@ -3,10 +3,15 @@ import type {
   ClaudeSessionMessage,
   ClaudeUsageStats,
   FilePreview,
+  FileStatItem,
   FileTree,
   FolderEntry,
   FolderListing,
+  GitBranchesResult,
+  GitCommitDiffResult,
   GitDiffResult,
+  GitLogResult,
+  GitStatusResult,
   Health,
   ModelCatalogResponse,
   PermissionDecision,
@@ -115,10 +120,36 @@ export const api = {
     }),
   deleteSession: (id: string) =>
     request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  sendMessage: (id: string, text: string) =>
-    request<{ ok: boolean; userMessage: unknown; assistantMessageId: string }>(
+  sendMessage: (
+    id: string,
+    text: string,
+    options?: {
+      mode?: 'queue' | 'interrupt'
+      priority?: 'now' | 'next' | 'later'
+      attachments?: import('../types').AttachmentPayload[]
+    },
+  ) =>
+    request<{
+      ok: boolean
+      queued?: boolean
+      interrupted?: boolean
+      nativeStreamInput?: boolean
+      nativeInterrupt?: boolean
+      priority?: 'now' | 'next' | 'later'
+      userMessage: unknown
+      assistantMessageId: string
+      queue?: import('../types').QueuedTurnItem[]
+    }>(
       `/api/sessions/${encodeURIComponent(id)}/messages`,
-      { method: 'POST', body: JSON.stringify({ text }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          text,
+          ...(options?.mode ? { mode: options.mode } : {}),
+          ...(options?.priority ? { priority: options.priority } : {}),
+          ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
+        }),
+      },
     ),
   cancel: (id: string) =>
     request<{ ok: boolean; cancelled: boolean }>(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
@@ -137,12 +168,95 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}`,
       { method: 'POST', body: JSON.stringify(decision) },
     ),
+  resolveElicitation: (sessionId: string, requestId: string, decision: { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }) =>
+    request<{ ok: boolean; result: unknown }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/elicitations/${encodeURIComponent(requestId)}`,
+      { method: 'POST', body: JSON.stringify(decision) },
+    ),
+  contextUsage: (sessionId: string, detail: 'summary' | 'full' = 'summary') =>
+    request<{ ok: boolean; usage: import('../types').ContextUsageSummary | null; error?: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/context-usage?detail=${detail}`,
+    ),
+  stopTask: (sessionId: string, taskId: string) =>
+    request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
+      { method: 'POST', body: '{}' },
+    ),
+  backgroundTasks: (sessionId: string, toolUseId?: string) =>
+    request<{ ok: boolean; backgrounded: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/tasks/background`,
+      { method: 'POST', body: JSON.stringify(toolUseId ? { toolUseId } : {}) },
+    ),
+  translateOutgoing: (text: string) =>
+    request<{ ok: boolean; text: string; textEn: string; translationStatus: string }>(
+      '/api/translate/outgoing',
+      { method: 'POST', body: JSON.stringify({ text }) },
+    ),
+  searchFiles: (query: string, root: string, limit = 30) =>
+    request<{ ok: boolean; root: string; results: import('../types').FileSearchEntry[]; truncated: boolean }>(
+      `/api/files/search?q=${encodeURIComponent(query)}&root=${encodeURIComponent(root)}&limit=${limit}`,
+    ),
   sdkCapabilities: (cwd?: string) =>
     request<{ ok: boolean } & SdkCapabilities>(`/api/sdk/capabilities${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`),
   sdkControl: (input: { sessionId?: string; action: string; args?: unknown[]; cwd?: string }) =>
     request<{ ok: boolean; deferred?: boolean; action?: string; result?: unknown; session?: Session }>('/api/sdk/control', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+  sdkResolveSettings: (cwd?: string, settingSources?: string[]) =>
+    request<{ ok: boolean; resolved: Record<string, unknown>; filtered: Record<string, unknown> | null }>(
+      '/api/sdk/resolve-settings',
+      { method: 'POST', body: JSON.stringify({ ...(cwd ? { cwd } : {}), ...(settingSources ? { settingSources } : {}) }) },
+    ),
+  sdkMatchDeniedModels: (models: string[], deniedModels?: string[]) =>
+    request<{ ok: boolean; result: Record<string, unknown> }>(
+      '/api/sdk/match-denied-models',
+      { method: 'POST', body: JSON.stringify({ models, ...(deniedModels ? { deniedModels } : {}) }) },
+    ),
+  sdkPrewarm: (cwd?: string) =>
+    request<{ ok: boolean; supported?: boolean; warmedAt?: number; cwd?: string; reason?: string }>(
+      '/api/sdk/prewarm',
+      { method: 'POST', body: JSON.stringify(cwd ? { cwd } : {}) },
+    ),
+  listSubagents: (sessionId: string, dir?: string) =>
+    request<{ ok: boolean; agents: string[] }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}/subagents${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`,
+    ),
+  getSubagentMessages: (sessionId: string, agentId: string, dir?: string) =>
+    request<{ ok: boolean; agentId: string; messages: unknown[] }>(
+      `/api/claude/sessions/${encodeURIComponent(sessionId)}/subagents/${encodeURIComponent(agentId)}/messages${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`,
+    ),
+  mcpStatus: (sessionId?: string, cwd?: string) => {
+    const q = new URLSearchParams()
+    if (sessionId) q.set('sessionId', sessionId)
+    if (cwd) q.set('cwd', cwd)
+    const suffix = q.toString() ? `?${q}` : ''
+    return request<{ ok: boolean; servers: unknown }>(`/api/sdk/mcp/status${suffix}`)
+  },
+  mcpToggle: (serverName: string, enabled: boolean, sessionId?: string, cwd?: string) =>
+    request<{ ok: boolean; result: unknown }>('/api/sdk/mcp/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ serverName, enabled, ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    }),
+  mcpReconnect: (serverName: string, sessionId?: string, cwd?: string) =>
+    request<{ ok: boolean; result: unknown }>('/api/sdk/mcp/reconnect', {
+      method: 'POST',
+      body: JSON.stringify({ serverName, ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    }),
+  mcpReadResource: (serverName: string, uri: string, sessionId?: string, cwd?: string) =>
+    request<{ ok: boolean; result: unknown }>('/api/sdk/mcp/read-resource', {
+      method: 'POST',
+      body: JSON.stringify({ serverName, uri, ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    }),
+  mcpSetServers: (servers: Record<string, unknown>, sessionId?: string, cwd?: string) =>
+    request<{ ok: boolean; result: unknown }>('/api/sdk/mcp/set-servers', {
+      method: 'POST',
+      body: JSON.stringify({ servers, ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    }),
+  mcpPermissionOverride: (serverName: string, mode: 'default' | 'auto' | null, sessionId?: string, cwd?: string) =>
+    request<{ ok: boolean; result: unknown }>('/api/sdk/mcp/permission-override', {
+      method: 'POST',
+      body: JSON.stringify({ serverName, mode, ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
     }),
   workspaces: () => request<{ ok: boolean; projects: WorkspaceProject[]; root: string; defaultCwd: string }>('/api/files/workspaces'),
   folders: (path: string) => request<{ ok: boolean } & FolderListing>(`/api/files/folders?path=${encodeURIComponent(path)}`),
@@ -162,14 +276,97 @@ export const api = {
     }),
   fileTree: (path: string) => request<{ ok: boolean } & FileTree>(`/api/files/tree?path=${encodeURIComponent(path)}`),
   readFile: (path: string) => request<{ ok: boolean } & FilePreview>(`/api/files/read?path=${encodeURIComponent(path)}`),
-  gitDiff: (params: { path?: string; sessionId?: string; scope?: string } = {}) => {
+  statFiles: (paths: string[]) =>
+    request<{ ok: boolean; items: FileStatItem[] }>('/api/files/stat', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+  revealFile: (path: string, action: 'reveal' | 'open' = 'reveal') =>
+    request<{ ok: boolean; action: 'reveal' | 'open'; path: string; uncPath: string }>('/api/files/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ path, action }),
+    }),
+  gitDiff: (params: { path?: string; sessionId?: string; scope?: string; skipStatus?: boolean } = {}) => {
     const search = new URLSearchParams()
     if (params.path) search.set('path', params.path)
     if (params.sessionId) search.set('sessionId', params.sessionId)
     if (params.scope) search.set('scope', params.scope)
+    if (params.skipStatus) search.set('skipStatus', '1')
     const qs = search.toString()
     return request<GitDiffResult>(`/api/files/git-diff${qs ? `?${qs}` : ''}`)
   },
+  gitStatus: (params: { path?: string; sessionId?: string } = {}) => {
+    const search = new URLSearchParams()
+    if (params.path) search.set('path', params.path)
+    if (params.sessionId) search.set('sessionId', params.sessionId)
+    return request<{ ok: boolean } & GitStatusResult>(`/api/git/status?${search.toString()}`)
+  },
+  gitInit: (path: string) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/init', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  gitStage: (path: string, opts: { files?: string[]; all?: boolean }) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/stage', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...opts }),
+    }),
+  gitUnstage: (path: string, opts: { files?: string[]; all?: boolean }) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/unstage', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...opts }),
+    }),
+  gitDiscard: (path: string, opts: { files?: string[]; untracked?: string[] }) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/discard', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...opts }),
+    }),
+  gitCommit: (path: string, opts: { message: string; amend?: boolean }) =>
+    request<{ ok: boolean; output: string; status: GitStatusResult }>('/api/git/commit', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...opts }),
+    }),
+  gitBranches: (path: string) =>
+    request<GitBranchesResult>(`/api/git/branches?path=${encodeURIComponent(path)}`),
+  gitCheckout: (path: string, branch: string) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ path, branch }),
+    }),
+  gitCreateBranch: (path: string, opts: { name: string; base?: string; checkout?: boolean }) =>
+    request<{ ok: boolean } & GitStatusResult>('/api/git/branch-create', {
+      method: 'POST',
+      body: JSON.stringify({ path, ...opts }),
+    }),
+  gitLog: (params: { path: string; limit?: number; query?: string; branch?: string }) => {
+    const search = new URLSearchParams({ path: params.path })
+    if (params.limit) search.set('limit', String(params.limit))
+    if (params.query) search.set('query', params.query)
+    if (params.branch) search.set('branch', params.branch)
+    return request<GitLogResult>(`/api/git/log?${search.toString()}`)
+  },
+  gitCommitDiff: (path: string, hash: string) =>
+    request<GitCommitDiffResult>(`/api/git/commit-diff?path=${encodeURIComponent(path)}&hash=${encodeURIComponent(hash)}`),
+  gitFetch: (path: string) =>
+    request<{ ok: boolean; output: string; status: GitStatusResult }>('/api/git/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  gitPull: (path: string) =>
+    request<{ ok: boolean; output: string; status: GitStatusResult }>('/api/git/pull', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  gitPush: (path: string, setUpstream = false) =>
+    request<{ ok: boolean; output: string; status: GitStatusResult }>('/api/git/push', {
+      method: 'POST',
+      body: JSON.stringify({ path, setUpstream }),
+    }),
+  gitStash: (path: string, action: 'push' | 'pop' | 'list', message?: string) =>
+    request<{ ok: boolean; output?: string; stashes?: GitStatusResult['stashes']; status: GitStatusResult }>('/api/git/stash', {
+      method: 'POST',
+      body: JSON.stringify({ path, action, message }),
+    }),
   openExternalTerminal: (input: { sessionId?: string; cwd?: string }) =>
     request<{ ok: boolean; cwd: string; distro: string }>('/api/terminal/open', {
       method: 'POST',

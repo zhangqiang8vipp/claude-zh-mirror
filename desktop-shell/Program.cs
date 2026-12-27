@@ -93,20 +93,47 @@ class MainForm : Form
     static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")]
     static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")]
+    static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    const uint MOD_ALT = 0x0001;
+    const uint MOD_CONTROL = 0x0002;
+    const uint MOD_SHIFT = 0x0004;
+    const uint MOD_WIN = 0x0008;
+    const uint MOD_NOREPEAT = 0x4000;
+    const int WM_HOTKEY = 0x0312;
+    const int HOTKEY_QUICK_DESKTOP = 0x7A01;
+    const string DefaultQuickHotkey = "Ctrl+T";
 
     private readonly string _rootDir;
     private readonly string _configPath;
     private readonly string _iconPath;
     private readonly WebView2 _webView;
     private readonly NotifyIcon _tray;
+    private ToolStripMenuItem? _quickComposerMenuItem;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     private readonly System.Windows.Forms.Timer _saveTimer;
     private readonly System.Windows.Forms.Timer _watchdogTimer;
+    private readonly System.Windows.Forms.Timer _hotkeyReleaseTimer;
     private bool _watchdogBusy = false;
     private bool _allowRealClose = false;
     private bool _webReady = false;
+    private bool _mainActive = false;
+    private bool _screenActive = false;
+    private bool _hotkeyRegistered = false;
+    private bool _hotkeyRecording = false;
+    private string _quickHotkeySpec = DefaultQuickHotkey;
+    private uint _quickHotkeyMods = MOD_CONTROL | MOD_NOREPEAT;
+    private uint _quickHotkeyVk = (uint)Keys.T;
+    private Keys _quickHotkeyWinForms = Keys.Control | Keys.T;
     private CoreWebView2Environment? _webviewEnv;
     private XingyuViewerForm? _viewer;
+    private ScreenWindowForm? _screenWindow;
+    private ClipboardSyncBridge? _clipboardBridge;
     private bool _openViewerAfterInit;
     private readonly bool _useV2;
     private readonly int _appPort;
@@ -129,6 +156,7 @@ class MainForm : Form
         BackColor = Color.FromArgb(250, 249, 245);
         MinimumSize = new Size(460, 460);
         StartPosition = FormStartPosition.Manual;
+        KeyPreview = true;
 
         Icon? appIcon = File.Exists(_iconPath) ? new Icon(_iconPath) : null;
         if (appIcon != null) Icon = appIcon;
@@ -143,6 +171,9 @@ class MainForm : Form
         menu.Items.Add(_useV2 ? "打开 Claude ZH 2.0 工作台" : "打开 Claude ZH", null, (_, _) => ShowAndActivate());
         if (_useV2)
         {
+            menu.Items.Add("打开 :99 画面独立窗口", null, (_, _) => OpenScreenWindow());
+            _quickComposerMenuItem = new ToolStripMenuItem($"呼出桌面快捷输入框 ({_quickHotkeySpec})", null, (_, _) => DispatchQuickComposer());
+            menu.Items.Add(_quickComposerMenuItem);
             menu.Items.Add("切回旧版工作台（v1.9.16 兼容）", null, (_, _) => _ = OpenLegacyWorkbenchAsync());
         }
         menu.Items.Add("打开 XINGYU View（:99 交互窗口）", null, (_, _) => OpenXingyuViewer());
@@ -170,6 +201,14 @@ class MainForm : Form
         _saveTimer = new System.Windows.Forms.Timer { Interval = 450 };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); SaveGeometryToConfig(); };
 
+        // Delay unregistering the scoped hotkey briefly so switching focus between MainForm and ScreenWindowForm never flickers.
+        _hotkeyReleaseTimer = new System.Windows.Forms.Timer { Interval = 90 };
+        _hotkeyReleaseTimer.Tick += (_, _) =>
+        {
+            _hotkeyReleaseTimer.Stop();
+            if (!_mainActive && !_screenActive) SetScopedHotkey(false);
+        };
+
         // 5s backend watchdog: auto-revives server.js (and WSL keepalive) if it ever dies
         _watchdogTimer = new System.Windows.Forms.Timer { Interval = 5000 };
         _watchdogTimer.Tick += async (_, _) =>
@@ -182,6 +221,8 @@ class MainForm : Form
         };
         _watchdogTimer.Start();
 
+        Activated += (_, _) => { _mainActive = true; UpdateScopedHotkey(); };
+        Deactivate += (_, _) => { _mainActive = false; UpdateScopedHotkey(); };
         Resize += (_, _) => { ScheduleSaveGeometry(); NotifyPageState(); };
         Move += (_, _) => ScheduleSaveGeometry();
         VisibleChanged += (_, _) => NotifyPageState();
@@ -190,6 +231,12 @@ class MainForm : Form
         FormClosed += (_, _) =>
         {
             _watchdogTimer.Stop();
+            _hotkeyReleaseTimer.Stop();
+            SetScopedHotkey(false);
+            try { _clipboardBridge?.Dispose(); } catch { }
+            _clipboardBridge = null;
+            try { _screenWindow?.DisposeScreenWindow(); } catch { }
+            _screenWindow = null;
             try { _viewer?.DisposeViewer(); } catch { }
             _viewer = null;
             _tray.Visible = false;
@@ -230,6 +277,10 @@ class MainForm : Form
                     if (ui["winW"] != null) w = ui["winW"]!.GetValue<int>();
                     if (ui["winH"] != null) h = ui["winH"]!.GetValue<int>();
                     if (ui["winMax"] != null) maximized = ui["winMax"]!.GetValue<bool>();
+                    if (ui["quickComposerHotkey"] != null)
+                    {
+                        ApplyQuickHotkey(ui["quickComposerHotkey"]!.GetValue<string>(), persist: false);
+                    }
                 }
             }
         }
@@ -359,6 +410,14 @@ class MainForm : Form
         _webView.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
         _webView.CoreWebView2.NewWindowRequested += OnNewWindowRequested;
         _webView.CoreWebView2.NavigationStarting += OnMainNavigationStarting;
+        _webView.CoreWebView2.PermissionRequested += (_, e) =>
+        {
+            if (e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead &&
+                Uri.TryCreate(e.Uri ?? "", UriKind.Absolute, out var uri) && uri.IsLoopback)
+            {
+                e.State = CoreWebView2PermissionState.Allow;
+            }
+        };
         _webView.CoreWebView2.NavigationCompleted += (_, e) =>
         {
             if (e.IsSuccess) NotifyPageState(true);
@@ -390,11 +449,43 @@ class MainForm : Form
                 {
                     BeginInvoke(new Action(OpenXingyuViewer));
                 }
+                else if (type == "open-screen-window")
+                {
+                    BeginInvoke(new Action(OpenScreenWindow));
+                }
+                else if (type == "dock-screen-window")
+                {
+                    BeginInvoke(new Action(DockScreenWindow));
+                }
+                else if (type == "focus-main-window")
+                {
+                    BeginInvoke(new Action(ShowAndActivate));
+                }
+                else if (type == "set-quick-hotkey")
+                {
+                    string? raw = msg?["hotkey"]?.GetValue<string>();
+                    BeginInvoke(new Action(() =>
+                    {
+                        ApplyQuickHotkey(raw, persist: true);
+                        NotifyQuickHotkeyStatus();
+                    }));
+                }
+                else if (type == "get-quick-hotkey")
+                {
+                    BeginInvoke(new Action(NotifyQuickHotkeyStatus));
+                }
+                else if (type == "hotkey-recording")
+                {
+                    bool rec = msg?["active"]?.GetValue<bool>() ?? false;
+                    BeginInvoke(new Action(() => SetHotkeyRecording(rec)));
+                }
             }
             catch { }
         };
 
         _webReady = true;
+        _clipboardBridge = new ClipboardSyncBridge(this);
+        _clipboardBridge.Start();
         _webView.CoreWebView2.Navigate(_appUrl);
         if (_openViewerAfterInit)
         {
@@ -403,21 +494,275 @@ class MainForm : Form
         }
     }
 
-    // 通知主界面：XINGYU View 是否正在接管 :99 / 主窗口是否可见，前端据此暂停或恢复分栏 iframe，避免双路 VNC 解码。
+    // 通知主界面：独立 :99 窗口 / XINGYU View 是否正在接管 :99 / 主窗口是否可见，前端据此暂停或恢复内嵌 iframe，避免双路 VNC 解码。
     private void NotifyPageState(bool force = false)
     {
         if (!_webReady || _webView.CoreWebView2 == null) return;
         bool viewerActive = _viewer != null && !_viewer.IsDisposed && _viewer.ViewerVisible;
+        bool screenPoppedOut = _screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible;
         bool hostVisible = Visible && WindowState != FormWindowState.Minimized;
-        string key = (viewerActive ? "1" : "0") + (hostVisible ? "1" : "0");
+        string key = (viewerActive ? "1" : "0") + (screenPoppedOut ? "1" : "0") + (hostVisible ? "1" : "0");
         if (!force && key == _lastPageState) return;
         _lastPageState = key;
         try
         {
-            string json = JsonSerializer.Serialize(new { type = "page-state", viewerActive, hostVisible });
+            string json = JsonSerializer.Serialize(new { type = "page-state", viewerActive, screenPoppedOut, hostVisible });
             _webView.CoreWebView2.PostWebMessageAsJson(json);
         }
         catch { _lastPageState = ""; }
+    }
+
+    private void UpdateScopedHotkey()
+    {
+        if (_hotkeyRecording)
+        {
+            _hotkeyReleaseTimer.Stop();
+            SetScopedHotkey(false);
+            return;
+        }
+        if (_mainActive || _screenActive)
+        {
+            _hotkeyReleaseTimer.Stop();
+            SetScopedHotkey(true);
+        }
+        else
+        {
+            _hotkeyReleaseTimer.Stop();
+            _hotkeyReleaseTimer.Start();
+        }
+    }
+
+    private void SetHotkeyRecording(bool recording)
+    {
+        _hotkeyRecording = recording;
+        UpdateScopedHotkey();
+    }
+
+    private void SetScopedHotkey(bool enable)
+    {
+        if (!IsHandleCreated || IsDisposed) return;
+        if (enable && !_hotkeyRegistered && !_hotkeyRecording)
+        {
+            _hotkeyRegistered = RegisterHotKey(Handle, HOTKEY_QUICK_DESKTOP, _quickHotkeyMods, _quickHotkeyVk);
+            NotifyQuickHotkeyStatus();
+        }
+        else if (!enable && _hotkeyRegistered)
+        {
+            try { UnregisterHotKey(Handle, HOTKEY_QUICK_DESKTOP); } catch { }
+            _hotkeyRegistered = false;
+        }
+    }
+
+    internal bool TryHandleQuickHotkey(Keys keyData)
+    {
+        if (_hotkeyRecording || _allowRealClose) return false;
+        if (keyData != _quickHotkeyWinForms) return false;
+        DispatchQuickComposer();
+        return true;
+    }
+
+    private void ApplyQuickHotkey(string? raw, bool persist)
+    {
+        if (!TryParseHotkey(raw, out var canonical, out var mods, out var vk, out var wfKeys))
+        {
+            TryParseHotkey(DefaultQuickHotkey, out canonical, out mods, out vk, out wfKeys);
+        }
+        bool wasRegistered = _hotkeyRegistered;
+        if (wasRegistered) SetScopedHotkey(false);
+
+        _quickHotkeySpec = canonical;
+        _quickHotkeyMods = mods | MOD_NOREPEAT;
+        _quickHotkeyVk = vk;
+        _quickHotkeyWinForms = wfKeys;
+
+        if (_quickComposerMenuItem != null)
+        {
+            _quickComposerMenuItem.Text = $"呼出桌面快捷输入框 ({_quickHotkeySpec})";
+        }
+        if (persist)
+        {
+            try
+            {
+                JsonObject root = File.Exists(_configPath)
+                    ? (JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8)) as JsonObject ?? new JsonObject())
+                    : new JsonObject();
+                var ui = root["uiState"] as JsonObject ?? new JsonObject();
+                ui["quickComposerHotkey"] = _quickHotkeySpec;
+                root["uiState"] = ui;
+                File.WriteAllText(_configPath + ".tmp", root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+                File.Move(_configPath + ".tmp", _configPath, true);
+            }
+            catch { }
+        }
+        if ((_mainActive || _screenActive) && !_hotkeyRecording)
+        {
+            SetScopedHotkey(true);
+        }
+    }
+
+    private void NotifyQuickHotkeyStatus()
+    {
+        string json = JsonSerializer.Serialize(new
+        {
+            type = "quick-hotkey-status",
+            hotkey = _quickHotkeySpec,
+            registered = _hotkeyRegistered || (!_mainActive && !_screenActive),
+        });
+        try
+        {
+            if (_webReady && _webView.CoreWebView2 != null)
+                _webView.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { }
+        try
+        {
+            _screenWindow?.PostHostMessageJson(json);
+        }
+        catch { }
+    }
+
+    private static bool TryParseHotkey(string? spec, out string canonical, out uint modifiers, out uint vk, out Keys wfKeys)
+    {
+        canonical = "";
+        modifiers = 0;
+        vk = 0;
+        wfKeys = Keys.None;
+        if (string.IsNullOrWhiteSpace(spec)) return false;
+
+        bool ctrl = false, alt = false, shift = false, win = false;
+        Keys mainKey = Keys.None;
+        string mainLabel = "";
+
+        foreach (var rawPart in spec.Split('+'))
+        {
+            string token = rawPart.Trim();
+            if (token.Length == 0) continue;
+            string low = token.ToLowerInvariant();
+            if (low == "ctrl" || low == "control") ctrl = true;
+            else if (low == "alt" || low == "option") alt = true;
+            else if (low == "shift") shift = true;
+            else if (low == "win" || low == "meta" || low == "super" || low == "cmd") win = true;
+            else
+            {
+                if (mainKey != Keys.None) return false;
+                if (low.Length == 1 && low[0] >= 'a' && low[0] <= 'z')
+                {
+                    mainKey = Keys.A + (low[0] - 'a');
+                    mainLabel = low.ToUpperInvariant();
+                }
+                else if (low.Length == 1 && low[0] >= '0' && low[0] <= '9')
+                {
+                    mainKey = Keys.D0 + (low[0] - '0');
+                    mainLabel = low;
+                }
+                else if (low == "space" || low == "spacebar") { mainKey = Keys.Space; mainLabel = "Space"; }
+                else if (low == "tab") { mainKey = Keys.Tab; mainLabel = "Tab"; }
+                else if (low == "enter" || low == "return") { mainKey = Keys.Enter; mainLabel = "Enter"; }
+                else if (low == "`" || low == "backquote") { mainKey = Keys.Oemtilde; mainLabel = "`"; }
+                else if (low == "/" || low == "slash") { mainKey = Keys.OemQuestion; mainLabel = "/"; }
+                else if (low == "," || low == "comma") { mainKey = Keys.Oemcomma; mainLabel = ","; }
+                else if (low == "." || low == "period") { mainKey = Keys.OemPeriod; mainLabel = "."; }
+                else if (low == "-" || low == "minus") { mainKey = Keys.OemMinus; mainLabel = "-"; }
+                else if (low == "=" || low == "equal") { mainKey = Keys.Oemplus; mainLabel = "="; }
+                else if (low == ";" || low == "semicolon") { mainKey = Keys.OemSemicolon; mainLabel = ";"; }
+                else if (low == "'" || low == "quote") { mainKey = Keys.OemQuotes; mainLabel = "'"; }
+                else if (low == "[" || low == "bracketleft") { mainKey = Keys.OemOpenBrackets; mainLabel = "["; }
+                else if (low == "]" || low == "bracketright") { mainKey = Keys.OemCloseBrackets; mainLabel = "]"; }
+                else if (low == "\\" || low == "backslash") { mainKey = Keys.OemPipe; mainLabel = "\\"; }
+                else if (low.StartsWith("f") && int.TryParse(low[1..], out int fn) && fn >= 1 && fn <= 12)
+                {
+                    mainKey = Keys.F1 + (fn - 1);
+                    mainLabel = $"F{fn}";
+                }
+                else return false;
+            }
+        }
+
+        if (mainKey == Keys.None) return false;
+        bool isFn = mainKey >= Keys.F1 && mainKey <= Keys.F12;
+        if (!ctrl && !alt && !shift && !win && !isFn) return false;
+
+        var parts = new System.Collections.Generic.List<string>(5);
+        if (ctrl) { modifiers |= MOD_CONTROL; wfKeys |= Keys.Control; parts.Add("Ctrl"); }
+        if (alt) { modifiers |= MOD_ALT; wfKeys |= Keys.Alt; parts.Add("Alt"); }
+        if (shift) { modifiers |= MOD_SHIFT; wfKeys |= Keys.Shift; parts.Add("Shift"); }
+        if (win) { modifiers |= MOD_WIN; parts.Add("Win"); }
+        parts.Add(mainLabel);
+        canonical = string.Join("+", parts);
+        vk = (uint)mainKey;
+        wfKeys |= mainKey;
+        return true;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (TryHandleQuickHotkey(keyData)) return true;
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void DispatchQuickComposer()
+    {
+        if (_screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible && GetForegroundWindow() == _screenWindow.Handle)
+        {
+            _screenWindow.ToggleQuickComposer();
+            return;
+        }
+        if (!_webReady || _webView.CoreWebView2 == null) return;
+        try
+        {
+            ActiveControl = _webView;
+            _webView.Focus();
+            _webView.CoreWebView2.PostWebMessageAsJson("{\"type\":\"quick-composer-toggle\"}");
+        }
+        catch { }
+    }
+
+    private void OpenScreenWindow()
+    {
+        if (!_useV2 || !_webReady || _webviewEnv == null) return;
+        try
+        {
+            if (_screenWindow == null || _screenWindow.IsDisposed)
+            {
+                _screenWindow = new ScreenWindowForm(_webviewEnv, _rootDir, _appPort, ShowAndActivate, TryHandleQuickHotkey);
+                _screenWindow.VisibilityChanged += _ => NotifyPageState(true);
+                _screenWindow.ActiveStateChanged += active =>
+                {
+                    _screenActive = active;
+                    UpdateScopedHotkey();
+                };
+                _screenWindow.HotkeyMessageReceived += (type, val) =>
+                {
+                    if (type == "set-quick-hotkey") { ApplyQuickHotkey(val, persist: true); NotifyQuickHotkeyStatus(); }
+                    else if (type == "get-quick-hotkey") NotifyQuickHotkeyStatus();
+                    else if (type == "hotkey-recording") SetHotkeyRecording(val == "1");
+                };
+                _screenWindow.FormClosed += (_, _) =>
+                {
+                    _screenWindow = null;
+                    _screenActive = false;
+                    UpdateScopedHotkey();
+                    NotifyPageState(true);
+                };
+            }
+            _screenWindow.ShowScreen();
+            NotifyPageState(true);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "打开 :99 独立窗口失败：\n" + ex.Message, "Claude ZH",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void DockScreenWindow()
+    {
+        if (_screenWindow != null && !_screenWindow.IsDisposed)
+        {
+            _screenWindow.DockBack();
+        }
+        ShowAndActivate();
+        NotifyPageState(true);
     }
 
     private void OpenXingyuViewer()
@@ -516,8 +861,14 @@ class MainForm : Form
     {
         _allowRealClose = true;
         _watchdogTimer.Stop();
+        _hotkeyReleaseTimer.Stop();
+        SetScopedHotkey(false);
         _saveTimer.Stop();
         SaveGeometryToConfig();
+        try { _clipboardBridge?.Dispose(); } catch { }
+        _clipboardBridge = null;
+        try { _screenWindow?.DisposeScreenWindow(); } catch { }
+        _screenWindow = null;
         try { _viewer?.DisposeViewer(); } catch { }
         _viewer = null;
         try
@@ -569,6 +920,16 @@ class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == ClipboardSyncBridge.WM_CLIPBOARDUPDATE)
+        {
+            _clipboardBridge?.OnClipboardUpdate();
+            return;
+        }
+        if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_QUICK_DESKTOP)
+        {
+            DispatchQuickComposer();
+            return;
+        }
         if (m.Msg == (int)AppMessages.WM_APP_TOGGLE)
         {
             ToggleVisibility();

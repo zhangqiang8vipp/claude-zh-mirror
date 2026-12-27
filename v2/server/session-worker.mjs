@@ -16,6 +16,16 @@ const handlers = {
   archiveSession: (p = {}) => sdk.archiveSession(p.sessionId, p.options),
   unarchiveSession: (p = {}) => sdk.unarchiveSession(p.sessionId, p.options),
   tagSession: (p = {}) => sdk.tagSession(p.sessionId, p.tag, p.options),
+  listSubagents: (p = {}) => sdk.listSubagents(p.sessionId, p.options),
+  getSubagentMessages: (p = {}) => sdk.getSubagentMessages(p.sessionId, p.agentId, p.options),
+  resolveSettings: async (p = {}) => {
+    const resolved = await sdk.resolveSettings(p.options)
+    const filtered = typeof sdk.filterEscalatingDefaultMode === 'function'
+      ? sdk.filterEscalatingDefaultMode(resolved)
+      : null
+    return { resolved, filtered }
+  },
+  matchDeniedModels: (p = {}) => sdk.matchDeniedModels(p.models || [], p.deniedModels),
   readUsageStats: (p = {}) => sdk.readUsageStats(p.options),
 }
 

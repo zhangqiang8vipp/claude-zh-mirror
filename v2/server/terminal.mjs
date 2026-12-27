@@ -70,7 +70,6 @@ export function openWslTerminal({
   const child = spawnImpl(plan.executable, plan.args, {
     stdio: 'ignore',
     windowsHide: true,
-    detached: true,
   })
   child?.on?.('error', () => {})
   child?.unref?.()

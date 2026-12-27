@@ -33,12 +33,15 @@ export function createId(prefix = 's') {
 }
 
 export class WorkbenchStore {
-  constructor({ dataDir = DATA_DIR, now = () => Date.now() } = {}) {
+  constructor({ dataDir = DATA_DIR, now = () => Date.now(), persistDelayMs = 180 } = {}) {
     this.dataDir = dataDir
     this.statePath = path.join(dataDir, 'state.json')
     this.now = now
+    this.persistDelayMs = Math.max(0, Number(persistDelayMs) || 0)
     this.state = { version: STATE_VERSION, settings: { ...DEFAULT_SETTINGS }, sessions: [] }
     this.saveChain = Promise.resolve()
+    this.persistTimer = null
+    this.dirty = false
     this.loaded = false
   }
 
@@ -153,20 +156,52 @@ export class WorkbenchStore {
     return true
   }
 
-  persist() {
-    const snapshot = JSON.stringify(this.state)
+  _scheduleWrite() {
     this.saveChain = this.saveChain
       .then(async () => {
+        if (!this.dirty) return
+        this.dirty = false
+        // Serialize only when writing so burst mutations coalesce into one JSON.stringify + rename.
+        const snapshot = JSON.stringify(this.state)
         await fsp.mkdir(this.dataDir, { recursive: true })
         const tmp = `${this.statePath}.${process.pid}.tmp`
         await fsp.writeFile(tmp, snapshot, 'utf8')
-        await fsp.rename(tmp, this.statePath)
+        await renameWithRetry(tmp, this.statePath)
       })
-      .catch((error) => console.error('[store] persist failed:', error.message))
+      .catch((error) => {
+        this.dirty = true
+        console.error('[store] persist failed:', error.message)
+      })
+    return this.saveChain
+  }
+
+  persist({ immediate = false } = {}) {
+    this.dirty = true
+    if (immediate || this.persistDelayMs === 0) {
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer)
+        this.persistTimer = null
+      }
+      return this._scheduleWrite()
+    }
+    if (!this.persistTimer) {
+      this.persistTimer = setTimeout(() => {
+        this.persistTimer = null
+        void this._scheduleWrite()
+      }, this.persistDelayMs)
+      this.persistTimer.unref?.()
+    }
     return this.saveChain
   }
 
   async flush() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer)
+      this.persistTimer = null
+    }
+    if (this.dirty) {
+      await this._scheduleWrite()
+    }
     await this.saveChain
     return this
   }
@@ -256,6 +291,19 @@ function normalizeSession(session) {
 export function sanitizeTitle(value) {
   if (typeof value !== 'string') return ''
   return value.replace(/\s+/g, ' ').trim().slice(0, 80)
+}
+
+async function renameWithRetry(tmpPath, targetPath, retries = 4) {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      await fsp.rename(tmpPath, targetPath)
+      return
+    } catch (error) {
+      const transient = error?.code === 'EPERM' || error?.code === 'EBUSY' || error?.code === 'EACCES'
+      if (!transient || attempt === retries) throw error
+      await new Promise((resolve) => setTimeout(resolve, 15 * 2 ** attempt))
+    }
+  }
 }
 
 export function makeDataDirForTests(prefix = 'claude-zh-v2-test-') {

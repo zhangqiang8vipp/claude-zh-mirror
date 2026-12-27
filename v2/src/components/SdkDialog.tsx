@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkbench } from '../store/useWorkbench'
+import { api } from '../lib/api'
 import { buildModelChoices, PERMISSION_OPTIONS } from '../lib/agent-options'
 import { cn } from '../lib/utils'
 import type { PermissionMode, SdkMethodResult } from '../types'
@@ -68,6 +69,8 @@ const CONTROL_METHODS = [
   'toggleMcpServer',
   'readMcpResource',
   'setMcpServers',
+  'stopTask',
+  'backgroundTasks',
 ]
 
 const DEFAULT_ARGS: Record<string, string> = {
@@ -222,6 +225,21 @@ export function SdkDialog() {
       return
     }
     await runControl(controlMethod, parsedArgs)
+  }
+
+  async function runSdkHelper(label: string, fn: () => Promise<unknown>) {
+    if (controlBusy) return
+    setControlBusy(label)
+    setControlError(null)
+    setControlResult(null)
+    try {
+      const result = await fn()
+      setControlResult({ ok: true, action: label, result })
+    } catch (error) {
+      setControlError(error instanceof Error ? error.message : '执行失败')
+    } finally {
+      setControlBusy(null)
+    }
   }
 
   function applyThinking() {
@@ -482,6 +500,23 @@ export function SdkDialog() {
                   </button>
                   <button type="button" className="choice-chip" onClick={() => void runControl('reloadOutputStyles', [])} disabled={Boolean(controlBusy)}>
                     {controlBusy === 'reloadOutputStyles' ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={12} />} 重载输出样式
+                  </button>
+                  <button type="button" className="choice-chip" onClick={() => void runSdkHelper('mcpStatus', () => api.mcpStatus(session?.id, session?.cwd))} disabled={Boolean(controlBusy)}>
+                    {controlBusy === 'mcpStatus' ? <LoaderCircle size={13} className="animate-spin" /> : <Wrench size={12} />} MCP 状态
+                  </button>
+                  <button type="button" className="choice-chip" onClick={() => void runSdkHelper('prewarm', () => api.sdkPrewarm(session?.cwd))} disabled={Boolean(controlBusy)}>
+                    {controlBusy === 'prewarm' ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={12} />} 预热进程
+                  </button>
+                  <button type="button" className="choice-chip" onClick={() => void runSdkHelper('resolveSettings', () => api.sdkResolveSettings(session?.cwd))} disabled={Boolean(controlBusy)}>
+                    {controlBusy === 'resolveSettings' ? <LoaderCircle size={13} className="animate-spin" /> : <ShieldCheck size={12} />} 解析有效设置
+                  </button>
+                  <button
+                    type="button"
+                    className="choice-chip"
+                    onClick={() => void runSdkHelper('matchDeniedModels', () => api.sdkMatchDeniedModels(models.map((m) => m.id)))}
+                    disabled={Boolean(controlBusy)}
+                  >
+                    {controlBusy === 'matchDeniedModels' ? <LoaderCircle size={13} className="animate-spin" /> : <Check size={12} />} 检查禁用模型
                   </button>
                 </div>
               </section>

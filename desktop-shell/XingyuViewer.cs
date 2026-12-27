@@ -4,7 +4,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -373,9 +375,11 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
 """;
 
     readonly CoreWebView2Environment _env;
+    readonly string _configPath;
     readonly WebView2 _web;
     readonly XingyuTitleBar _bar;
     readonly ContextMenuStrip _menu;
+    readonly System.Windows.Forms.Timer _saveTimer;
     bool _fullscreen;
     bool _webReady;
     bool _initStarted;
@@ -383,6 +387,7 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
     bool _allowClose;
     bool _showingError;
     bool _visible;
+    bool _hasSavedBounds;
     Rectangle _restoreBounds;
 
     public event Action<bool>? VisibilityChanged;
@@ -392,6 +397,7 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
     public XingyuViewerForm(CoreWebView2Environment env, string rootDir)
     {
         _env = env;
+        _configPath = Path.Combine(rootDir, "config.json");
         Text = "XINGYU View";
         BackColor = Color.FromArgb(13, 14, 16);
         FormBorderStyle = FormBorderStyle.None;
@@ -433,7 +439,10 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
             return m;
         }
 
-        Bounds = DefaultBounds();
+        RestoreGeometryFromConfig();
+
+        _saveTimer = new System.Windows.Forms.Timer { Interval = 450 };
+        _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); SaveGeometryToConfig(); };
 
         _bar = new XingyuTitleBar { Dock = DockStyle.Top, Height = TitleBarHeight };
         _bar.MinimizeClicked += () => { if (WindowState != FormWindowState.Minimized) WindowState = FormWindowState.Minimized; };
@@ -449,7 +458,85 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
         Controls.Add(_web);
         Controls.Add(_bar);
 
-        Resize += (_, _) => _bar.SetMaximized(WindowState == FormWindowState.Maximized && !_fullscreen);
+        Resize += (_, _) =>
+        {
+            _bar.SetMaximized(WindowState == FormWindowState.Maximized && !_fullscreen);
+            ScheduleSaveGeometry();
+        };
+        Move += (_, _) => ScheduleSaveGeometry();
+    }
+
+    void ScheduleSaveGeometry()
+    {
+        if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) return;
+        _saveTimer.Stop();
+        _saveTimer.Start();
+    }
+
+    void RestoreGeometryFromConfig()
+    {
+        Rectangle def = DefaultBounds();
+        int x = def.X, y = def.Y, w = def.Width, h = def.Height;
+        bool maximized = false;
+        try
+        {
+            if (File.Exists(_configPath))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8)) as JsonObject;
+                var ui = root?["uiState"] as JsonObject;
+                if (ui != null && ui["viewerW"] != null && ui["viewerH"] != null)
+                {
+                    w = ui["viewerW"]!.GetValue<int>();
+                    h = ui["viewerH"]!.GetValue<int>();
+                    if (ui["viewerX"] != null) x = ui["viewerX"]!.GetValue<int>();
+                    if (ui["viewerY"] != null) y = ui["viewerY"]!.GetValue<int>();
+                    if (ui["viewerMax"] != null) maximized = ui["viewerMax"]!.GetValue<bool>();
+                    _hasSavedBounds = true;
+                }
+            }
+        }
+        catch { }
+
+        w = Math.Clamp(w, 806, 4000);
+        h = Math.Clamp(h, 546, 2600);
+        Rectangle vs = SystemInformation.VirtualScreen;
+        if (x < vs.Left - 20 || x > vs.Right - 140) x = def.X;
+        if (y < vs.Top - 20 || y > vs.Bottom - 100) y = def.Y;
+
+        Bounds = new Rectangle(x, y, w, h);
+        _restoreBounds = Bounds;
+        if (maximized)
+        {
+            MaximizedBounds = Screen.FromRectangle(Bounds).WorkingArea;
+            WindowState = FormWindowState.Maximized;
+        }
+    }
+
+    void SaveGeometryToConfig()
+    {
+        try
+        {
+            Rectangle b = _fullscreen
+                ? _restoreBounds
+                : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds);
+            if (b.Width < 400 || b.Height < 300) return;
+
+            JsonObject root = File.Exists(_configPath)
+                ? (JsonNode.Parse(File.ReadAllText(_configPath, Encoding.UTF8)) as JsonObject ?? new JsonObject())
+                : new JsonObject();
+            var ui = root["uiState"] as JsonObject ?? new JsonObject();
+            ui["viewerX"] = b.X;
+            ui["viewerY"] = b.Y;
+            ui["viewerW"] = b.Width;
+            ui["viewerH"] = b.Height;
+            ui["viewerMax"] = !_fullscreen && WindowState == FormWindowState.Maximized;
+            root["uiState"] = ui;
+
+            string tmp = _configPath + ".viewer.tmp";
+            File.WriteAllText(tmp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+            File.Move(tmp, _configPath, true);
+        }
+        catch { }
     }
 
     Rectangle DefaultBounds()
@@ -472,14 +559,17 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
         if (!_centered)
         {
             _centered = true;
-            var wa = Screen.FromHandle(Handle).WorkingArea;
-            if (Bounds.Width > wa.Width || Bounds.Height > wa.Height)
+            if (!_hasSavedBounds)
             {
-                int cw = Math.Min(ContentWidth, wa.Width - BorderSize * 2 - 40);
-                int ch = Math.Min(ContentHeight, wa.Height - TitleBarHeight - BorderSize * 2 - 40);
-                Bounds = new Rectangle(wa.X + (wa.Width - (cw + BorderSize * 2)) / 2,
-                    wa.Y + (wa.Height - (TitleBarHeight + ch + BorderSize * 2)) / 2,
-                    cw + BorderSize * 2, TitleBarHeight + ch + BorderSize * 2);
+                var wa = Screen.FromHandle(Handle).WorkingArea;
+                if (Bounds.Width > wa.Width || Bounds.Height > wa.Height)
+                {
+                    int cw = Math.Min(ContentWidth, wa.Width - BorderSize * 2 - 40);
+                    int ch = Math.Min(ContentHeight, wa.Height - TitleBarHeight - BorderSize * 2 - 40);
+                    Bounds = new Rectangle(wa.X + (wa.Width - (cw + BorderSize * 2)) / 2,
+                        wa.Y + (wa.Height - (TitleBarHeight + ch + BorderSize * 2)) / 2,
+                        cw + BorderSize * 2, TitleBarHeight + ch + BorderSize * 2);
+                }
             }
         }
 
@@ -507,6 +597,8 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
     public void HideViewer()
     {
         if (!Visible && !_visible) return;
+        _saveTimer.Stop();
+        SaveGeometryToConfig();
         if (_fullscreen)
         {
             _fullscreen = false;
@@ -529,6 +621,9 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
 
     public void DisposeViewer()
     {
+        _saveTimer.Stop();
+        SaveGeometryToConfig();
+        _saveTimer.Dispose();
         _allowClose = true;
         try { if (!IsDisposed) Close(); } catch { }
         try { Dispose(); } catch { }
@@ -549,7 +644,9 @@ body{display:flex;align-items:center;justify-content:center;color:#E6E8EC;font-f
         MaximizedBounds = Rectangle.Empty;
         WindowState = FormWindowState.Normal;
         Bounds = DefaultBounds();
+        _restoreBounds = Bounds;
         _bar.SetMaximized(false);
+        SaveGeometryToConfig();
         Activate();
         _web.Focus();
     }

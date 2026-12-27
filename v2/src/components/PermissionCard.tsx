@@ -3,8 +3,12 @@ import { Check, CircleAlert, LoaderCircle, Pencil, ShieldAlert, ShieldCheck, X }
 import type { PermissionRequest } from '../types'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn } from '../lib/utils'
+import { AskUserQuestionCard, isAskUserQuestion } from './AskUserQuestionCard'
 
 export function PermissionCard({ permission }: { permission: PermissionRequest }) {
+  if (isAskUserQuestion(permission)) {
+    return <AskUserQuestionCard permission={permission} />
+  }
   const resolvePermission = useWorkbench((state) => state.resolvePermission)
   const [busy, setBusy] = useState<'allow' | 'always' | 'deny' | null>(null)
   const [editing, setEditing] = useState(false)

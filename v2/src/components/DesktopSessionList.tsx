@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, Folder, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import { useDesktop } from '../store/useDesktop'
 import { cn, formatTime } from '../lib/utils'
+import { readBoolPref, writeBoolPref } from '../lib/ui-prefs'
 import { formatDesktopTime, type DesktopSession } from '../lib/desktop'
+
+const DESKTOP_GROUP_COLLAPSED_KEY = 'claude-zh-desktop-group-collapsed'
 import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 import { Button } from './ui/Button'
 import { DialogShell } from './ui/DialogShell'
@@ -21,8 +24,7 @@ export function DesktopSessionList({ query }: { query: string }) {
   const openSession = useDesktop((state) => state.openSession)
   const renameSession = useDesktop((state) => state.renameSession)
   const deleteSession = useDesktop((state) => state.deleteSession)
-  const ensureBridge = useDesktop((state) => state.ensureBridge)
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(() => readBoolPref(DESKTOP_GROUP_COLLAPSED_KEY, false))
   const [pendingRename, setPendingRename] = useState<DesktopSession | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renameBusy, setRenameBusy] = useState(false)
@@ -93,10 +95,7 @@ export function DesktopSessionList({ query }: { query: string }) {
   if (!bridge.ready && !bridge.starting && sessions.length === 0) {
     return (
       <div className="sidebar-empty desktop-sidebar-offline">
-        <div>{sessionsError || '桌面桥尚未启动'}</div>
-        <Button variant="primary" size="sm" className="mt-2" onClick={() => void ensureBridge()}>
-          启动桌面桥
-        </Button>
+        <div>{sessionsError || '桌面桥未连接，将自动重试…'}</div>
       </div>
     )
   }
@@ -196,7 +195,17 @@ export function DesktopSessionList({ query }: { query: string }) {
       <div className="project-list desktop-session-list">
         <div className="sidebar-project">
           <Tooltip content={groupTooltip}>
-            <button type="button" className="sidebar-project-head" onClick={() => setCollapsed((v) => !v)}>
+            <button
+              type="button"
+              className="sidebar-project-head"
+              onClick={() =>
+                setCollapsed((v) => {
+                  const next = !v
+                  writeBoolPref(DESKTOP_GROUP_COLLAPSED_KEY, next)
+                  return next
+                })
+              }
+            >
               {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
               <Folder size={11} />
               <span className="sidebar-project-name">{groupLabel}</span>

@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react'
-import { Globe } from 'lucide-react'
+import { Bug, Globe, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { closeWslChromeWindow, openWslChromeWindow, setDesktopServices } from '../lib/desktop'
 import { cn } from '../lib/utils'
-import { useDesktop } from '../store/useDesktop'
+import { useDesktop, DESKTOP_ENABLED_KEY } from '../store/useDesktop'
 import { useWorkbench } from '../store/useWorkbench'
+import { readBoolPref, writeBoolPref } from '../lib/ui-prefs'
+import { Tooltip } from './ui/Tooltip'
 
 type RuntimeAction = 'power' | 'normal' | 'cdp' | 'checks' | 'close' | null
+let desktopAutoStartAttempted = false
 
 /**
  * Always-visible runtime controls for both CLI and desktop channels:
@@ -25,7 +28,40 @@ export function SidebarRuntimeCard() {
   }, [live, busy])
 
   useEffect(() => {
-    void refreshBridgeStatus()
+    void (async () => {
+      const status = await refreshBridgeStatus()
+      const isLive = status.ready && (status.vncOk || status.sseOk || status.controlOk)
+      if (!desktopAutoStartAttempted && !isLive && readBoolPref(DESKTOP_ENABLED_KEY, false)) {
+        desktopAutoStartAttempted = true
+        setBusy('power')
+        try {
+          const data = await setDesktopServices('start')
+          const nextStatus = data.status
+          const ready = Boolean(nextStatus?.ready)
+          useDesktop.setState((state) => ({
+            bridge: {
+              ...state.bridge,
+              ready,
+              vncOk: Boolean(nextStatus?.vncOk),
+              sseOk: Boolean(nextStatus?.sseOk),
+              controlOk: Boolean(nextStatus?.controlOk),
+              starting: false,
+              checked: true,
+              error: null,
+            },
+            online: ready,
+            vncNonce: Date.now(),
+          }))
+          setPowered(Boolean(nextStatus?.vncOk || nextStatus?.sseOk || nextStatus?.controlOk))
+        } catch {
+          await refreshBridgeStatus()
+        } finally {
+          setBusy(null)
+        }
+      } else {
+        desktopAutoStartAttempted = true
+      }
+    })()
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') void refreshBridgeStatus()
     }, 6000)
@@ -56,6 +92,7 @@ export function SidebarRuntimeCard() {
           vncNonce: Date.now(),
         }))
         setPowered(Boolean(status?.vncOk || status?.sseOk || status?.controlOk))
+        writeBoolPref(DESKTOP_ENABLED_KEY, true)
         toast.success('桌面服务已启动')
       } else {
         useDesktop.setState((state) => ({
@@ -63,6 +100,7 @@ export function SidebarRuntimeCard() {
           online: false,
         }))
         setPowered(false)
+        writeBoolPref(DESKTOP_ENABLED_KEY, false)
         toast.success('桌面服务已停止，内存已释放')
       }
     } catch (error) {
@@ -132,18 +170,29 @@ export function SidebarRuntimeCard() {
           <span>美区浏览器</span>
         </div>
         <div className="runtime-browser-grid">
-          <button type="button" disabled={busy !== null} onClick={() => void openBrowser('normal')}>
-            {busy === 'normal' ? '…' : '浏览器'}
-          </button>
-          <button type="button" disabled={busy !== null} onClick={() => void openBrowser('cdp')}>
-            {busy === 'cdp' ? '…' : '9333'}
-          </button>
-          <button type="button" disabled={busy !== null} onClick={() => void openBrowser('checks')}>
-            {busy === 'checks' ? '…' : '测纯净度'}
-          </button>
-          <button type="button" className="is-danger" disabled={busy !== null} onClick={() => void closeBrowser()}>
-            {busy === 'close' ? '…' : '关闭'}
-          </button>
+          <Tooltip content="启动 WSL 美区浏览器">
+            <button type="button" disabled={busy !== null} onClick={() => void openBrowser('normal')}>
+              <Globe size={11} />
+              <span>{busy === 'normal' ? '…' : '浏览'}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content="启动 WSL 美区浏览器并暴露 9333 调试端口 (CDP)">
+            <button type="button" disabled={busy !== null} onClick={() => void openBrowser('cdp')}>
+              <Bug size={11} />
+              <span>{busy === 'cdp' ? '…' : '调试'}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content="打开 4 大 IP/指纹纯净度检测站">
+            <button type="button" disabled={busy !== null} onClick={() => void openBrowser('checks')}>
+              <ShieldCheck size={11} />
+              <span>{busy === 'checks' ? '…' : '检测'}</span>
+            </button>
+          </Tooltip>
+          <Tooltip content="关闭美区 Chrome 与 9333 调试桥">
+            <button type="button" className="is-danger is-icon-only" aria-label="关闭美区浏览器" disabled={busy !== null} onClick={() => void closeBrowser()}>
+              <X size={12} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 

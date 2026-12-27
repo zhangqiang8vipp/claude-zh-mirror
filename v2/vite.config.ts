@@ -4,6 +4,10 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  assetsInclude: ['**/*.wasm'],
+  optimizeDeps: {
+    exclude: ['@docmentis/udoc-viewer', 'sql.js'],
+  },
   server: {
     host: '127.0.0.1',
     port: 18781,
@@ -24,9 +28,10 @@ export default defineConfig({
           const normalized = id.replace(/\\/g, '/')
           if (!normalized.includes('/node_modules/')) return undefined
           if (normalized.includes('/mermaid/') || normalized.includes('@streamdown/mermaid')) return 'vendor-mermaid'
+          if (normalized.includes('/katex/') || normalized.includes('@streamdown/math')) return 'vendor-math'
           if (normalized.includes('react-diff-viewer') || normalized.includes('/diff/') || normalized.includes('/diff-sequences/')) return 'vendor-diff'
           if (normalized.includes('/@xterm/')) return 'vendor-terminal'
-          if (normalized.includes('/streamdown/') || normalized.includes('/@streamdown/') || normalized.includes('/katex/') || normalized.includes('/shiki/') || normalized.includes('/hast/') || normalized.includes('/mdast/')) {
+          if (normalized.includes('/streamdown/') || normalized.includes('/@streamdown/') || normalized.includes('/shiki/') || normalized.includes('/hast/') || normalized.includes('/mdast/')) {
             return 'vendor-markdown'
           }
           if (normalized.includes('/@tanstack/')) return 'vendor-tanstack'

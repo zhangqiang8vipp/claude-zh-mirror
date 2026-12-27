@@ -36,4 +36,20 @@ export class SessionEventBus {
     const list = this.recent.get(sessionId) ?? []
     return list.filter((event) => event.id > lastId)
   }
+
+  /**
+   * True when every event strictly after `lastId` for this session is still retained in the ring
+   * buffer, allowing an incremental SSE replay instead of resending a full session snapshot.
+   */
+  canReplayFrom(sessionId, lastId = 0) {
+    const id = Number(lastId) || 0
+    if (id <= 0 || id >= this.nextId) return false
+    const list = this.recent.get(sessionId)
+    if (!list || list.length === 0) return false
+    return id >= list[0].id - 1 && id <= list[list.length - 1].id
+  }
+
+  clear(sessionId) {
+    if (sessionId) this.recent.delete(sessionId)
+  }
 }

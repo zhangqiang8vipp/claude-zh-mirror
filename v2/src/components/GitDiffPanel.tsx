@@ -1,61 +1,64 @@
-import { useEffect, useMemo, useState } from 'react'
-import { CircleAlert, FileCode2, GitBranch, LoaderCircle, RefreshCw } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  Archive,
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  CircleAlert,
+  Columns2,
+  GitBranch,
+  History,
+  LoaderCircle,
+  Minus,
+  Plus,
+  Rows3,
+  Search,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from 'lucide-react'
 import { api } from '../lib/api'
 import { useWorkbench } from '../store/useWorkbench'
 import { cn } from '../lib/utils'
-import type { GitDiffResult } from '../types'
+import type { GitCommitDiffResult, GitDiffResult, GitLogCommit, GitStatusResult } from '../types'
+import { BranchSwitcherPopover } from './git/BranchSwitcherPopover'
+import { Checkbox } from './ui/Checkbox'
 import { Tooltip } from './ui/Tooltip'
 
-interface ParsedHunk {
-  header: string
-  lines: string[]
-}
+const GitPatchViewer = lazy(() => import('./git/GitPatchViewer'))
+const GitCommitGraphView = lazy(() => import('./git/GitCommitGraphView'))
 
-interface ParsedFile {
-  file: string
-  hunks: ParsedHunk[]
-  added: number
-  removed: number
-}
-
-function parseUnifiedDiff(diff: string): ParsedFile[] {
-  if (!diff.trim()) return []
-  const files: ParsedFile[] = []
-  let current: ParsedFile | null = null
-  let hunk: ParsedHunk | null = null
-  const lines = diff.split(/\r?\n/)
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      const match = / b\/(.+)$/.exec(line)
-      const file = match?.[1] || line.replace(/^diff --git a\/\S*\s*/, '')
-      current = { file, hunks: [], added: 0, removed: 0 }
-      files.push(current)
-      hunk = null
-      continue
-    }
-    if (!current) {
-      current = { file: '工作区改动', hunks: [], added: 0, removed: 0 }
-      files.push(current)
-    }
-    if (line.startsWith('@@ ')) {
-      hunk = { header: line, lines: [] }
-      current.hunks.push(hunk)
-      continue
-    }
-    if (!hunk) continue
-    if (line.startsWith('+') && !line.startsWith('+++')) current.added += 1
-    else if (line.startsWith('-') && !line.startsWith('---')) current.removed += 1
-    hunk.lines.push(line)
-  }
-  return files
-}
-
-export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
+export function GitDiffPanel({
+  refreshKey = 0,
+  initialTab = 'changes',
+}: {
+  refreshKey?: number
+  initialTab?: 'changes' | 'history'
+}) {
   const session = useWorkbench((state) => state.session)
   const workspaces = useWorkbench((state) => state.workspaces)
+  const gitRefreshTick = useWorkbench((state) => state.gitRefreshTick)
+  const bumpGitRefresh = useWorkbench((state) => state.bumpGitRefresh)
+  const setComposerDraft = useWorkbench((state) => state.setComposerDraft)
+  const composerDraft = useWorkbench((state) => state.composerDraft)
+
+  const [tab, setTab] = useState<'changes' | 'history'>(initialTab)
   const [scope, setScope] = useState<'all' | 'staged' | 'unstaged'>('all')
-  const [data, setData] = useState<GitDiffResult | null>(null)
+  const [diffStyle, setDiffStyle] = useState<'unified' | 'split'>('unified')
+  const [status, setStatus] = useState<GitStatusResult | null>(null)
+  const [diffData, setDiffData] = useState<GitDiffResult | null>(null)
+  const [commits, setCommits] = useState<GitLogCommit[]>([])
+  const [currentBranch, setCurrentBranch] = useState<string | null>(null)
+  const [logQuery, setLogQuery] = useState('')
+  const [selectedCommit, setSelectedCommit] = useState<GitCommitDiffResult | null>(null)
+  const [commitLoading, setCommitLoading] = useState(false)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [commitMessage, setCommitMessage] = useState('')
+  const [amend, setAmend] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [localTick, setLocalTick] = useState(0)
 
@@ -63,75 +66,169 @@ export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const sessionId = session?.id
 
   useEffect(() => {
-    let cancelled = false
+    setTab(initialTab)
+  }, [initialTab])
+
+  const loadAll = useCallback(async () => {
     setLoading(true)
     setError(null)
-    api
-      .gitDiff({ path: targetPath, sessionId, scope })
-      .then((result) => {
-        if (!cancelled) setData(result)
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setData(null)
-          setError(err instanceof Error ? err.message : '读取 Git diff 失败')
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+    try {
+      const st = await api.gitStatus({ path: targetPath, sessionId })
+      setStatus(st)
+      if (!st.isRepo) {
+        setDiffData(null)
+        setCommits([])
+        setCurrentBranch(null)
+        return
+      }
+      if (tab === 'history') {
+        const lg = await api.gitLog({ path: targetPath, limit: 100, query: logQuery })
+        setCommits(lg.commits || [])
+        setCurrentBranch(lg.currentBranch)
+      } else {
+        const df = await api.gitDiff({ path: targetPath, sessionId, scope, skipStatus: true })
+        setDiffData(df)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取 Git 状态失败')
+    } finally {
+      setLoading(false)
     }
-  }, [targetPath, sessionId, scope, refreshKey, localTick])
+  }, [targetPath, sessionId, scope, tab, logQuery])
 
-  const files = useMemo(() => parseUnifiedDiff(data?.diff || ''), [data?.diff])
-  const changedCount = data?.status?.length || 0
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll, refreshKey, gitRefreshTick, localTick])
+
+  async function runGitAction(label: string, fn: () => Promise<unknown>) {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await fn()
+      toast.success(label)
+      bumpGitRefresh()
+      setLocalTick((v) => v + 1)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${label}失败`
+      setError(msg)
+      toast.error(msg)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleSelectCommit(hash: string) {
+    setCommitLoading(true)
+    setError(null)
+    try {
+      const res = await api.gitCommitDiff(targetPath, hash)
+      setSelectedCommit(res)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '读取提交 diff 失败')
+    } finally {
+      setCommitLoading(false)
+    }
+  }
+
+  function handleHandOff(prompt: string) {
+    setComposerDraft(composerDraft.trim() ? `${composerDraft.trim()}\n\n${prompt}` : prompt)
+    window.setTimeout(() => document.getElementById('composer-input')?.focus(), 0)
+  }
+
+  const dirtyCount = status ? status.staged.length + status.unstaged.length + status.untracked.length : 0
+  const hasConflict = Boolean(status && (status.conflicted.length > 0 || status.inProgressOp))
+  const branchLabel = status?.branch || (status?.detached && status.headSha ? status.headSha.slice(0, 7) : 'Git')
 
   return (
     <div className="git-panel">
       <div className="git-toolbar">
-        <Tooltip content={data?.toplevel || targetPath}>
-          <div className="git-branch">
-            <GitBranch size={12} />
-            <span>{data?.branch || 'Git'}</span>
-          </div>
-        </Tooltip>
-        <div className="git-scope-switch" role="group" aria-label="Diff 范围">
-          {(
-            [
-              ['all', '全部'],
-              ['staged', '暂存'],
-              ['unstaged', '未暂存'],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              className={cn('view-switch-btn', scope === value && 'is-active')}
-              onClick={() => setScope(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <Tooltip content="刷新 Git diff">
+        <div className="git-toolbar-top">
           <button
             type="button"
-            className="mini-icon-btn"
-            onClick={() => setLocalTick((value) => value + 1)}
-            disabled={loading}
+            className="git-branch git-branch-btn"
+            disabled={!status?.isRepo}
+            onClick={() => setSwitcherOpen((v) => !v)}
+            title={status?.toplevel || targetPath}
           >
-            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            <GitBranch size={12} />
+            <span className="truncate">{branchLabel}</span>
+            {status?.isRepo && <ChevronRight size={11} className="opacity-55 shrink-0" />}
           </button>
-        </Tooltip>
+          <div className="git-toolbar-actions">
+            {status?.isRepo && (
+              <>
+                <Tooltip content="拉取 (pull --ff-only)">
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    disabled={busy || !status.upstream}
+                    onClick={() => void runGitAction('已拉取最新代码', () => api.gitPull(targetPath))}
+                  >
+                    <ArrowDown size={12} />
+                  </button>
+                </Tooltip>
+                <Tooltip content={status.upstream ? '推送' : '发布分支并推送'}>
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    disabled={busy}
+                    onClick={() =>
+                      void runGitAction(status.upstream ? '已推送' : '已发布并推送', () =>
+                        api.gitPush(targetPath, !status.upstream),
+                      )
+                    }
+                  >
+                    <ArrowUp size={12} />
+                  </button>
+                </Tooltip>
+                <Tooltip content={dirtyCount > 0 ? '储藏改动 (stash)' : '恢复储藏 (stash pop)'}>
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    disabled={busy || (dirtyCount === 0 && !status.stashes.length)}
+                    onClick={() =>
+                      void runGitAction(dirtyCount > 0 ? '已储藏改动' : '已恢复储藏', () =>
+                        api.gitStash(targetPath, dirtyCount > 0 ? 'push' : 'pop'),
+                      )
+                    }
+                  >
+                    <Archive size={13} />
+                  </button>
+                </Tooltip>
+                <span className="toolbar-divider" aria-hidden="true" />
+              </>
+            )}
+            <Tooltip content={diffStyle === 'unified' ? '切换为分栏 Diff' : '切换为合并 Diff'}>
+              <button
+                type="button"
+                className="mini-icon-btn"
+                aria-label={diffStyle === 'unified' ? '切换为分栏 Diff' : '切换为合并 Diff'}
+                onClick={() => setDiffStyle((s) => (s === 'unified' ? 'split' : 'unified'))}
+              >
+                {diffStyle === 'unified' ? <Columns2 size={13} /> : <Rows3 size={13} />}
+              </button>
+            </Tooltip>
+          </div>
+        </div>
+        <div className="git-scope-switch git-toolbar-tabs" role="group" aria-label="Git 视图">
+          <button type="button" className={cn('view-switch-btn', tab === 'changes' && 'is-active')} onClick={() => setTab('changes')}>
+            改动{dirtyCount > 0 ? ` (${dirtyCount})` : ''}
+          </button>
+          <button type="button" className={cn('view-switch-btn', tab === 'history' && 'is-active')} onClick={() => setTab('history')}>
+            <History size={11} />
+            <span>历史</span>
+          </button>
+        </div>
       </div>
 
-      {data && !data.isRepo && (
-        <div className="git-empty">
-          <GitBranch size={18} />
-          <div>当前目录不在 Git 仓库中</div>
-          <span>{data.toplevel ? data.toplevel : targetPath}</span>
+      {switcherOpen && status?.isRepo && (
+        <div className="git-inline-switcher">
+          <BranchSwitcherPopover
+            cwd={targetPath}
+            onClose={() => setSwitcherOpen(false)}
+            onChanged={() => setLocalTick((v) => v + 1)}
+          />
         </div>
       )}
 
@@ -141,74 +238,331 @@ export function GitDiffPanel({ refreshKey = 0 }: { refreshKey?: number }) {
         </div>
       )}
 
-      {loading && !data && (
+      {status && !status.isRepo && (
         <div className="git-empty">
-          <LoaderCircle size={16} className="animate-spin" />
-          <div>正在读取工作区 Git 改动…</div>
+          <GitBranch size={20} />
+          <div>当前目录还不是 Git 仓库</div>
+          <span className="font-mono text-[11px]">{targetPath}</span>
+          <button
+            type="button"
+            className="btn-primary btn-compact mt-2"
+            disabled={busy}
+            onClick={() => void runGitAction('已初始化 Git 仓库', () => api.gitInit(targetPath))}
+          >
+            {busy ? <LoaderCircle size={12} className="animate-spin" /> : '初始化 Git'}
+          </button>
         </div>
       )}
 
-      {data?.isRepo && (
-        <>
-          <div className="git-summary">
-            <span>{changedCount} 个改动文件</span>
-            {files.length > 0 && <span>{files.length} 个有 diff</span>}
-            <span>只读 · WSL git</span>
-          </div>
-          {data.truncated && <div className="git-note">diff 超过 200 KB，仅显示前段内容。</div>}
-          {!data.diff && changedCount === 0 && <div className="git-empty">工作区干净，没有未提交改动。</div>}
-          {!data.diff && changedCount > 0 && (
-            <div className="git-status-list">
-              {data.status.map((line) => (
-                <code key={line}>{line}</code>
-              ))}
-              <div className="git-note">以上改动没有可显示的文本 diff（可能是未跟踪文件、二进制或纯重命名）。</div>
-            </div>
-          )}
-          {files.map((file) => (
-            <div key={file.file} className="git-file">
-              <div className="git-file-head">
-                <FileCode2 size={12} />
-                <Tooltip content={file.file}>
-                  <code>{file.file}</code>
-                </Tooltip>
-                {file.added > 0 && <span className="rewind-add">+{file.added}</span>}
-                {file.removed > 0 && <span className="rewind-del">-{file.removed}</span>}
-              </div>
-              {file.hunks.map((hunk, index) => (
-                <div key={`${hunk.header}-${index}`} className="patch-hunk">
-                  <div className="patch-hunk-head">{hunk.header}</div>
-                  {hunk.lines.map((line, lineIndex) => {
-                    if (line.startsWith('\\')) {
-                      return (
-                        <div key={lineIndex} className="patch-line is-meta">
-                          {line}
-                        </div>
-                      )
+      {loading && !status && (
+        <div className="git-empty">
+          <LoaderCircle size={16} className="animate-spin" />
+          <div>正在读取 Git 仓库…</div>
+        </div>
+      )}
+
+      {status?.isRepo && hasConflict && (
+        <div className="git-conflict-banner">
+          <AlertTriangle size={13} />
+          <span>
+            {status.conflicted.length > 0
+              ? `存在 ${status.conflicted.length} 个冲突文件`
+              : `正在进行 ${status.inProgressOp}`}
+          </span>
+          <button
+            type="button"
+            className="git-handoff-btn"
+            onClick={() =>
+              handleHandOff(
+                status.conflicted.length > 0
+                  ? `请帮我查看并解决当前 Git 冲突：${status.conflicted.map((c) => c.file).join(', ')}。`
+                  : `当前 Git 仓库处于 ${status.inProgressOp} 进行中，请帮我检查并收尾。`,
+              )
+            }
+          >
+            <Sparkles size={11} /> 交给 Claude
+          </button>
+        </div>
+      )}
+
+      {status?.isRepo && tab === 'changes' && (
+        <div className="git-changes-body">
+          <div className="git-commit-box">
+            <textarea
+              rows={2}
+              value={commitMessage}
+              onChange={(e) => setCommitMessage(e.target.value)}
+              placeholder={amend ? '修改上次提交信息（留空则保留原信息）' : '输入提交信息 (Ctrl+Enter 提交)…'}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  if (commitMessage.trim() || amend) {
+                    void runGitAction(amend ? '已修正上次提交' : '已提交', async () => {
+                      if (status.staged.length === 0 && dirtyCount > 0 && !amend) {
+                        await api.gitStage(targetPath, { all: true })
+                      }
+                      await api.gitCommit(targetPath, { message: commitMessage.trim(), amend })
+                      setCommitMessage('')
+                      setAmend(false)
+                    })
+                  }
+                }
+              }}
+            />
+            <div className="git-commit-actions">
+              <label htmlFor="git-amend-checkbox" className="git-amend-label">
+                <Checkbox
+                  id="git-amend-checkbox"
+                  checked={amend}
+                  onCheckedChange={setAmend}
+                  ariaLabel="Amend 上次提交"
+                />
+                <span>Amend</span>
+              </label>
+              <button
+                type="button"
+                className="btn-primary btn-compact"
+                disabled={busy || (!commitMessage.trim() && !amend) || (!amend && dirtyCount === 0)}
+                onClick={() =>
+                  void runGitAction(amend ? '已修正上次提交' : '已提交', async () => {
+                    if (status.staged.length === 0 && dirtyCount > 0 && !amend) {
+                      await api.gitStage(targetPath, { all: true })
                     }
-                    const prefix = line[0] || ' '
-                    const kind = prefix === '+' ? 'add' : prefix === '-' ? 'del' : 'ctx'
-                    return (
-                      <div key={lineIndex} className={`patch-line is-${kind}`}>
-                        <span className="patch-prefix">{prefix}</span>
-                        <span className="patch-text">{line.slice(1) || ' '}</span>
-                      </div>
-                    )
-                  })}
+                    await api.gitCommit(targetPath, { message: commitMessage.trim(), amend })
+                    setCommitMessage('')
+                    setAmend(false)
+                  })
+                }
+              >
+                {status.staged.length > 0 ? `提交暂存 (${status.staged.length})` : amend ? '修正提交' : '全部暂存并提交'}
+              </button>
+            </div>
+          </div>
+
+          {status.staged.length > 0 && (
+            <div className="git-file-group">
+              <div className="git-group-head">
+                <span>已暂存 ({status.staged.length})</span>
+                <button
+                  type="button"
+                  className="mini-link"
+                  disabled={busy}
+                  onClick={() => void runGitAction('已全部取消暂存', () => api.gitUnstage(targetPath, { all: true }))}
+                >
+                  全部取消
+                </button>
+              </div>
+              {status.staged.map((item) => (
+                <div key={`s-${item.file}`} className="git-change-row">
+                  <span className="git-code-badge is-s">{item.code}</span>
+                  <code className="truncate flex-1" title={item.file}>{item.file}</code>
+                  {(item.added || 0) > 0 && <span className="rewind-add">+{item.added}</span>}
+                  {(item.removed || 0) > 0 && <span className="rewind-del">-{item.removed}</span>}
+                  <Tooltip content="取消暂存">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      disabled={busy}
+                      onClick={() => void runGitAction('已取消暂存', () => api.gitUnstage(targetPath, { files: [item.file] }))}
+                    >
+                      <Minus size={11} />
+                    </button>
+                  </Tooltip>
                 </div>
               ))}
             </div>
-          ))}
-          {data.untracked.length > 0 && (
-            <div className="git-untracked">
-              <div className="git-section-label">未跟踪文件 · {data.untracked.length}</div>
-              {data.untracked.slice(0, 40).map((file) => (
-                <code key={file}>{file}</code>
+          )}
+
+          {status.unstaged.length > 0 && (
+            <div className="git-file-group">
+              <div className="git-group-head">
+                <span>未暂存 ({status.unstaged.length})</span>
+                <button
+                  type="button"
+                  className="mini-link"
+                  disabled={busy}
+                  onClick={() =>
+                    void runGitAction('已暂存未暂存改动', () =>
+                      api.gitStage(targetPath, { files: status.unstaged.map((u) => u.file) }),
+                    )
+                  }
+                >
+                  全部暂存
+                </button>
+              </div>
+              {status.unstaged.map((item) => (
+                <div key={`u-${item.file}`} className="git-change-row">
+                  <span className="git-code-badge is-m">{item.code}</span>
+                  <code className="truncate flex-1" title={item.file}>{item.file}</code>
+                  {(item.added || 0) > 0 && <span className="rewind-add">+{item.added}</span>}
+                  {(item.removed || 0) > 0 && <span className="rewind-del">-{item.removed}</span>}
+                  <Tooltip content="暂存">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      disabled={busy}
+                      onClick={() => void runGitAction('已暂存', () => api.gitStage(targetPath, { files: [item.file] }))}
+                    >
+                      <Plus size={11} />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content="丢弃改动">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        if (window.confirm(`确定丢弃 ${item.file} 的未暂存改动吗？此操作无法撤销。`)) {
+                          void runGitAction('已丢弃改动', () => api.gitDiscard(targetPath, { files: [item.file] }))
+                        }
+                      }}
+                    >
+                      <Undo2 size={11} />
+                    </button>
+                  </Tooltip>
+                </div>
               ))}
-              {data.untracked.length > 40 && <div className="git-note">…还有 {data.untracked.length - 40} 个文件</div>}
             </div>
           )}
-        </>
+
+          {status.untracked.length > 0 && (
+            <div className="git-file-group">
+              <div className="git-group-head">
+                <span>未跟踪 ({status.untracked.length})</span>
+                <button
+                  type="button"
+                  className="mini-link"
+                  disabled={busy}
+                  onClick={() => void runGitAction('已暂存未跟踪文件', () => api.gitStage(targetPath, { files: status.untracked }))}
+                >
+                  全部暂存
+                </button>
+              </div>
+              {status.untracked.slice(0, 40).map((file) => (
+                <div key={`t-${file}`} className="git-change-row">
+                  <span className="git-code-badge is-u">U</span>
+                  <code className="truncate flex-1" title={file}>{file}</code>
+                  <Tooltip content="暂存">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      disabled={busy}
+                      onClick={() => void runGitAction('已暂存', () => api.gitStage(targetPath, { files: [file] }))}
+                    >
+                      <Plus size={11} />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={file.endsWith('/') ? '删除未跟踪目录' : '删除未跟踪文件'}>
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        const isDir = file.endsWith('/')
+                        const prompt = isDir
+                          ? `确定永久删除未跟踪目录 ${file} 及其全部内容吗？`
+                          : `确定永久删除未跟踪文件 ${file} 吗？`
+                        if (window.confirm(prompt)) {
+                          void runGitAction(isDir ? '已删除未跟踪目录' : '已删除未跟踪文件', () =>
+                            api.gitDiscard(targetPath, { untracked: [file] }),
+                          )
+                        }
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </Tooltip>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="git-diff-toolbar">
+            <div className="git-scope-switch" role="group" aria-label="Diff 范围">
+              {(
+                [
+                  ['all', '全部'],
+                  ['staged', '暂存'],
+                  ['unstaged', '未暂存'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={cn('view-switch-btn', scope === value && 'is-active')}
+                  onClick={() => setScope(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="reply-file-chip-meta">
+              {status.added > 0 || status.removed > 0 ? `+${status.added} -${status.removed}` : '干净'}
+            </span>
+          </div>
+
+          {diffData?.truncated && <div className="git-note">diff 体积较大，仅展示前段内容。</div>}
+          {!diffData?.diff && dirtyCount === 0 && <div className="git-empty">工作区干净，没有未提交改动。</div>}
+          {diffData?.diff && (
+            <Suspense fallback={<pre className="file-preview-code">{diffData.diff}</pre>}>
+              <GitPatchViewer patch={diffData.diff} diffStyle={diffStyle} />
+            </Suspense>
+          )}
+        </div>
+      )}
+
+      {status?.isRepo && tab === 'history' && (
+        <div className="git-history-body">
+          <div className="data-grid-bar">
+            <div className="data-grid-search">
+              <Search size={12} />
+              <input
+                type="text"
+                value={logQuery}
+                onChange={(e) => setLogQuery(e.target.value)}
+                placeholder="按提交信息筛选…"
+              />
+            </div>
+            <span className="reply-file-chip-meta">{commits.length} 条</span>
+          </div>
+          <div className="git-graph-pane">
+            <Suspense
+              fallback={
+                <div className="git-empty">
+                  <LoaderCircle size={14} className="animate-spin" /> 正在加载分支图…
+                </div>
+              }
+            >
+              <GitCommitGraphView
+                commits={commits}
+                currentBranch={currentBranch}
+                onSelectCommit={(hash) => void handleSelectCommit(hash)}
+              />
+            </Suspense>
+          </div>
+          {commitLoading && (
+            <div className="git-empty">
+              <LoaderCircle size={14} className="animate-spin" /> 读取提交 diff…
+            </div>
+          )}
+          {selectedCommit && !commitLoading && (
+            <div className="git-selected-commit">
+              <div className="git-group-head">
+                <span className="truncate font-mono">{selectedCommit.hash.slice(0, 7)} · {selectedCommit.subject}</span>
+                <button type="button" className="mini-link" onClick={() => setSelectedCommit(null)}>
+                  收起
+                </button>
+              </div>
+              {selectedCommit.diff ? (
+                <Suspense fallback={<pre className="file-preview-code">{selectedCommit.diff}</pre>}>
+                  <GitPatchViewer patch={selectedCommit.diff} diffStyle={diffStyle} />
+                </Suspense>
+              ) : (
+                <div className="git-note">该提交没有文本 diff。</div>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   )

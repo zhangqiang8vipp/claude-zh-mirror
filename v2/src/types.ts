@@ -152,6 +152,97 @@ export interface SdkCapabilities {
   methods: Record<string, SdkMethodResult>
 }
 
+export type TurnPriority = 'now' | 'next' | 'later'
+
+export interface QueuedTurnItem {
+  id: string
+  uuid: string
+  textZh: string
+  priority: TurnPriority
+  pushedToSdk: boolean
+  createdAt: number
+}
+
+export interface AttachmentPayload {
+  name: string
+  mediaType: string
+  data: string
+  thumbDataUrl?: string | null
+}
+
+export interface AttachmentPreview {
+  id: string
+  name: string
+  mediaType: string
+  size: number
+  kind: 'image' | 'document' | 'text'
+  thumbDataUrl?: string | null
+}
+
+export interface ElicitationRequest {
+  id: string
+  requestId: string
+  serverName: string
+  message: string
+  mode: 'form' | 'url'
+  url?: string | null
+  elicitationId?: string | null
+  requestedSchema?: Record<string, unknown> | null
+  title?: string | null
+  displayName?: string | null
+  description?: string | null
+  status: 'pending' | 'accept' | 'decline' | 'cancel'
+  createdAt: number
+  resolvedAt?: number
+}
+
+export interface CompactionNotice {
+  id: string
+  at: number
+  afterMessageId?: string | null
+  trigger?: string | null
+  preTokens?: number | null
+}
+
+export interface SessionTask {
+  id: string
+  runId?: string | null
+  toolUseId?: string | null
+  description: string
+  subagentType?: string | null
+  isBackgrounded?: boolean
+  status: 'running' | 'completed' | 'failed' | 'stopped' | string
+  summary?: string | null
+  lastToolName?: string | null
+}
+
+export interface PromptSuggestion {
+  en: string
+  zh: string | null
+}
+
+export interface RateLimitInfo {
+  status: 'allowed' | 'allowed_warning' | 'rejected' | string
+  resetsAt?: number
+  rateLimitType?: string
+  utilization?: number
+}
+
+export interface ContextUsageSummary {
+  totalTokens?: number
+  maxTokens?: number
+  rawMaxTokens?: number
+  percentage?: number
+  model?: string
+}
+
+export interface FileSearchEntry {
+  name: string
+  relPath: string
+  posixPath: string
+  type: 'file' | 'directory'
+}
+
 export interface UserMessage {
   id: string
   role: 'user'
@@ -160,6 +251,10 @@ export interface UserMessage {
   textEn: string
   translationStatus: 'original' | 'translated' | 'failed' | string
   uuid?: string
+  queued?: boolean
+  priority?: TurnPriority
+  folded?: boolean
+  attachments?: AttachmentPreview[]
 }
 
 export interface MessageRewindState {
@@ -193,6 +288,8 @@ export interface AssistantMessage {
   blocks: MessageBlock[]
   tools: ToolCall[]
   permissions?: PermissionRequest[]
+  thinkingTokens?: number | null
+  elicitations?: ElicitationRequest[]
   telemetry?: SessionEvent[]
   usage: Record<string, unknown> | null
   modelUsage?: Record<string, Record<string, unknown>> | null
@@ -220,6 +317,7 @@ export interface Session {
   permissionMode: PermissionMode
   claudeSessionId: string | null
   sdk?: Record<string, unknown>
+  compactions?: CompactionNotice[]
   status: string
   messages: Array<UserMessage | AssistantMessage>
 }
@@ -270,6 +368,116 @@ export interface GitDiffResult {
   truncated: boolean
 }
 
+export interface GitFileChange {
+  file: string
+  origFile?: string
+  code: string
+  added?: number
+  removed?: number
+}
+
+export interface GitConflict {
+  file: string
+  xy: string
+}
+
+export interface GitCommitSummary {
+  hash: string
+  shortHash: string
+  author: string
+  timestamp: number
+  subject: string
+  refs: string[]
+}
+
+export interface GitLogCommit {
+  hash: string
+  shortHash: string
+  parents: string[]
+  author: string
+  email: string
+  date: string
+  subject: string
+  refs: string[]
+}
+
+export interface GitBranchInfo {
+  name: string
+  shortHash: string
+  upstream: string | null
+  timestamp: number
+  subject: string
+  current: boolean
+}
+
+export interface GitStashItem {
+  ref: string
+  message: string
+}
+
+export interface GitStatusResult {
+  ok?: boolean
+  isRepo: boolean
+  cwd: string
+  toplevel: string | null
+  branch: string | null
+  detached: boolean
+  headSha: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  staged: GitFileChange[]
+  unstaged: GitFileChange[]
+  untracked: string[]
+  conflicted: GitConflict[]
+  added: number
+  removed: number
+  recentCommits: GitCommitSummary[]
+  stashes: GitStashItem[]
+  inProgressOp: 'merge' | 'rebase' | 'cherry-pick' | null
+}
+
+export interface GitBranchesResult {
+  ok: boolean
+  isRepo: boolean
+  current: string | null
+  local: GitBranchInfo[]
+  remote: GitBranchInfo[]
+}
+
+export interface GitLogResult {
+  ok: boolean
+  isRepo: boolean
+  commits: GitLogCommit[]
+  currentBranch: string | null
+}
+
+export interface GitCommitDiffResult {
+  ok: boolean
+  hash: string
+  author: string
+  date: string
+  subject: string
+  diff: string
+  truncated: boolean
+}
+
+export type PreviewKind =
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'pdf'
+  | 'docx'
+  | 'pptx'
+  | 'xlsx'
+  | 'csv'
+  | 'model3d'
+  | 'envmap'
+  | 'zip'
+  | 'sqlite'
+  | 'code'
+  | 'text'
+
 export interface FilePreview {
   path: string
   uncPath: string
@@ -277,6 +485,20 @@ export interface FilePreview {
   binary: boolean
   truncated: boolean
   text: string
+  mediaKind?: 'image' | 'video' | 'audio' | null
+  previewKind?: PreviewKind | null
+  mimeType?: string | null
+}
+
+export interface FileStatItem {
+  path: string
+  exists: boolean
+  kind: 'file' | 'directory' | null
+  size: number | null
+  mtime: number | null
+  mediaKind: 'image' | 'video' | 'audio' | null
+  mimeType: string | null
+  uncPath: string
 }
 
 export interface ClaudeSessionInfo {

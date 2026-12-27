@@ -6,7 +6,40 @@ PORT = 18766
 clients = set()
 clients_lock = threading.Lock()
 ignore_lock = threading.Lock()
-ignore_state = {"text": "", "until": 0.0}
+ignore_map = {}  # normalized text -> expire monotonic timestamp
+MAX_IGNORE_ENTRIES = 32
+IGNORE_TTL_SEC = 6.0
+
+
+def _mark_ignore(text):
+    norm = (text or "").replace("\r\n", "\n").strip()
+    if not norm:
+        return
+    now = time.monotonic()
+    with ignore_lock:
+        expired = [k for k, exp in ignore_map.items() if exp <= now]
+        for k in expired:
+            ignore_map.pop(k, None)
+        while len(ignore_map) >= MAX_IGNORE_ENTRIES:
+            oldest = min(ignore_map, key=ignore_map.get)
+            ignore_map.pop(oldest, None)
+        ignore_map[norm] = now + IGNORE_TTL_SEC
+
+
+def _should_ignore(text):
+    norm = (text or "").replace("\r\n", "\n").strip()
+    if not norm:
+        return True
+    now = time.monotonic()
+    with ignore_lock:
+        exp = ignore_map.get(norm)
+        if exp is None:
+            return False
+        if exp <= now:
+            ignore_map.pop(norm, None)
+            return False
+        ignore_map.pop(norm, None)
+        return True
 
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 xfixes = ctypes.cdll.LoadLibrary("libXfixes.so.3")
@@ -34,8 +67,8 @@ def read_x99_clip():
             env={"DISPLAY": ":99", "PATH": "/usr/bin:/bin"},
             stderr=subprocess.DEVNULL,
             timeout=1.5,
-        ).decode("utf-8", errors="replace").replace("\r\n", "\n").strip()
-        return out
+        ).decode("utf-8", errors="replace").replace("\r\n", "\n")
+        return out if out.strip() else ""
     except Exception:
         return ""
 
@@ -74,10 +107,8 @@ def xfixes_loop():
             time.sleep(0.05)
             text = read_x99_clip()
             if text:
-                with ignore_lock:
-                    if time.time() < ignore_state["until"] and text == ignore_state["text"]:
-                        ignore_state["text"] = ""
-                        continue
+                if _should_ignore(text):
+                    continue
                 broadcast(text)
 
 class Handler(BaseHTTPRequestHandler):
@@ -150,10 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b'{"ok":false,"error":"empty text"}')
                 return
 
-            norm = text.replace("\r\n", "\n").strip()
-            with ignore_lock:
-                ignore_state["text"] = norm
-                ignore_state["until"] = time.time() + 10.0
+            _mark_ignore(text)
 
             env = {"DISPLAY": ":99", "PATH": "/usr/bin:/bin"}
             subprocess.run(

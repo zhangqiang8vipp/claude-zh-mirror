@@ -115,7 +115,7 @@ export function createDesktopBridge({
       const child = spawnImpl(
         'wsl.exe',
         ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-clip-sse', 'claude-x99-control'],
-        { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env } },
+        { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
       child.unref?.()
@@ -131,7 +131,7 @@ export function createDesktopBridge({
       const child = spawnImpl(
         'wsl.exe',
         ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-vnc'],
-        { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env } },
+        { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
       child.unref?.()

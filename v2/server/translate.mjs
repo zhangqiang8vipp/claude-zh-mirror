@@ -20,6 +20,14 @@ Rules:
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
 const ASCII_WORD_RE = /[A-Za-z]{2,}/
+const AI_REFUSAL_EN_RE = /\b(?:i\s*(?:can(?:not|'t)|am\s+not\s+able\s+to|don't\s+have\s+the\s+ability\s+to)\s+(?:actually\s+)?(?:generate|create|render|export|produce|make)\b.{0,48}\b(?:video|videos|audio|image|images|file|files|mp4)|i(?:'m|\s+am)\s+(?:a|an)\s+(?:text[- ]based\s+)?(?:ai|language\s+model|llm)\b|as\s+an\s+ai\b|i\s+cannot\s+fulfill\s+this\s+request)/i
+const AI_REFUSAL_ZH_RE = /(?:我(?:是|只是)(?:一个)?\s*(?:AI|人工智能|文本模型|语言模型)|无法生成视频|不能生成视频|作为(?:一个)?\s*(?:AI|人工智能))/i
+
+function looksLikeAssistantReply(source, output) {
+  if (!source || !output) return false
+  if (AI_REFUSAL_ZH_RE.test(source)) return false
+  return AI_REFUSAL_EN_RE.test(output)
+}
 
 export function hasCJK(text) {
   return CJK_RE.test(text || '')
@@ -42,13 +50,26 @@ export class TranslationError extends Error {
 }
 
 export class Translator {
-  constructor({ configPath = path.join(ROOT_DIR, 'config.json'), fetchImpl = globalThis.fetch, timeoutMs = 25000, log = console } = {}) {
+  constructor({
+    configPath = path.join(ROOT_DIR, 'config.json'),
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 25000,
+    breakerThreshold = 2,
+    breakerCooldownMs = 45000,
+    now = () => Date.now(),
+    log = console,
+  } = {}) {
     this.configPath = configPath
     this.fetchImpl = fetchImpl
     this.timeoutMs = timeoutMs
+    this.breakerThreshold = Math.max(1, Number(breakerThreshold) || 2)
+    this.breakerCooldownMs = Math.max(0, Number(breakerCooldownMs) || 45000)
+    this.now = now
     this.log = log
     this.cache = new Map()
     this.cacheLimit = 160
+    this.inflight = new Map()
+    this.providerHealth = new Map()
     this.configCache = null
     this.configMtime = 0
   }
@@ -116,39 +137,71 @@ export class Translator {
     }
   }
 
-  async incoming(text) {
+  async incoming(text, options) {
     if (!shouldTranslateIncoming(text)) return { text, translated: false, skipped: true }
-    return this.translate('incoming', text)
+    return this.translate('incoming', text, options)
   }
 
-  async outgoing(text) {
+  async outgoing(text, options) {
     if (!requiresOutgoingTranslation(text)) return { text, translated: false, skipped: true }
-    return this.translate('outgoing', text)
+    return this.translate('outgoing', text, options)
   }
 
-  async translate(direction, text) {
-    const cached = this.getCached(direction, text)
-    if (cached) return { ...cached, cached: true }
+  _providerKey(provider) {
+    return `${provider.name || 'provider'}::${provider.baseUrl || ''}`
+  }
 
+  _recordProviderSuccess(provider) {
+    this.providerHealth.delete(this._providerKey(provider))
+  }
+
+  _recordProviderFailure(provider) {
+    const key = this._providerKey(provider)
+    const current = this.providerHealth.get(key) || { failures: 0, openUntil: 0 }
+    current.failures += 1
+    if (current.failures >= this.breakerThreshold && this.breakerCooldownMs > 0) {
+      current.openUntil = this.now() + this.breakerCooldownMs
+    }
+    this.providerHealth.set(key, current)
+  }
+
+  async _runTranslate(direction, text, signal) {
     const config = await this.readConfig()
     const providers = Array.isArray(config?.llmProviders) ? config.llmProviders : []
+    const configured = providers.filter((provider) => provider?.baseUrl && provider?.apiKey)
+    const currentTime = this.now()
+    const healthy = []
+    const cooling = []
+    for (const provider of configured) {
+      const state = this.providerHealth.get(this._providerKey(provider))
+      if (state && state.openUntil > currentTime) cooling.push(provider)
+      else healthy.push(provider)
+    }
+    // Probe cooling providers only if every healthy provider is absent or in cooldown so recovery never deadlocks.
+    const candidates = healthy.length > 0 ? healthy : cooling
     const failures = []
     const system = direction === 'outgoing' ? OUTGOING_SYSTEM : INCOMING_SYSTEM
 
-    for (const provider of providers) {
-      if (!provider?.baseUrl || !provider?.apiKey) continue
+    for (const provider of candidates) {
       const models = Array.isArray(provider.models) ? provider.models : []
       for (const modelEntry of models.slice(0, 2)) {
+        if (signal?.aborted) throw abortError()
         const model = typeof modelEntry === 'string' ? modelEntry : modelEntry?.id
         if (!model) continue
         try {
-          const output = await this.callProvider(provider, model, system, text, direction)
+          const output = await this.callProvider(provider, model, system, text, direction, { signal })
           const cleaned = cleanOutput(output)
           if (!cleaned) throw new Error('empty translation output')
+          if (direction === 'outgoing' && looksLikeAssistantReply(text, cleaned)) {
+            throw new Error('provider answered instead of translating')
+          }
+          this._recordProviderSuccess(provider)
           const result = { text: cleaned, translated: true, provider: provider.name || 'provider', model }
           this.setCached(direction, text, result)
           return result
         } catch (error) {
+          if (signal?.aborted || error?.name === 'AbortError') throw error
+          this._recordProviderFailure(provider)
           failures.push(`${provider.name || 'provider'}/${model}: ${error.message}`)
           this.log.warn?.(`[translate] ${provider.name}/${model} failed: ${error.message}`)
         }
@@ -158,11 +211,66 @@ export class Translator {
     throw new TranslationError('All translation providers failed', failures)
   }
 
-  async callProvider(provider, model, system, text, direction = 'incoming') {
+  async translate(direction, text, { signal } = {}) {
+    if (signal?.aborted) throw abortError()
+    const cached = this.getCached(direction, text)
+    if (cached) return { ...cached, cached: true }
+
+    const key = this.cacheKey(direction, text)
+    let entry = this.inflight.get(key)
+    if (!entry) {
+      const controller = new AbortController()
+      const promise = this._runTranslate(direction, text, controller.signal).finally(() => {
+        if (this.inflight.get(key) === entry) this.inflight.delete(key)
+      })
+      entry = { controller, waiters: 0, promise }
+      this.inflight.set(key, entry)
+    }
+
+    entry.waiters += 1
+    if (!signal) {
+      try {
+        return await entry.promise
+      } finally {
+        entry.waiters -= 1
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const release = () => {
+        if (settled) return false
+        settled = true
+        entry.waiters -= 1
+        signal.removeEventListener('abort', onAbort)
+        return true
+      }
+      const onAbort = () => {
+        if (!release()) return
+        // Cancel the shared HTTP call only once every waiter has aborted.
+        if (entry.waiters <= 0) entry.controller.abort()
+        reject(abortError())
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      entry.promise.then(
+        (value) => {
+          if (release()) resolve(value)
+        },
+        (error) => {
+          if (release()) reject(error)
+        },
+      )
+    })
+  }
+
+  async callProvider(provider, model, system, text, direction = 'incoming', { signal } = {}) {
     const baseUrl = String(provider.baseUrl).replace(/\/+$/, '')
     const url = `${baseUrl}/chat/completions`
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    const fetchSignal = signal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([controller.signal, signal])
+      : controller.signal
     try {
       const body = {
         model,
@@ -182,7 +290,7 @@ export class Translator {
           authorization: `Bearer ${provider.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: fetchSignal,
       })
       if (!response.ok) {
         const detail = await response.text().catch(() => '')
@@ -201,6 +309,12 @@ export class Translator {
   }
 }
 
+function abortError() {
+  const err = new Error('Translation aborted')
+  err.name = 'AbortError'
+  return err
+}
+
 function modelEntryReasoning(provider, modelId) {
   const entry = (provider.models || []).find((item) => (typeof item === 'string' ? item : item?.id) === modelId)
   return entry && typeof entry === 'object' ? entry.reasoningEffort || entry.reasoning_effort : undefined
@@ -208,7 +322,7 @@ function modelEntryReasoning(provider, modelId) {
 
 export function cleanOutput(value) {
   if (typeof value !== 'string') return ''
-  let text = value.trim()
+  let text = value.replace(/<\/?user_message>/gi, '').trim()
   // Some providers wrap the answer in a fenced block; unwrap only when it is exactly one fence.
   const fenced = text.match(/^```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```$/)
   if (fenced) text = fenced[1].trim()
@@ -292,47 +406,262 @@ export function isCompatibleTranslatedTable(source, translated) {
 }
 
 /**
- * Translate a completed assistant message paragraph by paragraph, in order.
+ * Translate a completed assistant message in source order using bounded concurrency.
  * Code blocks are preserved verbatim. Untranslated/failed segments keep the original English so
  * progress snapshots never lose content; the final snapshot is fully reassembled in source order.
  */
-export async function translateMarkdownSegments(text, translator, { onProgress } = {}) {
+export async function translateMarkdownSegments(text, translator, { onProgress, concurrency = 3, signal } = {}) {
   const segments = splitMarkdownSegments(text).map((segment) => ({ ...segment, text: segment.text }))
-  let assembled = joinMarkdownSegments(segments)
-  let attempted = 0
+  const targets = []
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]
+    if ((segment.kind === 'text' || segment.kind === 'table') && shouldTranslateIncoming(segment.text)) {
+      targets.push(i)
+    }
+  }
+  const attempted = targets.length
   let succeeded = 0
   const failures = []
   const report = () => {
-    if (typeof onProgress === 'function') onProgress(assembled)
+    if (signal?.aborted) return
+    if (typeof onProgress === 'function') onProgress(joinMarkdownSegments(segments))
   }
 
-  for (const segment of segments) {
-    if (segment.kind !== 'text' && segment.kind !== 'table') continue
-    if (!shouldTranslateIncoming(segment.text)) continue
-    attempted += 1
-    try {
-      const result = await translator.incoming(segment.text)
-      if (!result?.translated || !result.text) {
-        failures.push('empty translation')
-      } else if (segment.kind === 'table' && !isCompatibleTranslatedTable(segment.text, result.text)) {
-        failures.push('table structure changed')
-      } else {
-        segment.text = result.text
-        succeeded += 1
+  let cursor = 0
+  const workerCount = Math.max(1, Math.min(Number(concurrency) || 3, Math.max(1, attempted)))
+  const runWorker = async () => {
+    while (cursor < targets.length) {
+      if (signal?.aborted) return
+      const segIndex = targets[cursor]
+      cursor += 1
+      const segment = segments[segIndex]
+      const sourceText = segment.text
+      try {
+        const result = signal ? await translator.incoming(sourceText, { signal }) : await translator.incoming(sourceText)
+        if (signal?.aborted) return
+        if (!result?.translated || !result.text) {
+          failures.push('empty translation')
+        } else if (segment.kind === 'table' && !isCompatibleTranslatedTable(sourceText, result.text)) {
+          failures.push('table structure changed')
+        } else {
+          segment.text = result.text
+          succeeded += 1
+        }
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') return
+        failures.push(error instanceof TranslationError ? (error.details || []).slice(0, 1).join('; ') || error.message : error?.message || String(error))
       }
-    } catch (error) {
-      failures.push(error instanceof TranslationError ? (error.details || []).slice(0, 1).join('; ') || error.message : error?.message || String(error))
+      report()
     }
-    assembled = joinMarkdownSegments(segments)
-    report()
   }
 
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+
+  const assembled = joinMarkdownSegments(segments)
   return {
     text: succeeded > 0 ? assembled : null,
     attempted,
     succeeded,
     failed: failures.length,
     failures,
+  }
+}
+
+function hasUnclosedCodeFence(text) {
+  let openMarker = null
+  let openLength = 0
+  for (const line of String(text || '').split('\n')) {
+    const match = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/)
+    if (!match) continue
+    const marker = match[1][0]
+    const length = match[1].length
+    const rest = match[2] || ''
+    if (!openMarker) {
+      openMarker = marker
+      openLength = length
+    } else if (marker === openMarker && length >= openLength && rest.trim() === '') {
+      openMarker = null
+      openLength = 0
+    }
+  }
+  return Boolean(openMarker)
+}
+
+/**
+ * Incremental, bounded-concurrency streaming Markdown translator.
+ * As soon as a paragraph or closed code fence stabilizes, its translatable segments are queued
+ * into a worker pool while upstream generation continues. Call flushPending() on pauses such as
+ * tool invocation boundaries so the last prose block translates while tools run. Already-translated
+ * slices are reused verbatim during finalize() so no segment is ever translated twice.
+ */
+export function createIncrementalMarkdownTranslator(translator, { onProgress, concurrency = 3 } = {}) {
+  const maxWorkers = Math.max(1, Number(concurrency) || 3)
+  const abortController = new AbortController()
+  let stableCursor = 0
+  let stableSource = ''
+  let latestSource = ''
+  let aborted = false
+  let finalized = false
+  let inFlight = 0
+  let attempted = 0
+  let succeeded = 0
+  const failures = []
+  const stableSlices = []
+  const queue = []
+  const idleWaiters = []
+
+  const resolveIdle = () => {
+    if (inFlight === 0 && queue.length === 0) {
+      const waiters = idleWaiters.splice(0, idleWaiters.length)
+      for (const resolve of waiters) resolve()
+    }
+  }
+
+  const renderStable = () =>
+    stableSlices
+      .map((slice) => {
+        const joined = joinMarkdownSegments(slice.segments)
+        return slice.endsWithNewline ? `${joined}\n` : joined
+      })
+      .join('')
+
+  const assemble = () => {
+    const stableText = renderStable()
+    const tail = latestSource.slice(stableCursor)
+    if (!stableText) return tail
+    if (!tail) return stableText
+    return `${stableText}${tail}`
+  }
+
+  const emitProgress = () => {
+    if (aborted || typeof onProgress !== 'function') return
+    if (succeeded <= 0 && !finalized) return
+    onProgress(assemble())
+  }
+
+  const pump = () => {
+    while (!aborted && inFlight < maxWorkers && queue.length > 0) {
+      const job = queue.shift()
+      inFlight += 1
+      ;(async () => {
+        try {
+          const result = await translator.incoming(job.sourceText, { signal: abortController.signal })
+          if (aborted) return
+          if (!result?.translated || !result.text) {
+            failures.push('empty translation')
+          } else if (job.kind === 'table' && !isCompatibleTranslatedTable(job.sourceText, result.text)) {
+            failures.push('table structure changed')
+          } else {
+            job.segment.text = result.text
+            succeeded += 1
+          }
+        } catch (error) {
+          if (!aborted && error?.name !== 'AbortError') {
+            failures.push(
+              error instanceof TranslationError ? (error.details || []).slice(0, 1).join('; ') || error.message : error?.message || String(error),
+            )
+          }
+        } finally {
+          inFlight -= 1
+          if (!aborted) emitProgress()
+          pump()
+          resolveIdle()
+        }
+      })()
+    }
+  }
+
+  // Keep each ingested slice's own trailing-newline bit so arbitrary mixes of feed()/flushPending()/finalize() stay lossless.
+  const ingestSlice = (rawSlice) => {
+    if (!rawSlice) return
+    const endsWithNewline = rawSlice.endsWith('\n')
+    const body = endsWithNewline ? rawSlice.slice(0, -1) : rawSlice
+    const parts = body ? splitMarkdownSegments(body) : []
+    const segments = []
+    for (const part of parts) {
+      const segment = { kind: part.kind, text: part.text }
+      segments.push(segment)
+      if ((part.kind === 'text' || part.kind === 'table') && shouldTranslateIncoming(part.text)) {
+        attempted += 1
+        queue.push({ segment, kind: part.kind, sourceText: part.text })
+      }
+    }
+    stableSlices.push({ segments, endsWithNewline })
+    pump()
+  }
+
+  return {
+    feed(fullText) {
+      if (aborted || finalized) return
+      const source = typeof fullText === 'string' ? fullText : ''
+      latestSource = source
+      const next = takeStableMarkdownChunk(source, stableCursor)
+      if (!next) return
+      stableCursor = next.nextCursor
+      stableSource += next.chunk
+      ingestSlice(next.chunk)
+    },
+    flushPending(fullText) {
+      if (aborted || finalized) return false
+      const source = typeof fullText === 'string' ? fullText : latestSource
+      latestSource = source
+      if (stableSource && !source.startsWith(stableSource)) return false
+      const pending = source.slice(stableCursor)
+      if (!pending || !pending.trim()) return false
+      if (hasUnclosedCodeFence(pending)) return false
+      stableCursor = source.length
+      stableSource = source
+      ingestSlice(pending)
+      return true
+    },
+    async finalize(fullText) {
+      if (aborted) return { text: null, aborted: true, attempted, succeeded, failed: failures.length, failures }
+      finalized = true
+      const source = typeof fullText === 'string' ? fullText : latestSource
+      latestSource = source
+      // If upstream rewrote text before stableCursor, abort stale requests and re-translate cleanly.
+      if (stableSource && !source.startsWith(stableSource)) {
+        aborted = true
+        queue.length = 0
+        abortController.abort()
+        resolveIdle()
+        return translateMarkdownSegments(source, translator, { onProgress, concurrency: maxWorkers })
+      }
+      if (source.length > stableCursor) {
+        const remaining = source.slice(stableCursor)
+        stableCursor = source.length
+        stableSource = source
+        ingestSlice(remaining)
+      }
+      if (inFlight > 0 || queue.length > 0) {
+        await new Promise((resolve) => {
+          idleWaiters.push(resolve)
+          pump()
+          resolveIdle()
+        })
+      }
+      const assembled = renderStable()
+      return {
+        text: succeeded > 0 ? assembled : null,
+        attempted,
+        succeeded,
+        failed: failures.length,
+        failures,
+      }
+    },
+    abort() {
+      if (aborted) return
+      aborted = true
+      queue.length = 0
+      abortController.abort()
+      resolveIdle()
+    },
+    hasSucceeded() {
+      return succeeded > 0
+    },
+    isAborted() {
+      return aborted
+    },
   }
 }
 

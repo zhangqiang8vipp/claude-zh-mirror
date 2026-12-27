@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { query, prewarm as sdkPrewarm } from '@anthropic-ai/claude-agent-sdk'
 import {
   ClaudeBridge as LegacyClaudeBridge,
   buildWslArgs,
@@ -11,11 +11,98 @@ export const CLAUDE_SDK_CHANNEL = 'claude-agent-sdk'
 export const CLAUDE_SDK_PROTOCOL = 'claude-agent-sdk+custom-wsl-spawn'
 
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+const VALID_PRIORITIES = new Set(['now', 'next', 'later'])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function createAsyncPushQueue() {
+  const buffer = []
+  const waiters = []
+  let closed = false
+  return {
+    push(item) {
+      if (closed) return false
+      if (waiters.length > 0) waiters.shift()({ value: item, done: false })
+      else buffer.push(item)
+      return true
+    },
+    close() {
+      if (closed) return
+      closed = true
+      while (waiters.length > 0) waiters.shift()({ value: undefined, done: true })
+    },
+    get closed() {
+      return closed
+    },
+    get pending() {
+      return buffer.length
+    },
+    [Symbol.asyncIterator]() {
+      return {
+        next() {
+          if (buffer.length > 0) return Promise.resolve({ value: buffer.shift(), done: false })
+          if (closed) return Promise.resolve({ value: undefined, done: true })
+          return new Promise((resolve) => waiters.push(resolve))
+        },
+      }
+    },
+  }
+}
 
 export function isUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value.trim())
 }
+
+const MAX_IGNORED_EMPTY_RESULTS = 2
+const SYNTHETIC_EMPTY_MAX_DURATION_MS = 2000
+
+/** 识别恢复会话时由后台任务回放产生的系统通知（不代表用户本轮结束）。 */
+function isTaskNotificationMessage(message) {
+  if (!message || typeof message !== 'object') return false
+  if (message.type === 'system' && message.subtype === 'task_notification') return true
+  if (message.type === 'user') {
+    const content = message.message?.content
+    if (typeof content === 'string' && content.includes('<task-notification>')) return true
+    if (Array.isArray(content)) {
+      return content.some((block) => typeof block?.text === 'string' && block.text.includes('<task-notification>'))
+    }
+  }
+  return false
+}
+
+/** 返回 result 是否归属当前 user_message_uuid；无回显字段时返回 null。 */
+function resultMatchesUuid(message, currentUuid) {
+  const ids = []
+  if (typeof message?.user_message_uuid === 'string' && message.user_message_uuid.trim()) {
+    ids.push(message.user_message_uuid.trim())
+  }
+  if (Array.isArray(message?.user_message_uuids)) {
+    for (const id of message.user_message_uuids) {
+      if (typeof id === 'string' && id.trim()) ids.push(id.trim())
+    }
+  }
+  if (ids.length === 0) return null
+  return ids.includes(currentUuid)
+}
+
+function shouldIgnoreEmptyResultBoundary({ message, parser, matchedUuid, sawTaskNotification, ignoredEmptyResults }) {
+  if (ignoredEmptyResults >= MAX_IGNORED_EMPTY_RESULTS) return false
+  if (message?.subtype !== 'success' || message?.is_error) return false
+  if (parser.sawText || parser.tools.length > 0 || String(message?.result || '').trim()) return false
+  if (matchedUuid === false) return true
+  if (matchedUuid === null && sawTaskNotification) {
+    return typeof message.duration_ms !== 'number' || message.duration_ms < SYNTHETIC_EMPTY_MAX_DURATION_MS
+  }
+  return false
+}
+
+function buildUserContent(prompt, contentBlocks) {
+  const text = String(prompt ?? '')
+  if (!Array.isArray(contentBlocks) || contentBlocks.length === 0) return text
+  const blocks = [...contentBlocks]
+  if (text.trim()) blocks.push({ type: 'text', text })
+  return blocks
+}
+
 const VALID_SDK_PERMISSION_MODES = new Set(['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'])
 
 /** Read-only Query inspection methods exposed through the SDK console. */
@@ -56,6 +143,8 @@ export const SDK_CONTROL_METHODS = new Set([
   'toggleMcpServer',
   'readMcpResource',
   'setMcpServers',
+  'stopTask',
+  'backgroundTasks',
 ])
 
 /** The workbench exposes "manual"; the SDK's permission mode name for manual approval is "default". */
@@ -76,7 +165,9 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     this.channel = CLAUDE_SDK_CHANNEL
     this.protocol = CLAUDE_SDK_PROTOCOL
     this.sdkQueryImpl = options.sdkQueryImpl || query
+    this.sdkPrewarmImpl = options.sdkPrewarmImpl || sdkPrewarm
     this.hostCwd = options.hostCwd || process.cwd()
+    this._spare = null
   }
 
   _spawnFor({ cwd, abortController, registerChild }) {
@@ -127,6 +218,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
    */
   runTurn({
     prompt,
+    contentBlocks = null,
     messageId,
     cwd = '/home/claude',
     model = '',
@@ -140,17 +232,17 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     sdk = {},
     onEvent = () => {},
     onStderr = () => {},
+    onTurnBoundary = null,
   }) {
-    const parser = new ClaudeTurnParser({ messageId })
-    const promptUuid = isUuid(userMessageUuid) ? userMessageUuid : crypto.randomUUID()
-    const promptStream = (async function* () {
-      yield {
-        type: 'user',
-        message: { role: 'user', content: String(prompt ?? '') },
-        parent_tool_use_id: null,
-        uuid: promptUuid,
-      }
-    })()
+    let parser = new ClaudeTurnParser({ messageId })
+    let currentUuid = isUuid(userMessageUuid) ? userMessageUuid : crypto.randomUUID()
+    const inputQueue = createAsyncPushQueue()
+    inputQueue.push({
+      type: 'user',
+      message: { role: 'user', content: buildUserContent(prompt, contentBlocks) },
+      parent_tool_use_id: null,
+      uuid: currentUuid,
+    })
     const abortController = new AbortController()
     const effectiveEffort = VALID_EFFORTS.has(effort) ? effort : 'high'
     const sdkPermissionMode = mapSdkPermissionMode(permissionMode)
@@ -159,7 +251,10 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
     let cancelled = false
     let stderr = ''
     let failure = null
+    let capabilities = []
+    let lastSessionId = resumeSessionId || sessionId || null
     const pendingPermissions = new Map()
+    const pendingElicitations = new Map()
 
     const emit = (events) => {
       for (const event of events) onEvent(event)
@@ -317,8 +412,57 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         },
       }),
     }
+    const onElicitation = async (request, options = {}) => {
+      if (!interactivePermissions || extras.permissionPrompts === 'none') {
+        return { action: 'decline' }
+      }
+      const requestId = crypto.randomUUID()
+      const payload = {
+        requestId,
+        serverName: request?.serverName || 'mcp',
+        message: request?.message || '',
+        mode: request?.mode === 'url' ? 'url' : 'form',
+        url: request?.url || null,
+        elicitationId: request?.elicitationId || null,
+        requestedSchema: request?.requestedSchema || null,
+        title: request?.title || null,
+        displayName: request?.displayName || null,
+        description: request?.description || null,
+        createdAt: Date.now(),
+      }
+      return new Promise((resolve) => {
+        const entry = { requestId, resolve, settled: false }
+        pendingElicitations.set(requestId, entry)
+        const onAbort = () => {
+          if (entry.settled) return
+          entry.settled = true
+          pendingElicitations.delete(requestId)
+          resolve({ action: 'cancel' })
+          emit([{ type: 'elicitation.resolved', messageId: parser.messageId, requestId, action: 'cancel' }])
+        }
+        if (options?.signal?.aborted) onAbort()
+        else options?.signal?.addEventListener('abort', onAbort, { once: true })
+        emit([{ type: 'elicitation.request', messageId: parser.messageId, ...payload }])
+      })
+    }
+
+    const resolveElicitation = (requestId, decision = {}) => {
+      const entry = pendingElicitations.get(requestId)
+      if (!entry || entry.settled) return null
+      entry.settled = true
+      pendingElicitations.delete(requestId)
+      const action = decision.action === 'accept' ? 'accept' : decision.action === 'cancel' ? 'cancel' : 'decline'
+      const result = action === 'accept' && decision.content && typeof decision.content === 'object'
+        ? { action, content: decision.content }
+        : { action }
+      entry.resolve(result)
+      emit([{ type: 'elicitation.resolved', messageId: parser.messageId, requestId, action }])
+      return result
+    }
+
     if (interactivePermissions && sdkOptions.permissionPrompts !== 'none') {
       sdkOptions.canUseTool = canUseTool
+      sdkOptions.onElicitation = onElicitation
     } else if (!interactivePermissions && !sdkOptions.permissionPrompts) {
       sdkOptions.permissionPrompts = 'none'
     }
@@ -328,19 +472,82 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
 
     let iterable = null
     try {
-      iterable = this.sdkQueryImpl({ prompt: promptStream, options: sdkOptions })
+      iterable = this.sdkQueryImpl({ prompt: inputQueue, options: sdkOptions })
       queryRef = iterable
     } catch (error) {
+      inputQueue.close()
       failure = error
       stderr += `${stderr ? '\n' : ''}${error.message || String(error)}`
     }
 
     const done = (async () => {
+      let lastCompletedMessage = null
+      let sawTaskNotification = false
+      let ignoredEmptyResults = 0
       if (iterable) {
         try {
           for await (const message of iterable) {
+            if (message?.type === 'system' && message?.subtype === 'init') {
+              if (Array.isArray(message.capabilities)) capabilities = message.capabilities
+              if (message.session_id) lastSessionId = message.session_id
+            }
+            if (isTaskNotificationMessage(message)) sawTaskNotification = true
+            if (message?.type === 'result') {
+              const matchedUuid = resultMatchesUuid(message, currentUuid)
+              const emptyResult = !parser.sawText && !String(message.result || '').trim()
+              if (
+                !cancelled &&
+                !inputQueue.closed &&
+                shouldIgnoreEmptyResultBoundary({ message, parser, matchedUuid, sawTaskNotification, ignoredEmptyResults })
+              ) {
+                ignoredEmptyResults += 1
+                sawTaskNotification = false
+                if (message.session_id) lastSessionId = message.session_id
+                parser = new ClaudeTurnParser({ messageId: parser.messageId })
+                parser.sessionId = lastSessionId
+                onStderr(
+                  `[workbench] ignored empty synthetic result boundary (subtype=${message.subtype || '-'}, durationMs=${message.duration_ms ?? '-'}, matchedUuid=${matchedUuid}, count=${ignoredEmptyResults})\n`,
+                )
+                continue
+              }
+              if (emptyResult) {
+                onStderr(
+                  `[workbench] empty result boundary (subtype=${message.subtype || '-'}, isError=${Boolean(message.is_error)}, durationMs=${message.duration_ms ?? '-'}, numTurns=${message.num_turns ?? '-'}, matchedUuid=${matchedUuid}, sawTaskNotif=${sawTaskNotification}, resumeReason=${message.resume_reason || '-'})\n`,
+                )
+              }
+            }
             const events = parser.feed(message)
             if (events.length) emit(events)
+            if (message?.type === 'result') {
+              lastSessionId = parser.sessionId || lastSessionId
+              if (typeof onTurnBoundary !== 'function') {
+                inputQueue.close()
+                continue
+              }
+              const turnEvents = parser.finish({ exitCode: 0, stderr })
+              emit(turnEvents)
+              lastCompletedMessage = turnEvents.find((event) => event.type === 'assistant.completed')?.message
+                || parser.toMessage({ exitCode: 0, stderr })
+              const nextTurn = await onTurnBoundary({
+                message: lastCompletedMessage,
+                sessionId: lastSessionId,
+                userMessageUuid: currentUuid,
+                result: message,
+                userMessageUuids: Array.isArray(message.user_message_uuids) ? message.user_message_uuids : [],
+                queuedTurnCount: typeof message.queued_turn_count === 'number' ? message.queued_turn_count : 0,
+                capabilities: [...capabilities],
+              })
+              if (nextTurn && nextTurn.messageId && !cancelled && !inputQueue.closed) {
+                currentUuid = isUuid(nextTurn.userMessageUuid) ? nextTurn.userMessageUuid : currentUuid
+                parser = new ClaudeTurnParser({ messageId: nextTurn.messageId })
+                parser.sessionId = lastSessionId
+                sawTaskNotification = false
+                ignoredEmptyResults = 0
+                lastCompletedMessage = null
+              } else {
+                inputQueue.close()
+              }
+            }
           }
         } catch (error) {
           if (!cancelled) {
@@ -349,6 +556,7 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
           }
         }
       }
+      inputQueue.close()
 
       for (const entry of pendingPermissions.values()) {
         if (!entry.settled) {
@@ -357,39 +565,84 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         }
       }
       pendingPermissions.clear()
-
-      // Finish the parser and emit the final assistant.completed message.
-      const exitCode = cancelled ? 143 : failure ? 1 : 0
-      const finalEvents = parser.finish({ exitCode, stderr })
-      if (cancelled) {
-        for (const event of finalEvents) {
-          if (event.type === 'assistant.completed') {
-            event.message.status = 'cancelled'
-            event.message.error = null
-            event.message.translationStatus = 'skipped'
-            event.message.updatedAt = parser.now()
-          }
-        }
-      } else if (failure) {
-        const fallbackError = failure.message || String(failure) || stderrTail(stderr) || 'Claude Agent SDK failed.'
-        for (const event of finalEvents) {
-          if (event.type === 'assistant.completed' && event.message.status === 'error' && !event.message.error) {
-            event.message.error = fallbackError
-          }
+      for (const entry of pendingElicitations.values()) {
+        if (!entry.settled) {
+          entry.settled = true
+          entry.resolve({ action: 'cancel' })
         }
       }
-      emit(finalEvents)
-      const finalMessage = finalEvents.find((event) => event.type === 'assistant.completed')?.message
-        || parser.toMessage({ exitCode, stderr })
+      pendingElicitations.clear()
+
+      // Finish any in-progress turn parser (if the stream ended without a final result boundary).
+      const exitCode = cancelled ? 143 : failure ? 1 : 0
+      let finalMessage = lastCompletedMessage
+      if (!parser.finished) {
+        const finalEvents = parser.finish({ exitCode, stderr })
+        if (cancelled) {
+          for (const event of finalEvents) {
+            if (event.type === 'assistant.completed') {
+              event.message.status = 'cancelled'
+              event.message.error = null
+              event.message.translationStatus = 'skipped'
+              event.message.updatedAt = parser.now()
+            }
+          }
+        } else if (failure) {
+          const fallbackError = failure.message || String(failure) || stderrTail(stderr) || 'Claude Agent SDK failed.'
+          for (const event of finalEvents) {
+            if (event.type === 'assistant.completed' && event.message.status === 'error' && !event.message.error) {
+              event.message.error = fallbackError
+            }
+          }
+        }
+        emit(finalEvents)
+        finalMessage = finalEvents.find((event) => event.type === 'assistant.completed')?.message
+          || parser.toMessage({ exitCode, stderr })
+      }
       return {
         exitCode,
         stderr,
         message: finalMessage,
         cancelled,
-        sessionId: parser.sessionId,
-        userMessageUuid: promptUuid,
+        sessionId: parser.sessionId || lastSessionId,
+        userMessageUuid: currentUuid,
+        capabilities: [...capabilities],
       }
     })()
+
+    const pushMessage = ({ prompt: nextPrompt, contentBlocks: nextBlocks = null, userMessageUuid: nextUuid, priority = 'next' } = {}) => {
+      if (cancelled || inputQueue.closed) {
+        return { ok: false, reason: cancelled ? 'cancelled' : 'closed' }
+      }
+      const validPriority = VALID_PRIORITIES.has(priority) ? priority : 'next'
+      const uuid = isUuid(nextUuid) ? nextUuid : crypto.randomUUID()
+      const accepted = inputQueue.push({
+        type: 'user',
+        message: { role: 'user', content: buildUserContent(nextPrompt, nextBlocks) },
+        parent_tool_use_id: null,
+        uuid,
+        priority: validPriority,
+      })
+      return accepted ? { ok: true, userMessageUuid: uuid, priority: validPriority } : { ok: false, reason: 'closed' }
+    }
+
+    const interrupt = async () => {
+      if (!queryRef || typeof queryRef.interrupt !== 'function') {
+        return { ok: false, supported: false, receipt: null }
+      }
+      try {
+        const receipt = await queryRef.interrupt()
+        return {
+          ok: true,
+          supported: true,
+          receipt: receipt ?? null,
+          supportsReceipt: capabilities.includes('interrupt_receipt_v1'),
+          supportsCancelQueued: capabilities.includes('interrupt_cancel_queued_v1'),
+        }
+      } catch (error) {
+        return { ok: false, supported: true, error: error?.message || String(error), receipt: null }
+      }
+    }
 
     const control = async (action, args = []) => {
       if (!SDK_CONTROL_METHODS.has(action)) throw new Error(`Unsupported SDK control method: ${action}`)
@@ -410,10 +663,17 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
       },
       done,
       control,
+      pushMessage,
+      interrupt,
+      closeInput: () => inputQueue.close(),
+      getCapabilities: () => [...capabilities],
       resolvePermission,
+      resolveElicitation,
       pendingPermissions,
+      pendingElicitations,
       cancel: () => {
         cancelled = true
+        inputQueue.close()
         for (const entry of pendingPermissions.values()) {
           if (!entry.settled) {
             entry.settled = true
@@ -421,6 +681,13 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
           }
         }
         pendingPermissions.clear()
+        for (const entry of pendingElicitations.values()) {
+          if (!entry.settled) {
+            entry.settled = true
+            entry.resolve({ action: 'cancel' })
+          }
+        }
+        pendingElicitations.clear()
         try {
           abortController.abort()
         } catch {
@@ -567,6 +834,59 @@ export class ClaudeSdkBridge extends LegacyClaudeBridge {
         return q.rewindFiles(userMessageUuid, { dryRun: true })
       },
     )
+  }
+
+  /**
+   * Prewarm a spare WSL Claude process using the official SDK `prewarm()` API so the next
+   * turn skips cold startup latency. Only one spare slot is kept and disposed on close().
+   */
+  async prewarm({ cwd = '/home/claude', sdk = {}, initializeTimeoutMs = 30_000 } = {}) {
+    if (typeof this.sdkPrewarmImpl !== 'function') {
+      return { ok: false, supported: false, reason: 'SDK prewarm() is unavailable in this runtime.' }
+    }
+    await this.disposeSpare()
+    let registeredChild = null
+    const abortController = new AbortController()
+    const extras = buildSdkQueryExtras(sdk, { log: this.log })
+    const options = {
+      ...extras.options,
+      cwd: this.hostCwd,
+      abortController,
+      spawnClaudeCodeProcess: this._spawnFor({
+        cwd,
+        abortController,
+        registerChild: (child) => {
+          registeredChild = child
+        },
+      }),
+    }
+    const spare = await this.sdkPrewarmImpl({ options, initializeTimeoutMs })
+    this._spare = { spare, child: registeredChild, abortController, cwd, at: Date.now() }
+    return { ok: true, supported: true, warmedAt: this._spare.at, cwd }
+  }
+
+  async disposeSpare() {
+    const entry = this._spare
+    this._spare = null
+    if (!entry) return false
+    try {
+      await entry.spare?.[Symbol.asyncDispose]?.()
+    } catch {
+      // ignore disposal errors
+    }
+    try {
+      entry.abortController?.abort()
+    } catch {
+      // ignore
+    }
+    if (entry.child) {
+      try {
+        this.killTree(entry.child)
+      } catch {
+        // ignore
+      }
+    }
+    return true
   }
 }
 

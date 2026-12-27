@@ -203,11 +203,31 @@ export class ClaudeSessionManager {
    * Remove any exact-UUID artifacts inside WSL as a verified fallback.
    */
   async _removeSessionArtifactsInWsl(sessionId) {
-    const base = '/home/claude/.claude/projects/*'
-    const removeCmd = `rm -rf ${base}/${sessionId} ${base}/${sessionId}.jsonl ${base}/${sessionId}.*.jsonl ${base}/${sessionId}.superseded-*`
-    await execFileAsync('wsl.exe', ['-d', this.distro, '--', 'bash', '-lc', removeCmd], { timeout: 15_000, windowsHide: true })
-    const checkCmd = `find /home/claude/.claude/projects -maxdepth 2 \\( -name '${sessionId}' -o -name '${sessionId}.*' \\) -print`
-    const check = await execFileAsync('wsl.exe', ['-d', this.distro, '--', 'bash', '-lc', checkCmd], { timeout: 15_000, windowsHide: true })
+    const safeId = requireUuid(sessionId)
+    const findMatchArgs = [
+      '/home/claude/.claude/projects',
+      '-mindepth',
+      '2',
+      '-maxdepth',
+      '2',
+      '(',
+      '-name',
+      safeId,
+      '-o',
+      '-name',
+      `${safeId}.*`,
+      ')',
+    ]
+    await execFileAsync(
+      'wsl.exe',
+      ['-d', this.distro, '--exec', 'find', ...findMatchArgs, '-prune', '-exec', 'rm', '-rf', '--', '{}', '+'],
+      { timeout: 15_000, windowsHide: true },
+    )
+    const check = await execFileAsync(
+      'wsl.exe',
+      ['-d', this.distro, '--exec', 'find', ...findMatchArgs, '-print'],
+      { timeout: 15_000, windowsHide: true },
+    )
     return !String(check.stdout || '').trim()
   }
 
@@ -273,6 +293,45 @@ export class ClaudeSessionManager {
     if (safeDir) options.dir = safeDir
     await this._call('tagSession', { sessionId: id, tag: cleanTag(tag), options })
     return { tagged: true, sessionId: id }
+  }
+
+  async listSubagents(sessionId, { dir } = {}) {
+    const id = requireUuid(sessionId)
+    const options = {}
+    const safeDir = cleanDir(dir)
+    if (safeDir) options.dir = safeDir
+    const agents = await this._call('listSubagents', { sessionId: id, options })
+    return Array.isArray(agents) ? agents : []
+  }
+
+  async getSubagentMessages(sessionId, agentId, { dir, limit = 120, offset = 0 } = {}) {
+    const id = requireUuid(sessionId)
+    const cleanAgent = String(agentId || '').trim()
+    if (!cleanAgent || cleanAgent.length > 160 || /[\\/\0]/.test(cleanAgent)) {
+      throw badRequest('agentId 无效')
+    }
+    const options = {
+      limit: cleanInt(limit, 120, 1, 500),
+      offset: cleanInt(offset, 0, 0, 100_000),
+    }
+    const safeDir = cleanDir(dir)
+    if (safeDir) options.dir = safeDir
+    const messages = await this._call('getSubagentMessages', { sessionId: id, agentId: cleanAgent, options })
+    return Array.isArray(messages) ? messages : []
+  }
+
+  async resolveSettings({ cwd, settingSources } = {}) {
+    const options = {}
+    const safeDir = cleanDir(cwd)
+    if (safeDir) options.cwd = safeDir
+    if (Array.isArray(settingSources)) options.settingSources = settingSources.filter((s) => typeof s === 'string')
+    return this._call('resolveSettings', { options })
+  }
+
+  async matchDeniedModels(models, deniedModels) {
+    const list = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : []
+    const denied = Array.isArray(deniedModels) ? deniedModels.filter((m) => typeof m === 'string' && m.trim()) : undefined
+    return this._call('matchDeniedModels', { models: list, deniedModels: denied })
   }
 
   async readUsageStats({ recent = false, entrypoint, excludeInternal } = {}) {

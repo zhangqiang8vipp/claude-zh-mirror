@@ -3209,8 +3209,12 @@ button:disabled {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
+  display: flex;
+  flex-direction: column;
   width: 332px;
   max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
   padding: 7px;
   border-radius: 16px;
   border: 1px solid var(--border-strong);
@@ -3229,6 +3233,7 @@ button:disabled {
 }
 .picker-head {
   display: flex;
+  flex: 0 0 auto;
   align-items: baseline;
   justify-content: space-between;
   padding: 5px 8px 7px;
@@ -3246,6 +3251,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1 1 auto;
+  min-height: 80px;
   max-height: 310px;
   overflow-y: auto;
 }
@@ -10022,17 +10029,25 @@ body.is-resizing-panels iframe {
 .composer-toolbar {
   flex-wrap: nowrap;
   gap: 6px;
+  overflow: visible;
 }
 
 .composer-tools-left {
   flex: 1 1 auto;
-  overflow: hidden;
+  min-width: 0;
+  overflow: visible;
 }
 
 .composer-tools-right {
   flex: 0 1 auto;
-  max-width: 72%;
-  overflow: hidden;
+  min-width: 0;
+  overflow: visible;
+}
+
+.composer-tools-left .picker-anchor,
+.composer-tools-right .picker-anchor {
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .composer-tools-left .tool-pill,
@@ -10044,6 +10059,8 @@ body.is-resizing-panels iframe {
 .composer-tools-left .tool-pill-label,
 .composer-tools-right .tool-pill-label {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @container (max-width: 580px) {

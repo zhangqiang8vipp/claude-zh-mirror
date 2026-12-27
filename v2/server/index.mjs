@@ -29,7 +29,7 @@ import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from
 import { createDesktopBridge } from './desktop-bridge.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.1'
+const V2_VERSION = '2.0.2'
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1465,6 +1465,10 @@ export async function createWorkbenchServer({
       if (action === 'stop') {
         desktopImpl.stopWslServices?.()
         status = await waitStatus((s) => !s.vncOk && !s.sseOk && !s.controlOk, 6000)
+        // Reclaim legacy server.js + clip-watch.exe when the desktop stack is turned off;
+        // future desktop / env-check / browser actions restart it lazily on demand.
+        desktopImpl.stop?.({ stopDesktop: false })
+        status = { ...status, ready: false }
       } else {
         // Starting desktop services from CLI works without mounting DesktopWorkspace first:
         // make sure the legacy bridge process is available before polling its readiness.

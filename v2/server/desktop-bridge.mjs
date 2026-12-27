@@ -140,16 +140,36 @@ export function createDesktopBridge({
     }
   }
 
-  /** Stop the desktop channel started on demand: legacy Node bridge + WSL VNC/clipboard/control units. */
-  function stop({ stopDesktop = true } = {}) {
-    if (legacyChild && !legacyChild.killed) {
+  function stopLegacyProcess() {
+    const child = legacyChild
+    legacyChild = null
+    if (!child || child.killed) return
+    if (process.platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+      // Kill the full process tree on Windows so clip-watch.exe and the WSL keepalive do not stay orphaned.
       try {
-        legacyChild.kill()
+        const killer = spawnImpl('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        killer.on?.('error', () => {
+          try { child.kill() } catch { /* ignore */ }
+        })
+        killer.unref?.()
+        return
       } catch {
-        // ignore
+        // Fallback below if taskkill fails.
       }
     }
-    legacyChild = null
+    try {
+      child.kill()
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Stop the desktop channel started on demand: legacy Node bridge + WSL VNC/clipboard/control units. */
+  function stop({ stopDesktop = true } = {}) {
+    stopLegacyProcess()
     if (stopDesktop) stopWslServices()
   }
 

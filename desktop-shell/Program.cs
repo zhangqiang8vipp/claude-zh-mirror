@@ -337,11 +337,67 @@ class MainForm : Form
         return false;
     }
 
+    private static string ResolveNodeExecutable()
+    {
+        // Bypass mise shims directly so we do not spawn extra mise.exe + conhost.exe wrapper processes.
+        string? miseData = Environment.GetEnvironmentVariable("MISE_DATA_DIR");
+        string[] candidateRoots = string.IsNullOrWhiteSpace(miseData)
+            ? new[] { @"D:\dev\mise\data\installs\node", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mise", "installs", "node") }
+            : new[] { Path.Combine(miseData, "installs", "node") };
+
+        Version? bestVer = null;
+        string? bestPath = null;
+        foreach (string root in candidateRoots)
+        {
+            if (!Directory.Exists(root)) continue;
+            try
+            {
+                foreach (string dir in Directory.GetDirectories(root))
+                {
+                    string exe = Path.Combine(dir, "node.exe");
+                    if (!File.Exists(exe)) continue;
+                    string name = Path.GetFileName(dir).TrimStart('v', 'V');
+                    if (Version.TryParse(name, out var ver))
+                    {
+                        if (bestVer == null || ver > bestVer)
+                        {
+                            bestVer = ver;
+                            bestPath = exe;
+                        }
+                    }
+                    else if (bestPath == null)
+                    {
+                        bestPath = exe;
+                    }
+                }
+            }
+            catch { }
+        }
+        if (bestPath != null) return bestPath;
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            foreach (string entry in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (entry.Contains("shims", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    string exe = Path.Combine(entry, "node.exe");
+                    if (File.Exists(exe)) return exe;
+                }
+                catch { }
+            }
+        }
+        return "node";
+    }
+
     private static Process? StartNodeHidden(string scriptPath, string workDir)
     {
         try
         {
-            return Process.Start(new ProcessStartInfo("node", $"\"{scriptPath}\"")
+            string nodeExe = ResolveNodeExecutable();
+            return Process.Start(new ProcessStartInfo(nodeExe, $"\"{scriptPath}\"")
             {
                 WorkingDirectory = workDir,
                 UseShellExecute = false,

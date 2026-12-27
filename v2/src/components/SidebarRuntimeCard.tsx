@@ -194,18 +194,19 @@ export function SidebarRuntimeCard() {
         setPowered(Boolean(status?.vncOk || status?.sseOk || status?.controlOk))
         writeBoolPref(DESKTOP_ENABLED_KEY, true)
         void refreshWslStatus()
-        toast.success('桌面服务已启动')
+        toast.success('noVNC 与桌面桥接已连接')
       } else {
+        useDesktop.getState().clearLiveOcr()
         useDesktop.setState((state) => ({
           bridge: { ...state.bridge, ready: false, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
           online: false,
         }))
         setPowered(false)
         writeBoolPref(DESKTOP_ENABLED_KEY, false)
-        toast.success('桌面服务已停止，内存已释放')
+        toast.success('已关闭 noVNC 与桥接（Claude Desktop 窗口保持运行）')
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '切换桌面服务失败')
+      toast.error(error instanceof Error ? error.message : '切换 noVNC 与桥接失败')
       await refreshBridgeStatus()
     } finally {
       setBusy(null)
@@ -286,15 +287,19 @@ export function SidebarRuntimeCard() {
       <div className="runtime-switch-row runtime-switch-divider">
         <span className={cn('runtime-dot', busy === 'power' ? 'is-warn' : powered && bridge.ready ? 'is-ok' : powered ? 'is-warn' : 'is-down')} />
         <div className="runtime-switch-copy">
-          <span className="runtime-label">桌面版</span>
-          <span className="runtime-sub">{busy === 'power' ? '处理中…' : powered ? '已开启' : '已关闭'}</span>
+          <span className="runtime-label">noVNC 画面</span>
+          <span className="runtime-sub">{busy === 'power' ? '处理中…' : powered ? '已连接' : '已关闭'}</span>
         </div>
-        <Switch
-          checked={powered}
-          aria-label="开关桌面版"
-          disabled={busy !== null}
-          onCheckedChange={() => void togglePower()}
-        />
+        <Tooltip content={powered ? '关闭 noVNC、剪贴板与控制桥（不关闭 Claude Desktop 窗口）' : '连接 noVNC 画面与桌面桥接'}>
+          <span className="inline-flex shrink-0">
+            <Switch
+              checked={powered}
+              aria-label="开关桌面版 noVNC"
+              disabled={busy !== null}
+              onCheckedChange={() => void togglePower()}
+            />
+          </span>
+        </Tooltip>
       </div>
 
       <div className="runtime-browser-block">

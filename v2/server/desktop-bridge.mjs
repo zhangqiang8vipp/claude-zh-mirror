@@ -52,13 +52,14 @@ export function createDesktopBridge({
   fetchImpl = fetch,
   spawnImpl = spawn,
   log = console,
-  pollIntervalMs = 350,
+  pollIntervalMs = 200,
   ensureTimeoutMs = 30_000,
   wslDistro = 'claude',
 } = {}) {
   const legacyBase = `http://${legacyHost}:${legacyPort}`
   let ensurePromise = null
   let legacyChild = null
+  let orphanShutdownPromise = null
 
   async function pingLegacy(timeoutMs = 1800) {
     const controller = new AbortController()
@@ -83,9 +84,14 @@ export function createDesktopBridge({
     }
   }
 
+  function isLegacyChildAlive(child) {
+    return Boolean(child && !child.killed && child.exitCode == null && child.signalCode == null)
+  }
+
   function startLegacyProcess() {
     if (!repoRoot) return false
-    if (legacyChild && !legacyChild.killed) return true
+    if (isLegacyChildAlive(legacyChild)) return true
+    legacyChild = null
     try {
       const entry = path.join(repoRoot, 'server.js')
       const child = spawnImpl(process.execPath, [entry], {
@@ -98,7 +104,14 @@ export function createDesktopBridge({
         env: { ...process.env, CLAUDE_ZH_NO_DESKTOP_AUTOSTART: '1' },
       })
       child.on?.('error', (error) => {
+        if (legacyChild === child) legacyChild = null
         log.warn?.(`[desktop-bridge] legacy server spawn failed: ${error.message}`)
+      })
+      child.on?.('exit', (code, signal) => {
+        if (legacyChild === child) legacyChild = null
+        if (code && code !== 0) {
+          log.warn?.(`[desktop-bridge] legacy server exited (code=${code}, signal=${signal || 'none'})`)
+        }
       })
       child.unref?.()
       legacyChild = child
@@ -112,9 +125,10 @@ export function createDesktopBridge({
   function startWslServices() {
     if (process.platform !== 'win32') return
     try {
+      // Starting claude-vnc is a no-op when already active, so an open Claude Desktop window stays intact.
       const child = spawnImpl(
         'wsl.exe',
-        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-clip-sse', 'claude-x99-control'],
+        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-novnc', 'claude-clip-sse', 'claude-x99-control'],
         { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
@@ -127,10 +141,10 @@ export function createDesktopBridge({
   function stopWslServices() {
     if (process.platform !== 'win32') return
     try {
-      // Stop only the desktop-automation units. mihomo / us-killswitch stay running for CLI networking.
+      // Stop only our noVNC proxy and bridge daemons. Keep claude-vnc (Xvnc :99 + Claude Desktop) and CLI networking alive.
       const child = spawnImpl(
         'wsl.exe',
-        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-vnc'],
+        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc'],
         { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
@@ -140,10 +154,101 @@ export function createDesktopBridge({
     }
   }
 
+  function runWslSystemctl(args, timeoutMs = 20_000) {
+    return new Promise((resolve) => {
+      if (process.platform !== 'win32') {
+        resolve({ ok: false, stdout: '', stderr: 'unsupported platform' })
+        return
+      }
+      let settled = false
+      let stdout = ''
+      let stderr = ''
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+      let child
+      try {
+        child = spawnImpl(
+          'wsl.exe',
+          ['-d', wslDistro, '-u', 'root', '--', 'systemctl', ...args],
+          { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env } },
+        )
+      } catch (error) {
+        finish({ ok: false, stdout: '', stderr: error?.message || 'spawn failed' })
+        return
+      }
+      const timer = setTimeout(() => {
+        try { child?.kill?.() } catch { /* ignore */ }
+        finish({ ok: false, stdout, stderr: stderr || 'systemctl timeout' })
+      }, timeoutMs)
+      child?.stdout?.on?.('data', (chunk) => { stdout += String(chunk) })
+      child?.stderr?.on?.('data', (chunk) => { stderr += String(chunk) })
+      child?.on?.('error', (error) => finish({ ok: false, stdout, stderr: error?.message || 'spawn error' }))
+      child?.on?.('close', (code) => finish({ ok: code === 0, stdout, stderr }))
+    })
+  }
+
+  async function getWindowStatus() {
+    const res = await runWslSystemctl(['is-active', 'claude-vnc', 'claude-novnc', 'claude-clip-sse', 'claude-x99-control'], 8000)
+    const lines = res.stdout.trim().split(/\r?\n/).map((line) => line.trim())
+    const [vnc = 'unknown', novnc = 'unknown', sse = 'unknown', control = 'unknown'] = lines
+    return {
+      ok: true,
+      windowActive: vnc === 'active',
+      vncState: vnc,
+      novncActive: novnc === 'active',
+      sseActive: sse === 'active',
+      controlActive: control === 'active',
+    }
+  }
+
+  async function controlWindow(action) {
+    if (!['start', 'stop', 'restart'].includes(action)) {
+      return { ok: false, error: 'action must be start, stop, or restart' }
+    }
+    const args = action === 'stop'
+      ? ['stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc', 'claude-vnc']
+      : [action, 'claude-vnc']
+    const res = await runWslSystemctl(args, 25_000)
+    if (!res.ok) {
+      return { ok: false, error: (res.stderr || res.stdout || `systemctl ${action} failed`).trim().slice(0, 240) }
+    }
+    const status = await getWindowStatus()
+    return { ...status, ok: true, action }
+  }
+
+  function shutdownOrphanLegacy() {
+    if (orphanShutdownPromise) return orphanShutdownPromise
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 1800)
+    orphanShutdownPromise = (async () => {
+      try {
+        await fetchImpl(joinUrl(legacyBase, '/api/shutdown'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stopWsl: false }),
+          signal: controller.signal,
+        })
+      } catch {
+        // Ignore if legacy server is already stopped.
+      } finally {
+        clearTimeout(timer)
+        orphanShutdownPromise = null
+      }
+    })()
+    return orphanShutdownPromise
+  }
+
   function stopLegacyProcess() {
     const child = legacyChild
     legacyChild = null
-    if (!child || child.killed) return
+    if (!isLegacyChildAlive(child)) {
+      void shutdownOrphanLegacy()
+      return
+    }
     if (process.platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
       // Kill the full process tree on Windows so clip-watch.exe and the WSL keepalive do not stay orphaned.
       try {
@@ -174,6 +279,7 @@ export function createDesktopBridge({
   }
 
   async function doEnsureCore() {
+    if (orphanShutdownPromise) await orphanShutdownPromise
     const current = await pingLegacy()
     if (current.ready) return { ...current, attempted: false }
     startLegacyProcess()
@@ -356,6 +462,8 @@ export function createDesktopBridge({
     actionPath,
     startWslServices,
     stopWslServices,
+    getWindowStatus,
+    controlWindow,
     stop,
   }
 }

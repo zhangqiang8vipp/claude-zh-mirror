@@ -3529,7 +3529,7 @@ function startWslKeepAlive() {
   // the ~1.2GB desktop stack to wake up. Desktop units are started explicitly on demand.
   const keepAliveCmd = process.env.CLAUDE_ZH_NO_DESKTOP_AUTOSTART === "1"
     ? "sudo systemctl start mihomo 2>/dev/null || true; exec sleep infinity"
-    : "sudo systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control 2>/dev/null; exec sleep infinity";
+    : "sudo systemctl start mihomo claude-vnc claude-novnc claude-clip-sse claude-x99-control 2>/dev/null; exec sleep infinity";
   const boot = () => {
     wslKeepAliveProc = spawn("wsl.exe", ["-d", "claude", "--", "bash", "-lc", keepAliveCmd], {
       windowsHide: true,
@@ -4339,6 +4339,7 @@ const server = http.createServer(async (req, res) => {
       'echo "KILLSWITCH=$(ip rule show 2>/dev/null | grep -q \'32000:.*unreachable\' && echo ok || echo missing)"',
       'echo "PROXY_EXPOSED=$(ss -ltn 2>/dev/null | grep -E \":(7890|9090) \" | grep -vE \"127\\.0\\.0\\.1:|\\[::1\\]:\" | wc -l)"',
       'echo "VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)"',
+      'echo "NOVNC_SVC=$(systemctl is-active claude-novnc 2>/dev/null || echo inactive)"',
       'echo "SSE_SVC=$(systemctl is-active claude-clip-sse 2>/dev/null || echo inactive)"',
       'echo "CONTROL_SVC=$(systemctl is-active claude-x99-control 2>/dev/null || echo inactive)"',
       'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99_human_core.py ] && [ -x /usr/local/bin/x99-control.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
@@ -4447,19 +4448,20 @@ const server = http.createServer(async (req, res) => {
     // ---- 按需功能：桌面自动化与 WSL Chrome CDP / 指纹检测；不计入全链路体检总分 ----
     const optional = [];
     const vncActive = kv.VNC_SVC === "active";
+    const novncActive = kv.NOVNC_SVC === "active";
     const sseActive = kv.SSE_SVC === "active" && !!sseMode;
     const controlActive = kv.CONTROL_SVC === "active";
-    const desktopActive = vncActive || sseActive || controlActive;
-    const desktopAllOk = vncActive && vncHttpOk && novncPatched && sseActive && controlActive;
+    const desktopActive = novncActive || sseActive || controlActive;
+    const desktopAllOk = vncActive && novncActive && vncHttpOk && novncPatched && sseActive && controlActive;
     optional.push({
       id: "desktop-services",
-      name: "桌面自动化（:99 VNC / 剪贴板桥 / 控制 daemon，按需）",
+      name: "noVNC 与桌面桥接（:6080 / 剪贴板桥 / 控制 daemon，按需）",
       active: desktopActive,
       state: desktopActive ? (desktopAllOk ? "ok" : "warn") : "off",
       ok: desktopAllOk,
       detail: desktopActive
-        ? `VNC=${kv.VNC_SVC || "未知"} · noVNC=${vncHttpOk ? "通" : "不通"} · 剪贴板=${kv.SSE_SVC || "未知"}${sseMode ? `(${sseMode})` : ""} · 控制=${kv.CONTROL_SVC || "未知"}${novncPatched ? "" : " · 光标补丁缺失"}`
-        : "未开启（按需）— 切到桌面通道或点「启动桌面服务」时加载",
+        ? `桌面窗口=${kv.VNC_SVC || "未知"} · noVNC=${kv.NOVNC_SVC || "未知"}(${vncHttpOk ? "通" : "不通"}) · 剪贴板=${kv.SSE_SVC || "未知"}${sseMode ? `(${sseMode})` : ""} · 控制=${kv.CONTROL_SVC || "未知"}${novncPatched ? "" : " · 光标补丁缺失"}`
+        : `未开启（按需，桌面窗口=${kv.VNC_SVC || "未知"}）— 开启后连接 noVNC 与桥接`,
     });
 
     const chromeEp = wslChromeProbe || { running: false, port: WSL_CHROME_PORT, occupiedByHost: false };
@@ -5391,7 +5393,7 @@ const server = http.createServer(async (req, res) => {
     initSteps.push(
       "sudo systemctl daemon-reload",
       "sudo systemctl enable --now us-timezone us-killswitch mihomo 2>/dev/null || sudo systemctl restart us-killswitch mihomo",
-      "sudo systemctl start claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || true",
+      "sudo systemctl start claude-vnc claude-novnc claude-clip-sse claude-x99-control 2>/dev/null || true",
       "echo INIT_DONE"
     );
     const initCmd = initSteps.join(" && ");
@@ -5470,7 +5472,7 @@ const server = http.createServer(async (req, res) => {
           "set -e",
           `OLD_HOST=${JSON.stringify(oldHost)}`,
           `NEW_HOST=${JSON.stringify(newHost)}`,
-          "sudo systemctl stop claude-vnc claude-x99-control claude-clip-sse 2>/dev/null || true",
+          "sudo systemctl stop claude-vnc claude-novnc claude-x99-control claude-clip-sse 2>/dev/null || true",
           'pkill -u claude -f "claude-desktop" 2>/dev/null || true',
           'pkill -u claude -f "^/opt/google/chrome/chrome " 2>/dev/null || true',
           "sleep 1",
@@ -5499,13 +5501,13 @@ const server = http.createServer(async (req, res) => {
         wslNormalChromeProc = null;
         await runExecFile("wsl.exe", ["--terminate", "claude"], { timeout: 20000 });
         await new Promise((r) => setTimeout(r, 2500));
-        await runWslScript("sudo systemctl start mihomo us-killswitch claude-vnc claude-clip-sse claude-x99-control 2>/dev/null || true", 15000);
+        await runWslScript("sudo systemctl start mihomo us-killswitch claude-vnc claude-novnc claude-clip-sse claude-x99-control 2>/dev/null || true", 15000);
         let ready = false;
         const deadline = Date.now() + 45000;
         while (Date.now() < deadline) {
-          const chk = await runWslScript('systemctl is-active mihomo us-killswitch claude-vnc claude-clip-sse claude-x99-control 2>/dev/null | tr "\\n" " "', 8000);
+          const chk = await runWslScript('systemctl is-active mihomo us-killswitch claude-vnc claude-novnc claude-clip-sse claude-x99-control 2>/dev/null | tr "\\n" " "', 8000);
           const states = (chk.out || "").trim().split(/\s+/).filter(Boolean);
-          if (states.length === 5 && states.every((s) => s === "active")) { ready = true; break; }
+          if (states.length === 6 && states.every((s) => s === "active")) { ready = true; break; }
           await new Promise((r) => setTimeout(r, 2500));
         }
         setStatus(
@@ -5540,7 +5542,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/vnc-restart") {
-    execFile("wsl.exe", ["-d", "claude", "-u", "root", "--", "systemctl", "restart", "claude-vnc", "claude-clip-sse", "claude-x99-control"], { windowsHide: true, timeout: 25000 }, () => {});
+    execFile("wsl.exe", ["-d", "claude", "-u", "root", "--", "systemctl", "restart", "claude-vnc", "claude-novnc", "claude-clip-sse", "claude-x99-control"], { windowsHide: true, timeout: 25000 }, () => {});
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
   }

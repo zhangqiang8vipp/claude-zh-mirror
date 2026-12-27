@@ -284,12 +284,33 @@ def generate_vnc_clean():
     sc.scrollTop = clamp(sc.scrollTop + dy, maxT);
   }, { passive: false });
 
-  // Read-only frame responder for the local loopback workbench parent (no X11/WSL screenshot).
+  // Read-only frame & geometry responder for the local loopback workbench parent (no X11/WSL screenshot).
+  var parentOrigin = '';
+  var rectRaf = 0;
+  function getCanvasRect(cv) {
+    if (!cv) return null;
+    var r = cv.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+  function emitCanvasRect() {
+    if (!parentOrigin || rectRaf) return;
+    rectRaf = requestAnimationFrame(function () {
+      rectRaf = 0;
+      var cv = document.querySelector('#screen canvas');
+      if (!cv || !cv.width || !cv.height) return;
+      try {
+        window.parent.postMessage({ type: 'mirror-ui:canvas-rect', rect: getCanvasRect(cv) }, parentOrigin);
+      } catch (err) {}
+    });
+  }
+  document.addEventListener('scroll', emitCanvasRect, true);
+  window.addEventListener('resize', emitCanvasRect);
   window.addEventListener('message', function (e) {
     if (e.source !== window.parent) return;
     if (!/^http:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?$/i.test(e.origin || '')) return;
     var msg = e.data;
     if (!msg || msg.type !== 'mirror-ui:grab-frame') return;
+    parentOrigin = e.origin;
     var id = msg.id;
     try {
       var cv = document.querySelector('#screen canvas');
@@ -299,7 +320,7 @@ def generate_vnc_clean():
       }
       var dataUrl = cv.toDataURL('image/png');
       e.source.postMessage(
-        { type: 'mirror-ui:frame', id: id, ok: true, width: cv.width, height: cv.height, dataUrl: dataUrl },
+        { type: 'mirror-ui:frame', id: id, ok: true, width: cv.width, height: cv.height, rect: getCanvasRect(cv), dataUrl: dataUrl },
         e.origin
       );
     } catch (err) {

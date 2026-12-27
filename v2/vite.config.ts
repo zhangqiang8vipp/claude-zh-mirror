@@ -26,6 +26,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/')
+          // Keep Vite's tiny preload helper out of lazy chunks (otherwise Rollup hoists it into vendor-markdown).
+          if (normalized.includes('vite/preload-helper')) return 'vite-preload'
           if (!normalized.includes('/node_modules/')) return undefined
           if (normalized.includes('/mermaid/') || normalized.includes('@streamdown/mermaid')) return 'vendor-mermaid'
           if (normalized.includes('/katex/') || normalized.includes('@streamdown/math')) return 'vendor-math'

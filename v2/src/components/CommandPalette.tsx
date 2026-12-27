@@ -119,6 +119,34 @@ export function CommandPalette() {
               >
                 <FolderTree size={14} />
                 <span>{inspectorOpen ? '关闭 WSL 工作区' : '打开 WSL 工作区'}</span>
+                <kbd>Ctrl E</kbd>
+              </Command.Item>
+              <Command.Item
+                value="git diff status 改动"
+                className="cmdk-item"
+                onSelect={() => run(() => useWorkbench.getState().openGitPanelTab('changes'))}
+              >
+                <FolderTree size={14} />
+                <span>打开 Git 改动面板</span>
+                <kbd>Ctrl Shift G</kbd>
+              </Command.Item>
+              <Command.Item
+                value="切换通道 cli desktop 桌面版"
+                className="cmdk-item"
+                onSelect={() => run(() => useDesktop.getState().setChannel(isDesktop ? 'cli' : 'desktop'))}
+              >
+                <ExternalLink size={14} />
+                <span>{isDesktop ? '切回 CLI 通道' : '切到桌面 Claude 通道'}</span>
+                <kbd>Ctrl Shift D</kbd>
+              </Command.Item>
+              <Command.Item
+                value="环境体检 env check wsl"
+                className="cmdk-item"
+                onSelect={() => run(() => window.dispatchEvent(new CustomEvent('claude-zh:toggle-env')))}
+              >
+                <Settings2 size={14} />
+                <span>打开环境体检</span>
+                <kbd>Ctrl Shift E</kbd>
               </Command.Item>
               <Command.Item
                 value="切换终端 terminal"
@@ -168,6 +196,7 @@ export function CommandPalette() {
               >
                 <Blocks size={14} />
                 <span>打开 SDK 控制台（MCP / 会话 / 用量 / 控制）</span>
+                <kbd>Ctrl Shift S</kbd>
               </Command.Item>
               <Command.Item
                 value="切换主题 theme dark light"

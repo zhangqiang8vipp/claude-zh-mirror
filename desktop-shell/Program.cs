@@ -166,15 +166,26 @@ class MainForm : Form
     [DllImport("user32.dll")]
     static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
+    static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll", SetLastError = true)]
     static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")]
     static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+    [DllImport("user32.dll")]
+    static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+    [DllImport("user32.dll")]
+    static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
+    const uint GA_ROOT = 2;
+    const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     const uint MOD_ALT = 0x0001;
     const uint MOD_CONTROL = 0x0002;
     const uint MOD_SHIFT = 0x0004;
     const uint MOD_WIN = 0x0008;
     const uint MOD_NOREPEAT = 0x4000;
+    const int WM_ACTIVATEAPP = 0x001C;
     const int WM_HOTKEY = 0x0312;
     const int HOTKEY_QUICK_DESKTOP = 0x7A01;
     const string DefaultQuickHotkey = "Ctrl+T";
@@ -195,10 +206,12 @@ class MainForm : Form
     private bool _watchdogBusy = false;
     private bool _allowRealClose = false;
     private bool _webReady = false;
-    private bool _mainActive = false;
-    private bool _screenActive = false;
     private bool _hotkeyRegistered = false;
+    private bool? _lastHotkeyRegisterOk = null;
     private bool _hotkeyRecording = false;
+    private long _lastQuickDispatchTick = 0;
+    private IntPtr _fgHook = IntPtr.Zero;
+    private readonly WinEventDelegate _fgHookProc;
     private string _quickHotkeySpec = DefaultQuickHotkey;
     private uint _quickHotkeyMods = MOD_CONTROL | MOD_NOREPEAT;
     private uint _quickHotkeyVk = (uint)Keys.T;
@@ -215,6 +228,7 @@ class MainForm : Form
 
     public MainForm(bool openViewerOnStart = false, bool forceLegacy = false)
     {
+        _fgHookProc = OnForegroundWindowChanged;
         _openViewerAfterInit = openViewerOnStart;
         _rootDir = ResolveRootDir();
         _useV2 = !forceLegacy
@@ -258,12 +272,12 @@ class MainForm : Form
         _saveTimer = new System.Windows.Forms.Timer { Interval = 450 };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); SaveGeometryToConfig(); };
 
-        // Delay unregistering the scoped hotkey briefly so switching focus between MainForm and ScreenWindowForm never flickers.
+        // Re-check real OS foreground after transient null-foreground transitions (e.g. switching between MainForm and ScreenWindowForm).
         _hotkeyReleaseTimer = new System.Windows.Forms.Timer { Interval = 90 };
         _hotkeyReleaseTimer.Tick += (_, _) =>
         {
             _hotkeyReleaseTimer.Stop();
-            if (!_mainActive && !_screenActive) SetScopedHotkey(false);
+            SyncScopedHotkeyToForeground();
         };
 
         // 5s backend watchdog: auto-revives server.js (and WSL keepalive) if it ever dies
@@ -278,17 +292,18 @@ class MainForm : Form
         };
         _watchdogTimer.Start();
 
-        Activated += (_, _) => { _mainActive = true; UpdateScopedHotkey(); };
-        Deactivate += (_, _) => { _mainActive = false; UpdateScopedHotkey(); };
-        Resize += (_, _) => { ScheduleSaveGeometry(); NotifyPageState(); };
+        Activated += (_, _) => SyncScopedHotkeyToForeground();
+        Deactivate += (_, _) => ScheduleHotkeySync();
+        Resize += (_, _) => { ScheduleSaveGeometry(); NotifyPageState(); SyncScopedHotkeyToForeground(); };
         Move += (_, _) => ScheduleSaveGeometry();
-        VisibleChanged += (_, _) => NotifyPageState();
+        VisibleChanged += (_, _) => { NotifyPageState(); SyncScopedHotkeyToForeground(); };
         Load += async (_, _) => await InitAsync();
         FormClosing += OnFormClosing;
         FormClosed += (_, _) =>
         {
             _watchdogTimer.Stop();
             _hotkeyReleaseTimer.Stop();
+            UnhookForegroundWatcher();
             SetScopedHotkey(false);
             try { _clipboardBridge?.Dispose(); } catch { }
             _clipboardBridge = null;
@@ -307,6 +322,26 @@ class MainForm : Form
     {
         base.OnHandleCreated(e);
         WindowThemeChrome.ApplyWindowChrome(this, _isDark);
+        if (_fgHook == IntPtr.Zero)
+        {
+            _fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _fgHookProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+        SyncScopedHotkeyToForeground();
+    }
+
+    private void UnhookForegroundWatcher()
+    {
+        if (_fgHook != IntPtr.Zero)
+        {
+            try { UnhookWinEvent(_fgHook); } catch { }
+            _fgHook = IntPtr.Zero;
+        }
+    }
+
+    private void OnForegroundWindowChanged(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+    {
+        if (_allowRealClose || IsDisposed || !IsHandleCreated) return;
+        SyncScopedHotkeyToForeground();
     }
 
     private void ApplyThemeToShell(bool dark)
@@ -336,7 +371,7 @@ class MainForm : Form
             if (_useV2)
             {
                 items.Add(new(":99 画面独立窗口", Icon: TrayIconKind.Screen, OnClick: OpenScreenWindow));
-                items.Add(new("桌面快捷输入框", Hint: _quickHotkeySpec, HintAsBadge: true, Icon: TrayIconKind.Composer, OnClick: DispatchQuickComposer));
+                items.Add(new("桌面快捷输入框", Hint: _quickHotkeySpec, HintAsBadge: true, Icon: TrayIconKind.Composer, OnClick: OpenQuickComposerFromTray));
                 items.Add(new("XINGYU View（:99 交互）", Icon: TrayIconKind.Viewer, OnClick: OpenXingyuViewer));
                 items.Add(new("切回旧版工作台", Hint: "v1.9.16", Icon: TrayIconKind.Legacy, OnClick: () => _ = OpenLegacyWorkbenchAsync()));
                 items.Add(TrayMenuEntry.Separator);
@@ -467,7 +502,7 @@ class MainForm : Form
         // Bypass mise shims directly so we do not spawn extra mise.exe + conhost.exe wrapper processes.
         string? miseData = Environment.GetEnvironmentVariable("MISE_DATA_DIR");
         string[] candidateRoots = string.IsNullOrWhiteSpace(miseData)
-            ? new[] { @"D:\dev\mise\data\installs\node", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mise", "installs", "node") }
+            ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mise", "installs", "node") }
             : new[] { Path.Combine(miseData, "installs", "node") };
 
         Version? bestVer = null;
@@ -560,7 +595,7 @@ class MainForm : Form
         // Legacy v1.9.16 path: WSL systemd services + local Node.js server.
         try
         {
-            Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-clip-sse claude-x99-control")
+            Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-novnc claude-clip-sse claude-x99-control")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -707,30 +742,56 @@ class MainForm : Form
         catch { _lastPageState = ""; }
     }
 
-    private void UpdateScopedHotkey()
+    private IntPtr GetRootForegroundWindow()
     {
-        if (_hotkeyRecording)
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr root = GetAncestor(fg, GA_ROOT);
+        return root != IntPtr.Zero ? root : fg;
+    }
+
+    private bool IsOurWindowForeground(out bool isScreenWindow)
+    {
+        isScreenWindow = false;
+        if (!IsHandleCreated || IsDisposed) return false;
+        IntPtr root = GetRootForegroundWindow();
+        if (root == IntPtr.Zero) return false;
+        if (_screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible && _screenWindow.WindowState != FormWindowState.Minimized && root == _screenWindow.Handle)
+        {
+            isScreenWindow = true;
+            return true;
+        }
+        return Visible && WindowState != FormWindowState.Minimized && root == Handle;
+    }
+
+    private void ScheduleHotkeySync()
+    {
+        if (_hotkeyRecording || _allowRealClose || IsDisposed) return;
+        if (GetRootForegroundWindow() == IntPtr.Zero)
+        {
+            _hotkeyReleaseTimer.Stop();
+            _hotkeyReleaseTimer.Start();
+            return;
+        }
+        SyncScopedHotkeyToForeground();
+    }
+
+    private void SyncScopedHotkeyToForeground()
+    {
+        if (_hotkeyRecording || _allowRealClose || IsDisposed || !IsHandleCreated)
         {
             _hotkeyReleaseTimer.Stop();
             SetScopedHotkey(false);
             return;
         }
-        if (_mainActive || _screenActive)
-        {
-            _hotkeyReleaseTimer.Stop();
-            SetScopedHotkey(true);
-        }
-        else
-        {
-            _hotkeyReleaseTimer.Stop();
-            _hotkeyReleaseTimer.Start();
-        }
+        _hotkeyReleaseTimer.Stop();
+        SetScopedHotkey(IsOurWindowForeground(out _));
     }
 
     private void SetHotkeyRecording(bool recording)
     {
         _hotkeyRecording = recording;
-        UpdateScopedHotkey();
+        SyncScopedHotkeyToForeground();
     }
 
     private void SetScopedHotkey(bool enable)
@@ -739,6 +800,7 @@ class MainForm : Form
         if (enable && !_hotkeyRegistered && !_hotkeyRecording)
         {
             _hotkeyRegistered = RegisterHotKey(Handle, HOTKEY_QUICK_DESKTOP, _quickHotkeyMods, _quickHotkeyVk);
+            _lastHotkeyRegisterOk = _hotkeyRegistered;
             NotifyQuickHotkeyStatus();
         }
         else if (!enable && _hotkeyRegistered)
@@ -769,6 +831,7 @@ class MainForm : Form
         _quickHotkeyMods = mods | MOD_NOREPEAT;
         _quickHotkeyVk = vk;
         _quickHotkeyWinForms = wfKeys;
+        _lastHotkeyRegisterOk = null;
 
         if (persist)
         {
@@ -785,19 +848,17 @@ class MainForm : Form
             }
             catch { }
         }
-        if ((_mainActive || _screenActive) && !_hotkeyRecording)
-        {
-            SetScopedHotkey(true);
-        }
+        SyncScopedHotkeyToForeground();
     }
 
     private void NotifyQuickHotkeyStatus()
     {
+        bool? registered = _hotkeyRegistered ? true : _lastHotkeyRegisterOk;
         string json = JsonSerializer.Serialize(new
         {
             type = "quick-hotkey-status",
             hotkey = _quickHotkeySpec,
-            registered = _hotkeyRegistered || (!_mainActive && !_screenActive),
+            registered,
         });
         try
         {
@@ -891,11 +952,34 @@ class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    private void OpenQuickComposerFromTray()
+    {
+        if (_screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible && _screenWindow.WindowState != FormWindowState.Minimized && !Visible)
+        {
+            _screenWindow.ShowScreen();
+            _screenWindow.PostQuickComposer(openOnly: true);
+            return;
+        }
+        ShowAndActivate();
+        if (!_webReady || _webView.CoreWebView2 == null) return;
+        try
+        {
+            ActiveControl = _webView;
+            _webView.Focus();
+            _webView.CoreWebView2.PostWebMessageAsJson("{\"type\":\"quick-composer-open\"}");
+        }
+        catch { }
+    }
+
     private void DispatchQuickComposer()
     {
-        if (_screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible && GetForegroundWindow() == _screenWindow.Handle)
+        if (!IsOurWindowForeground(out bool isScreenWindow)) return;
+        long now = Environment.TickCount64;
+        if (now - _lastQuickDispatchTick < 220) return;
+        _lastQuickDispatchTick = now;
+        if (isScreenWindow && _screenWindow != null && !_screenWindow.IsDisposed)
         {
-            _screenWindow.ToggleQuickComposer();
+            _screenWindow.PostQuickComposer(openOnly: false);
             return;
         }
         if (!_webReady || _webView.CoreWebView2 == null) return;
@@ -916,12 +1000,8 @@ class MainForm : Form
             if (_screenWindow == null || _screenWindow.IsDisposed)
             {
                 _screenWindow = new ScreenWindowForm(_webviewEnv, _rootDir, _appPort, ShowAndActivate, TryHandleQuickHotkey);
-                _screenWindow.VisibilityChanged += _ => NotifyPageState(true);
-                _screenWindow.ActiveStateChanged += active =>
-                {
-                    _screenActive = active;
-                    UpdateScopedHotkey();
-                };
+                _screenWindow.VisibilityChanged += _ => { NotifyPageState(true); SyncScopedHotkeyToForeground(); };
+                _screenWindow.ActiveStateChanged += _ => ScheduleHotkeySync();
                 _screenWindow.HotkeyMessageReceived += (type, val) =>
                 {
                     if (type == "set-quick-hotkey") { ApplyQuickHotkey(val, persist: true); NotifyQuickHotkeyStatus(); }
@@ -931,13 +1011,13 @@ class MainForm : Form
                 _screenWindow.FormClosed += (_, _) =>
                 {
                     _screenWindow = null;
-                    _screenActive = false;
-                    UpdateScopedHotkey();
+                    SyncScopedHotkeyToForeground();
                     NotifyPageState(true);
                 };
             }
             _screenWindow.ShowScreen();
             NotifyPageState(true);
+            SyncScopedHotkeyToForeground();
         }
         catch (Exception ex)
         {
@@ -1051,6 +1131,7 @@ class MainForm : Form
         _allowRealClose = true;
         _watchdogTimer.Stop();
         _hotkeyReleaseTimer.Stop();
+        UnhookForegroundWatcher();
         SetScopedHotkey(false);
         _saveTimer.Stop();
         SaveGeometryToConfig();
@@ -1114,8 +1195,20 @@ class MainForm : Form
             _clipboardBridge?.OnClipboardUpdate();
             return;
         }
+        if (m.Msg == WM_ACTIVATEAPP)
+        {
+            // Run after base WndProc updates foreground state so IsOurWindowForeground sees the new window.
+            base.WndProc(ref m);
+            ScheduleHotkeySync();
+            return;
+        }
         if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_QUICK_DESKTOP)
         {
+            if (!IsOurWindowForeground(out _))
+            {
+                SetScopedHotkey(false);
+                return;
+            }
             DispatchQuickComposer();
             return;
         }

@@ -1,5 +1,5 @@
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { AlertTriangle, Info, Power, Trash2, Undo2 } from 'lucide-react'
 import { create } from 'zustand'
@@ -30,6 +30,7 @@ export interface ConfirmOptions {
 interface ConfirmDialogProps extends ConfirmOptions {
   open: boolean
   busy?: boolean
+  children?: ReactNode
   onCancel: () => void
   onConfirm: () => void
 }
@@ -108,6 +109,7 @@ export function ConfirmDialog({
   cancelLabel = '取消',
   busy = false,
   closeOnBackdrop = true,
+  children,
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -228,6 +230,8 @@ export function ConfirmDialog({
                           })}
                         </ul>
                       )}
+
+                      {children}
 
                       <div className="confirm-v2-actions">
                         <AlertDialogPrimitive.Cancel asChild>

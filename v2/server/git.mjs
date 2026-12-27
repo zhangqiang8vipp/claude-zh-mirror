@@ -1,6 +1,14 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { DEFAULT_DISTRO, isSafeCwd, normalizePosix } from './paths.mjs'
+import { runInWslRunner } from './wsl-runner.mjs'
+
+const GIT_ENV = {
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_OPTIONAL_LOCKS: '0',
+  GIT_PAGER: 'cat',
+  LC_ALL: 'C.UTF-8',
+}
 
 const execFileAsync = promisify(execFile)
 const MAX_DIFF_BYTES = 260_000
@@ -145,36 +153,22 @@ export class WslGitService {
   }
 
   async _run(cwd, args, { timeout = 15_000 } = {}) {
-    try {
-      const { stdout, stderr } = await execFileAsync(
-        'wsl.exe',
-        // 必须用 --exec 直连 execvp，避免 wsl.exe -- 把含括号、$() 的参数拼接进 /bin/bash -c
-        ['-d', this.distro, '--exec', 'git', '-C', cwd, '--no-pager', ...args],
-        {
-          timeout,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER:LC_ALL']
-              .filter(Boolean)
-              .join(':'),
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_OPTIONAL_LOCKS: '0',
-            GIT_PAGER: 'cat',
-            LC_ALL: 'C.UTF-8',
-          },
-        },
-      )
-      return { stdout, stderr }
-    } catch (error) {
-      if (error.code === 'ETIMEDOUT' || error.killed) {
-        throw Object.assign(new Error('WSL git 命令执行超时'), { statusCode: 504 })
-      }
-      const stderr = String(error.stderr || error.message || '').trim()
+    const res = await runInWslRunner({
+      distro: this.distro,
+      cwd,
+      argv: ['git', '-C', cwd, '--no-pager', ...args],
+      env: GIT_ENV,
+      timeoutMs: timeout,
+      maxBytes: 4 * 1024 * 1024,
+    })
+    if (res.timedOut) {
+      throw Object.assign(new Error('WSL git 命令执行超时'), { statusCode: 504 })
+    }
+    if (res.code !== 0) {
+      const stderr = String(res.stderr || '').trim()
       throw Object.assign(new Error(stderr || 'git 执行失败'), { statusCode: 400, gitStderr: stderr })
     }
+    return { stdout: res.stdout, stderr: res.stderr }
   }
 
   async _toplevel(rawPath) {
@@ -193,35 +187,22 @@ export class WslGitService {
   }
 
   async _runShell(script, args, { timeout = 15_000 } = {}) {
-    try {
-      const { stdout, stderr } = await execFileAsync(
-        'wsl.exe',
-        ['-d', this.distro, '--exec', '/bin/sh', '-c', script, '_', ...args],
-        {
-          timeout,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER:LC_ALL']
-              .filter(Boolean)
-              .join(':'),
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_OPTIONAL_LOCKS: '0',
-            GIT_PAGER: 'cat',
-            LC_ALL: 'C.UTF-8',
-          },
-        },
-      )
-      return { stdout, stderr }
-    } catch (error) {
-      if (error.code === 'ETIMEDOUT' || error.killed) {
-        throw Object.assign(new Error('WSL git 命令执行超时'), { statusCode: 504 })
-      }
-      const stderr = String(error.stderr || error.message || '').trim()
+    const res = await runInWslRunner({
+      distro: this.distro,
+      cwd: '/home/claude',
+      argv: ['/bin/sh', '-c', script, '_', ...args],
+      env: GIT_ENV,
+      timeoutMs: timeout,
+      maxBytes: 4 * 1024 * 1024,
+    })
+    if (res.timedOut) {
+      throw Object.assign(new Error('WSL git 命令执行超时'), { statusCode: 504 })
+    }
+    if (res.code !== 0) {
+      const stderr = String(res.stderr || '').trim()
       throw Object.assign(new Error(stderr || 'git 执行失败'), { statusCode: 400, gitStderr: stderr })
     }
+    return { stdout: res.stdout, stderr: res.stderr }
   }
 
   async status(rawPath) {

@@ -141,24 +141,72 @@ function WorkbenchApp() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing) return
       const mod = event.ctrlKey || event.metaKey
-      if (mod && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setCommandOpen(!useWorkbench.getState().commandOpen)
+      if (event.key === 'Escape' && !mod && !event.altKey) {
+        const hasOverlay = Boolean(
+          document.querySelector(
+            '.modal-backdrop, .picker-shell, .slash-menu, .mention-menu, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+          ),
+        )
+        if (!hasOverlay) {
+          const st = useWorkbench.getState()
+          const sid = st.activeId || ''
+          if (sid && st.suggestionBySession[sid]) {
+            event.preventDefault()
+            st.clearSuggestion(sid)
+            return
+          }
+          if (channel === 'cli' && st.session?.status === 'running') {
+            event.preventDefault()
+            void st.cancelTurn()
+            return
+          }
+        }
         return
       }
-      if (!mod) return
-      if (event.key.toLowerCase() === 'n') {
+      if (!mod || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key === 'k') {
+        event.preventDefault()
+        setCommandOpen(!useWorkbench.getState().commandOpen)
+      } else if (event.shiftKey && key === 'g') {
+        event.preventDefault()
+        useWorkbench.getState().openGitPanelTab('changes')
+      } else if (event.shiftKey && key === 'd') {
+        event.preventDefault()
+        const desk = useDesktop.getState()
+        desk.setChannel(desk.channel === 'desktop' ? 'cli' : 'desktop')
+      } else if (event.shiftKey && key === 's') {
+        event.preventDefault()
+        const st = useWorkbench.getState()
+        st.setSdkOpen(!st.sdkOpen)
+      } else if (event.shiftKey && key === 'e') {
+        event.preventDefault()
+        window.dispatchEvent(new CustomEvent('claude-zh:toggle-env'))
+      } else if (event.shiftKey && key === 'l') {
+        event.preventDefault()
+        if (!useWorkbench.getState().sidebarOpen) setSidebarOpen(true)
+        requestAnimationFrame(() => {
+          const input = document.getElementById('sidebar-search-input') as HTMLInputElement | null
+          input?.focus()
+          input?.select()
+        })
+      } else if (!event.shiftKey && key === 'e') {
+        event.preventDefault()
+        const st = useWorkbench.getState()
+        st.setInspectorOpen(!st.inspectorOpen)
+      } else if (!event.shiftKey && key === 'n') {
         event.preventDefault()
         if (channel === 'desktop') void useDesktop.getState().newChat()
         else void newSession()
-      } else if (event.key === ',') {
+      } else if (!event.shiftKey && event.key === ',') {
         event.preventDefault()
         setSettingsOpen(true)
-      } else if (event.key.toLowerCase() === 'b') {
+      } else if (!event.shiftKey && key === 'b') {
         event.preventDefault()
         setSidebarOpen(!useWorkbench.getState().sidebarOpen)
-      } else if (event.key === '`') {
+      } else if (!event.shiftKey && event.key === '`') {
         event.preventDefault()
         setTerminalOpen(!useWorkbench.getState().terminalOpen)
       }

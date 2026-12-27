@@ -237,10 +237,49 @@ export function QuotaPopover() {
                     className="quota-legend-dot"
                     style={{ background: BREAKDOWN_COLORS[row.key] || 'var(--text-muted)' }}
                   />
-                  <span>{row.label} {row.percent}%</span>
+                  <span>
+                    {row.label} {row.percent}%
+                    {row.percentOfLimit != null && row.percentOfLimit > 0 ? `（占额 ${row.percentOfLimit}%）` : ''}
+                  </span>
                 </span>
               ))}
             </div>
+          </div>
+        )}
+
+        {planQuota?.behaviors?.week && (
+          <div className="quota-breakdown">
+            <div className="quota-breakdown-title">
+              近 7 天用额分析 · {planQuota.behaviors.week.requestCount} 次请求 / {planQuota.behaviors.week.sessionCount} 会话
+            </div>
+            <div className="quota-breakdown-legend" style={{ marginTop: 4 }}>
+              {planQuota.behaviors.week.models.slice(0, 2).map((m) => (
+                <span key={`m-${m.name}`} className="quota-legend-item">
+                  <span>{m.name} {m.pct}%</span>
+                </span>
+              ))}
+              {planQuota.behaviors.week.mcpServers.slice(0, 2).map((s) => (
+                <span key={`mcp-${s.name}`} className="quota-legend-item">
+                  <span>MCP:{s.name} {s.pct}%</span>
+                </span>
+              ))}
+              {planQuota.behaviors.week.skills.slice(0, 2).map((sk) => (
+                <span key={`sk-${sk.name}`} className="quota-legend-item">
+                  <span>Skill:{sk.name} {sk.pct}%</span>
+                </span>
+              ))}
+            </div>
+            {planQuota.behaviors.week.recommendations[0] && (
+              <div className="quota-window-reset" style={{ marginTop: 5 }}>
+                建议：{planQuota.behaviors.week.recommendations[0].title}
+                {planQuota.behaviors.week.recommendations[0].pct != null
+                  ? `（${planQuota.behaviors.week.recommendations[0].pct}%）`
+                  : ''}
+                {planQuota.behaviors.week.recommendations[0].detail
+                  ? ` · ${planQuota.behaviors.week.recommendations[0].detail}`
+                  : ''}
+              </div>
+            )}
           </div>
         )}
 

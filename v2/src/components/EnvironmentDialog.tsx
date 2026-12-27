@@ -19,7 +19,9 @@ import {
 import { toast } from 'sonner'
 import {
   closeWslChromeWindow,
+  controlDesktopWindow,
   fetchDesktopEnvReport,
+  fetchDesktopWindowStatus,
   openWslChromeWindow,
   readLinkOpenMode,
   resetDesktopDeviceProfile,
@@ -29,10 +31,12 @@ import {
   type DesktopEnvItem,
   type DesktopEnvReport,
   type DesktopLinkOpenMode,
+  type DesktopWindowStatus,
 } from '../lib/desktop'
 import { cn } from '../lib/utils'
 import { useDesktop } from '../store/useDesktop'
 import { Button } from './ui/Button'
+import { confirmAction } from './ui/ConfirmDialog'
 import { DialogShell } from './ui/DialogShell'
 import { Select } from './ui/Select'
 import { Switch } from './ui/Switch'
@@ -49,6 +53,9 @@ type EnvBusyAction =
   | 'browser-stop'
   | 'desktop-stop'
   | 'desktop-start'
+  | 'window-start'
+  | 'window-restart'
+  | 'window-stop'
   | 'sync'
   | 'full'
   | 'reset'
@@ -59,8 +66,11 @@ const BUSY_LABELS: Record<Exclude<EnvBusyAction, null>, string> = {
   cdp: '正在启动 9333 调试…',
   checks: '正在打开检测站…',
   'browser-stop': '正在关闭浏览器…',
-  'desktop-stop': '正在停止桌面服务…',
-  'desktop-start': '正在启动桌面服务…',
+  'desktop-stop': '正在关闭 noVNC 与桥接…',
+  'desktop-start': '正在连接 noVNC 与桥接…',
+  'window-start': '正在启动 Claude 桌面窗口…',
+  'window-restart': '正在重启 Claude 桌面窗口…',
+  'window-stop': '正在停止 Claude 桌面窗口…',
   sync: '正在同步脚本…',
   full: '正在初始化环境…',
   reset: '正在重置设备…',
@@ -74,6 +84,7 @@ const LINK_MODE_OPTIONS = [
 export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
   const bridge = useDesktop((state) => state.bridge)
   const [report, setReport] = useState<DesktopEnvReport | null>(null)
+  const [windowStatus, setWindowStatus] = useState<DesktopWindowStatus | null>(null)
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<EnvBusyAction>(null)
@@ -86,8 +97,12 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
       setCheckError(null)
     }
     try {
-      const next = await fetchDesktopEnvReport()
+      const [next, win] = await Promise.all([
+        fetchDesktopEnvReport(),
+        fetchDesktopWindowStatus().catch(() => null),
+      ])
       setReport(next)
+      if (win) setWindowStatus(win)
       setCheckError(null)
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : '环境体检失败')
@@ -155,10 +170,13 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
     setBusyAction(action === 'stop' ? 'desktop-stop' : 'desktop-start')
     try {
       await setDesktopServices(action)
+      if (action === 'stop') {
+        useDesktop.getState().clearLiveOcr()
+      }
       toast.success(
         action === 'stop'
-          ? '桌面自动化已停止，内存已释放；切回桌面通道或点「启动桌面服务」可重新加载'
-          : '桌面自动化服务已启动',
+          ? '已关闭 noVNC 与桥接（Claude Desktop 窗口保持运行）'
+          : 'noVNC 与桌面桥接已连接',
       )
       await useDesktop.getState().refreshBridgeStatus()
       if (report) {
@@ -166,8 +184,53 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
         await loadCheck(true)
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : action === 'stop' ? '停止桌面服务失败' : '启动桌面服务失败')
+      toast.error(error instanceof Error ? error.message : action === 'stop' ? '关闭 noVNC 与桥接失败' : '连接 noVNC 与桥接失败')
       if (report) await loadCheck(true)
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleDesktopWindow(action: 'start' | 'restart' | 'stop') {
+    if (busyAction) return
+    if (action === 'stop') {
+      const confirmed = await confirmAction({
+        tone: 'warning',
+        icon: 'power',
+        title: '停止 Claude 桌面窗口？',
+        target: 'claude-vnc · :99 桌面窗口',
+        targetMono: true,
+        description: '会同步关闭 :99 中的 Claude Desktop 与 noVNC 代理，释放约 1.5 GB WSL 内存。',
+        impacts: [
+          { text: '不影响 CLI 会话与 WSL 网络代理（mihomo）', tone: 'safe' },
+          { text: '未发送的桌面草稿可能丢失，下次需重新启动', tone: 'warn' },
+        ],
+        confirmLabel: '停止窗口',
+        cancelLabel: '保留运行',
+      })
+      if (!confirmed) return
+    }
+    setBusyAction(action === 'start' ? 'window-start' : action === 'restart' ? 'window-restart' : 'window-stop')
+    try {
+      const status = await controlDesktopWindow(action)
+      setWindowStatus({ ...status, wslRunning: true })
+      if (action === 'stop') {
+        useDesktop.getState().clearLiveOcr()
+        useDesktop.setState((state) => ({
+          bridge: { ...state.bridge, ready: false, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
+          online: false,
+        }))
+        toast.success('已停止 Claude 桌面窗口与相关服务，内存已释放')
+      } else if (action === 'restart') {
+        useDesktop.setState({ vncNonce: Date.now() })
+        toast.success('已重启 Claude 桌面窗口（:99）')
+      } else {
+        toast.success('已启动 Claude 桌面窗口（:99）')
+      }
+      await useDesktop.getState().refreshBridgeStatus()
+      if (report) await loadCheck(true)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '操作 Claude 桌面窗口失败')
     } finally {
       setBusyAction(null)
     }
@@ -211,6 +274,16 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
   const desktopActive = report
     ? Boolean(desktopItem?.active)
     : Boolean(bridge.ready && (bridge.vncOk || bridge.sseOk || bridge.controlOk))
+  const windowStateLabel = windowStatus
+    ? windowStatus.wslRunning === false
+      ? 'WSL 已停止'
+      : windowStatus.windowActive
+        ? '运行中'
+        : '已停止'
+    : bridge.ready && bridge.vncOk
+      ? '运行中'
+      : '未检测'
+  const windowStateOn = windowStatus ? Boolean(windowStatus.windowActive) : Boolean(bridge.ready && bridge.vncOk)
   const desktopBusy = busyAction === 'desktop-stop' || busyAction === 'desktop-start'
   const browserBusy = busyAction === 'normal' || busyAction === 'cdp' || busyAction === 'checks' || busyAction === 'browser-stop'
 
@@ -287,20 +360,47 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                 <div className="env-ondemand-main">
                   <div className="env-ondemand-title">
                     <Monitor size={14} />
-                    <span>桌面自动化</span>
-                    <span className={cn('env-state-pill', desktopActive && 'is-on')}>{desktopActive ? '运行中' : '未开启'}</span>
+                    <span>noVNC 与桌面桥接</span>
+                    <span className={cn('env-state-pill', desktopActive && 'is-on')}>{desktopActive ? '已连接' : '已关闭'}</span>
                   </div>
-                  <div className="env-ondemand-desc">需要时开启，关闭后释放内存</div>
+                  <div className="env-ondemand-desc">仅启停 noVNC、剪贴板与控制桥，不关闭 Claude Desktop 窗口</div>
                 </div>
                 <Switch
                   checked={desktopActive}
-                  aria-label="开关桌面自动化"
+                  aria-label="开关桌面版 noVNC 与桥接"
                   disabled={Boolean(busyAction)}
                   onCheckedChange={() => void handleDesktopServices(desktopActive ? 'stop' : 'start')}
                   thumbContent={
                     desktopBusy ? <LoaderCircle size={12} className="animate-spin env-switch-spinner" /> : undefined
                   }
                 />
+              </div>
+
+              <div className="env-ondemand-row env-ondemand-browser">
+                <div className="env-ondemand-main">
+                  <div className="env-ondemand-title">
+                    <Power size={14} />
+                    <span>Claude 桌面窗口</span>
+                    <span className={cn('env-state-pill', windowStateOn && 'is-on')}>{windowStateLabel}</span>
+                  </div>
+                  <div className="env-ondemand-desc">管理 :99 内的 Xvnc + Claude Desktop（停止可释放约 1.5 GB 内存）</div>
+                </div>
+                <div className="env-actions-row env-ondemand-actions">
+                  {windowStatus && !windowStatus.windowActive && (
+                    <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleDesktopWindow('start')}>
+                      {busyAction === 'window-start' ? <LoaderCircle size={13} className="animate-spin" /> : <Power size={13} />}
+                      <span>启动</span>
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleDesktopWindow('restart')}>
+                    {busyAction === 'window-restart' ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                    <span>重启窗口</span>
+                  </Button>
+                  <Button variant="ghost" size="sm" disabled={Boolean(busyAction)} onClick={() => void handleDesktopWindow('stop')}>
+                    {busyAction === 'window-stop' ? <LoaderCircle size={13} className="animate-spin" /> : <PowerOff size={13} />}
+                    <span>停止窗口</span>
+                  </Button>
+                </div>
               </div>
 
               <div className="env-ondemand-row env-ondemand-browser">
@@ -339,7 +439,7 @@ export function EnvironmentDialog({ open, onClose }: EnvironmentDialogProps) {
                   const state = item.state || (item.ok ? 'ok' : 'warn')
                   const friendlyName =
                     item.id === 'desktop-services'
-                      ? '桌面服务'
+                      ? 'noVNC 与桌面桥接'
                       : item.id === 'cdp-bridge'
                         ? '9333 调试桥'
                         : item.id === 'browser-fingerprint'

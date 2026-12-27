@@ -98,10 +98,21 @@ export function DesktopQuickComposer({
   async function submit() {
     const text = draft.trim()
     if (!text || disabled) return
-    const ok = await sendMessage(text)
-    if (ok) {
-      setOpen(false)
-      onSubmittedInStandalone?.()
+    const loadingToastId = toast.loading(
+      sendMode === 'clipboard' ? '正在改写并复制英文…' : '正在翻译并发送到 :99…',
+    )
+    setOpen(false)
+    onSubmittedInStandalone?.()
+    try {
+      const ok = await sendMessage(text)
+      toast.dismiss(loadingToastId)
+      if (!ok) {
+        setOpen(true)
+      }
+    } catch (error) {
+      toast.dismiss(loadingToastId)
+      toast.error(error instanceof Error ? error.message : '发送失败')
+      setOpen(true)
     }
   }
 

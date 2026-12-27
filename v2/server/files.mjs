@@ -13,6 +13,7 @@ import {
   toUncFilePath,
   toWslUnc,
 } from './paths.mjs'
+import { runInWslRunner } from './wsl-runner.mjs'
 
 const IMAGE_MIME_MAP = {
   '.png': 'image/png',
@@ -678,25 +679,21 @@ export class WorkspaceFiles {
       'fi',
     ].join('\n')
     try {
-      const { stdout } = await execFileAsync(
-        'wsl.exe',
-        ['-d', this.distro, '--exec', '/bin/sh', '-c', script, '_', cwd, mode, skipStatus ? '1' : '0'],
-        {
-          timeout: 15_000,
-          maxBuffer: 2 * 1024 * 1024,
-          windowsHide: true,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            WSLENV: [process.env.WSLENV, 'GIT_TERMINAL_PROMPT:GIT_OPTIONAL_LOCKS:GIT_PAGER']
-              .filter(Boolean)
-              .join(':'),
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_OPTIONAL_LOCKS: '0',
-            GIT_PAGER: 'cat',
-          },
+      const res = await runInWslRunner({
+        distro: this.distro,
+        cwd,
+        argv: ['/bin/sh', '-c', script, '_', cwd, mode, skipStatus ? '1' : '0'],
+        env: {
+          GIT_TERMINAL_PROMPT: '0',
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_PAGER: 'cat',
         },
-      )
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+      })
+      if (res.timedOut) throw Object.assign(new Error('git diff timeout'), { code: 'ETIMEDOUT' })
+      if (res.code !== 0) throw new Error(String(res.stderr || 'git diff failed').trim())
+      const stdout = res.stdout
       const d1 = stdout.indexOf('\x1e__CZH_D1__\x1e\n')
       if (d1 < 0) {
         return { isRepo: false, cwd, toplevel: null, scope: mode, branch: null, diff: '', status: [], untracked: [], truncated: false }

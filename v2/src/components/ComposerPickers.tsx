@@ -45,13 +45,13 @@ const PERMISSION_ICONS = {
 
 type PermissionOption = (typeof PERMISSION_OPTIONS)[number]
 
-function useCenteredActive(open: boolean, searching: boolean, activeId: string | undefined) {
+function useCenteredActive(open: boolean, activeId: string | undefined) {
   const itemRefs = useRef(new Map<string, HTMLButtonElement>())
   useEffect(() => {
-    if (!open || !searching || !activeId) return
+    if (!open || !activeId) return
     const element = itemRefs.current.get(activeId)
-    element?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  }, [open, searching, activeId])
+    element?.scrollIntoView({ block: 'nearest' })
+  }, [open, activeId])
   return itemRefs
 }
 
@@ -113,13 +113,14 @@ export function PermissionPicker({
   const typeahead = useTypeahead({
     open,
     items,
+    alwaysNavigate: true,
     onChoose: (item) => {
       onChange(item.option.value)
       setOpen(false)
     },
   })
   const searching = typeahead.query.trim().length > 0
-  const itemRefs = useCenteredActive(open, searching, typeahead.activeItem?.id)
+  const itemRefs = useCenteredActive(open, typeahead.activeItem?.id)
   const shown = searching ? typeahead.matches : items
 
   return (
@@ -159,7 +160,7 @@ export function PermissionPicker({
             const option = item.option
             const OptionIcon = PERMISSION_ICONS[option.value]
             const selected = option.value === value
-            const active = searching && index === typeahead.activeIndex
+            const active = open && index === typeahead.activeIndex
             return (
               <button
                 key={option.value}
@@ -262,18 +263,19 @@ export function ModelPicker({
   const typeahead = useTypeahead({
     open,
     items,
+    alwaysNavigate: true,
     onChoose: (item) => {
       chooseModel(item.option)
       typeahead.setQuery('')
     },
   })
   const searching = typeahead.query.trim().length > 0
-  const itemRefs = useCenteredActive(open, searching, typeahead.activeItem?.id)
+  const itemRefs = useCenteredActive(open, typeahead.activeItem?.id)
 
   function renderOption(option: ModelOption) {
     const id = option.value || '__default__'
     const selected = option.value ? option.value === selectedValue : !model
-    const active = searching && typeahead.activeItem?.id === id
+    const active = open && typeahead.activeItem?.id === id
     return (
       <button
         key={id}

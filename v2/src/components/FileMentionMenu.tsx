@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { FileText, Folder, LoaderCircle } from 'lucide-react'
 import type { FileSearchEntry } from '../types'
 import { cn } from '../lib/utils'
@@ -19,11 +20,17 @@ export function FileMentionMenu({
   onActiveIndexChange,
   onSelect,
 }: FileMentionMenuProps) {
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+
+  useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, results.length])
+
   return (
     <div className="slash-menu mention-menu" role="listbox" aria-label="引用工作区文件">
       <div className="slash-menu-head">
         <span className="slash-menu-title">引用文件 {query ? `@${query}` : '@'}</span>
-        <span className="slash-menu-hint">↑↓ 选择 · Enter/Tab 插入</span>
+        <span className="slash-menu-hint">↑↓ / Home·End · Enter/Tab 插入</span>
       </div>
       {loading && results.length === 0 ? (
         <div className="slash-menu-empty">
@@ -36,6 +43,9 @@ export function FileMentionMenu({
           {results.map((entry, index) => (
             <button
               key={entry.posixPath}
+              ref={(el) => {
+                itemRefs.current[index] = el
+              }}
               type="button"
               role="option"
               aria-selected={index === activeIndex}

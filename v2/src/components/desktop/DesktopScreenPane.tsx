@@ -36,10 +36,32 @@ function isDesktopBusy(state?: string) {
   return state === 'sending' || state === 'switching' || state === 'launching'
 }
 
+interface CanvasRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+function isValidCanvasRect(rect: unknown): rect is CanvasRect {
+  if (!rect || typeof rect !== 'object') return false
+  const r = rect as Record<string, unknown>
+  return (
+    typeof r.left === 'number' &&
+    typeof r.top === 'number' &&
+    typeof r.width === 'number' &&
+    typeof r.height === 'number' &&
+    Number.isFinite(r.left) &&
+    Number.isFinite(r.top) &&
+    r.width > 0 &&
+    r.height > 0
+  )
+}
+
 function requestVncCanvasFrame(
   iframe: HTMLIFrameElement | null,
   timeoutMs = 2000,
-): Promise<{ dataUrl: string; width: number; height: number }> {
+): Promise<{ dataUrl: string; width: number; height: number; rect: CanvasRect | null }> {
   return new Promise((resolve, reject) => {
     const win = iframe?.contentWindow
     if (!win) {
@@ -59,6 +81,7 @@ function requestVncCanvasFrame(
         ok?: boolean
         width?: number
         height?: number
+        rect?: unknown
         dataUrl?: string
         error?: string
       } | null
@@ -73,6 +96,7 @@ function requestVncCanvasFrame(
         dataUrl: data.dataUrl,
         width: typeof data.width === 'number' && data.width > 0 ? data.width : 1600,
         height: typeof data.height === 'number' && data.height > 0 ? data.height : 900,
+        rect: isValidCanvasRect(data.rect) ? data.rect : null,
       })
     }
     window.addEventListener('message', onMessage)
@@ -84,6 +108,64 @@ function requestVncCanvasFrame(
       reject(error instanceof Error ? error : new Error('发送帧请求失败'))
     }
   })
+}
+
+function useLiveOcrController(
+  active: boolean,
+  grabMode: string,
+  iframeRef: RefObject<HTMLIFrameElement | null>,
+  scaleKey: string,
+) {
+  const pollLiveOcr = useDesktop((state) => state.pollLiveOcr)
+  const clearLiveOcr = useDesktop((state) => state.clearLiveOcr)
+  const setLiveOcrError = useDesktop((state) => state.setLiveOcrError)
+  const [canvasRect, setCanvasRect] = useState<CanvasRect | null>(null)
+
+  useEffect(() => {
+    setCanvasRect(null)
+  }, [scaleKey])
+
+  useEffect(() => {
+    if (!active) {
+      setCanvasRect(null)
+      if (grabMode !== 'ocr') clearLiveOcr()
+      return
+    }
+    let cancelled = false
+    let ticking = false
+    const onRectMessage = (event: MessageEvent) => {
+      if (event.origin !== VNC_ORIGIN || event.source !== iframeRef.current?.contentWindow) return
+      const data = event.data as { type?: string; rect?: unknown } | null
+      if (!data || data.type !== 'mirror-ui:canvas-rect' || !isValidCanvasRect(data.rect)) return
+      setCanvasRect(data.rect)
+    }
+    window.addEventListener('message', onRectMessage)
+    const tick = async () => {
+      if (cancelled || ticking || document.visibilityState === 'hidden') return
+      ticking = true
+      try {
+        const frame = await requestVncCanvasFrame(iframeRef.current, 2000)
+        if (cancelled) return
+        if (frame.rect) setCanvasRect(frame.rect)
+        await pollLiveOcr(frame)
+      } catch (error) {
+        if (!cancelled) {
+          setLiveOcrError(error instanceof Error ? error.message : '读取画面帧失败')
+        }
+      } finally {
+        ticking = false
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      window.removeEventListener('message', onRectMessage)
+    }
+  }, [active, grabMode, iframeRef, pollLiveOcr, clearLiveOcr, setLiveOcrError])
+
+  return canvasRect
 }
 
 function VncFrame({
@@ -126,45 +208,72 @@ function VncFrame({
 function DesktopLiveOcrOverlay({
   stageWidth,
   stageHeight,
+  screenScale,
+  canvasRect,
+  offsetLeft = 0,
+  offsetTop = 0,
 }: {
   stageWidth: number
   stageHeight: number
+  screenScale: 'fit' | 'actual'
+  canvasRect?: CanvasRect | null
+  offsetLeft?: number
+  offsetTop?: number
 }) {
   const liveOcr = useDesktop((state) => state.liveOcr)
   const frameW = liveOcr.width > 0 ? liveOcr.width : 1600
   const frameH = liveOcr.height > 0 ? liveOcr.height : 900
-  const scale = Math.min(stageWidth / frameW, stageHeight / frameH)
-  const fittedW = frameW * scale
-  const fittedH = frameH * scale
-  const offsetX = (stageWidth - fittedW) / 2
-  const offsetY = (stageHeight - fittedH) / 2
+  let fittedW: number
+  let fittedH: number
+  let left: number
+  let top: number
+  if (canvasRect && canvasRect.width > 0 && canvasRect.height > 0) {
+    fittedW = canvasRect.width
+    fittedH = canvasRect.height
+    left = offsetLeft + canvasRect.left
+    top = offsetTop + canvasRect.top
+  } else if (screenScale === 'actual') {
+    fittedW = frameW
+    fittedH = frameH
+    left = offsetLeft + (stageWidth > frameW ? (stageWidth - frameW) / 2 : 0)
+    top = offsetTop + (stageHeight > frameH ? (stageHeight - frameH) / 2 : 0)
+  } else {
+    const fitScale = Math.min(stageWidth / frameW, stageHeight / frameH)
+    fittedW = frameW * fitScale
+    fittedH = frameH * fitScale
+    left = offsetLeft + (stageWidth - fittedW) / 2
+    top = offsetTop + (stageHeight - fittedH) / 2
+  }
+  const scale = fittedW / frameW
 
   return (
-    <div
-      className="desktop-live-ocr-overlay"
-      style={{ left: offsetX, top: offsetY, width: fittedW, height: fittedH }}
-    >
-      {liveOcr.items.map((item, idx) => {
-        const boxW = Math.max(12, item.x1 - item.x0)
-        const boxH = Math.max(8, item.y1 - item.y0)
-        const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
-        return (
-          <div
-            key={`${idx}:${item.x0}:${item.y0}`}
-            className="desktop-live-ocr-item"
-            style={{
-              left: `${(item.x0 / frameW) * 100}%`,
-              top: `${(item.y0 / frameH) * 100}%`,
-              minWidth: `${(boxW / frameW) * 100}%`,
-              maxWidth: '96%',
-              height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
-              fontSize: `${fontPx}px`,
-            }}
-          >
-            <span>{item.zh}</span>
-          </div>
-        )
-      })}
+    <div className="desktop-live-ocr-viewport">
+      <div
+        className="desktop-live-ocr-overlay"
+        style={{ left, top, width: fittedW, height: fittedH }}
+      >
+        {liveOcr.items.map((item, idx) => {
+          const boxW = Math.max(12, item.x1 - item.x0)
+          const boxH = Math.max(8, item.y1 - item.y0)
+          const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
+          return (
+            <div
+              key={`${idx}:${item.x0}:${item.y0}`}
+              className="desktop-live-ocr-item"
+              style={{
+                left: `${(item.x0 / frameW) * 100}%`,
+                top: `${(item.y0 / frameH) * 100}%`,
+                minWidth: `${(boxW / frameW) * 100}%`,
+                maxWidth: '96%',
+                height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
+                fontSize: `${fontPx}px`,
+              }}
+            >
+              <span>{item.zh}</span>
+            </div>
+          )
+        })}
+      </div>
       <div className="desktop-live-ocr-badge">
         <span className="runtime-dot is-ok" />
         <span>
@@ -348,9 +457,6 @@ export function DesktopScreenPaneView({
   const quickComposerHotkey = useDesktop((state) => state.quickComposerHotkey)
   const screenScale = useDesktop((state) => state.screenScale)
   const grabMode = useDesktop((state) => state.grabMode)
-  const pollLiveOcr = useDesktop((state) => state.pollLiveOcr)
-  const clearLiveOcr = useDesktop((state) => state.clearLiveOcr)
-  const setLiveOcrError = useDesktop((state) => state.setLiveOcrError)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const ensureBridge = useDesktop((state) => state.ensureBridge)
   const refreshBridgeStatus = useDesktop((state) => state.refreshBridgeStatus)
@@ -364,7 +470,8 @@ export function DesktopScreenPaneView({
 
   const vncReady = bridge.ready && bridge.vncOk
   const pausedForPopout = !standalone && screenPoppedOut
-  const liveOcrActive = vncReady && !screenExpanded && !pausedForPopout && grabMode === 'ocr' && screenScale === 'fit'
+  const liveOcrActive = vncReady && !screenExpanded && !pausedForPopout && grabMode === 'ocr'
+  const canvasRect = useLiveOcrController(liveOcrActive, grabMode, vncIframeRef, screenScale)
   const refreshBusy = sending || isDesktopBusy(desktopStatus?.state)
 
   function handlePopout() {
@@ -404,35 +511,6 @@ export function DesktopScreenPaneView({
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-
-  useEffect(() => {
-    if (!liveOcrActive) {
-      if (grabMode !== 'ocr') clearLiveOcr()
-      return
-    }
-    let cancelled = false
-    let ticking = false
-    const tick = async () => {
-      if (cancelled || ticking || document.visibilityState === 'hidden') return
-      ticking = true
-      try {
-        const frame = await requestVncCanvasFrame(vncIframeRef.current, 2000)
-        if (!cancelled) await pollLiveOcr(frame)
-      } catch (error) {
-        if (!cancelled) {
-          setLiveOcrError(error instanceof Error ? error.message : '读取画面帧失败')
-        }
-      } finally {
-        ticking = false
-      }
-    }
-    void tick()
-    const timer = window.setInterval(() => void tick(), 1500)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [liveOcrActive, grabMode, pollLiveOcr, clearLiveOcr, setLiveOcrError])
 
   return (
     <div className={cn('desktop-screen-pane', standalone && 'is-standalone')}>
@@ -491,7 +569,12 @@ export function DesktopScreenPaneView({
             <>
               <VncFrame iframeRef={vncIframeRef} />
               {liveOcrActive && stageSize.width > 0 && stageSize.height > 0 && (
-                <DesktopLiveOcrOverlay stageWidth={stageSize.width} stageHeight={stageSize.height} />
+                <DesktopLiveOcrOverlay
+                  stageWidth={stageSize.width}
+                  stageHeight={stageSize.height}
+                  screenScale={screenScale}
+                  canvasRect={canvasRect}
+                />
               )}
             </>
           )
@@ -541,16 +624,21 @@ export function ExpandedScreenOverlay({ translateMenu }: { translateMenu?: React
   const bridge = useDesktop((state) => state.bridge)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
   const screenScale = useDesktop((state) => state.screenScale)
+  const grabMode = useDesktop((state) => state.grabMode)
   const reconnectVnc = useDesktop((state) => state.reconnectVnc)
   const reloadMessages = useDesktop((state) => state.reloadMessages)
   const refreshSessions = useDesktop((state) => state.refreshSessions)
   const sending = useDesktop((state) => state.sending)
   const desktopStatus = useDesktop((state) => state.desktopStatus)
   const stageRef = useRef<HTMLDivElement>(null)
+  const overlayIframeRef = useRef<HTMLIFrameElement>(null)
   const [box, setBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
   // Wait briefly for the inline VNC iframe to release its websockify socket before mounting the overlay frame.
   const [frameReady, setFrameReady] = useState(false)
   const vncReady = bridge.ready && bridge.vncOk
+  const liveOcrActive = vncReady && frameReady && grabMode === 'ocr'
+  const canvasRect = useLiveOcrController(liveOcrActive, grabMode, overlayIframeRef, `${screenScale}:${box.width}x${box.height}`)
   const refreshBusy = sending || isDesktopBusy(desktopStatus?.state)
 
   useEffect(() => {
@@ -573,11 +661,12 @@ export function ExpandedScreenOverlay({ translateMenu }: { translateMenu?: React
     const el = stageRef.current
     if (!el) return
     const update = () => {
+      const rect = el.getBoundingClientRect()
+      setStageSize({ width: rect.width, height: rect.height })
       if (screenScale === 'actual') {
         setBox({ width: 1600, height: 900 })
         return
       }
-      const rect = el.getBoundingClientRect()
       const scale = Math.min(1, Math.max(0, rect.width - 32) / 1600, Math.max(0, rect.height - 32) / 900)
       setBox({
         width: Math.max(160, Math.round(1600 * scale)),
@@ -618,10 +707,23 @@ export function ExpandedScreenOverlay({ translateMenu }: { translateMenu?: React
       <div ref={stageRef} className="desktop-screen-overlay-stage">
         {vncReady ? (
           frameReady ? (
-            <VncFrame
-              style={{ width: box.width || undefined, height: box.height || undefined }}
-              className="desktop-vnc-frame-expanded"
-            />
+            <>
+              <VncFrame
+                iframeRef={overlayIframeRef}
+                style={{ width: box.width || undefined, height: box.height || undefined }}
+                className="desktop-vnc-frame-expanded"
+              />
+              {liveOcrActive && stageSize.width > 0 && stageSize.height > 0 && box.width > 0 && box.height > 0 && (
+                <DesktopLiveOcrOverlay
+                  stageWidth={box.width}
+                  stageHeight={box.height}
+                  screenScale={screenScale}
+                  canvasRect={canvasRect}
+                  offsetLeft={Math.max(0, (stageSize.width - box.width) / 2)}
+                  offsetTop={Math.max(0, (stageSize.height - box.height) / 2)}
+                />
+              )}
+            </>
           ) : (
             <div className="desktop-vnc-placeholder">
               <LoaderCircle size={20} className="animate-spin" />

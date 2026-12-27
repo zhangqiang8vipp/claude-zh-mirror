@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import {
   Braces,
   Check,
@@ -15,8 +15,9 @@ import {
 import type { ToolCall, ToolPatchHunk } from '../types'
 import { cn, summarizeToolInput } from '../lib/utils'
 import { extractToolDiffs } from '../lib/tool-diffs'
-import { DiffView } from './DiffView'
 import { Tooltip } from './ui/Tooltip'
+
+const LazyDiffView = lazy(() => import('./DiffView').then((mod) => ({ default: mod.DiffView })))
 
 function ToolIcon({ name }: { name: string }) {
   const lower = name.toLowerCase()
@@ -94,7 +95,9 @@ export function ToolCard({ tool }: { tool: ToolCall }) {
                     <code>{block.filePath}</code>
                   </Tooltip>
                 </div>
-                <DiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
+                <Suspense fallback={null}>
+                  <LazyDiffView oldValue={block.oldValue} newValue={block.newValue} fileName={block.filePath} />
+                </Suspense>
               </div>
             ))}
           </div>

@@ -111,8 +111,13 @@ export const api = {
     const qs = search.toString()
     return request<{ ok: boolean; sessions: ClaudeSessionInfo[] }>(`/api/claude/sessions${qs ? `?${qs}` : ''}`)
   },
-  claudeUsageStats: (recent = false) =>
-    request<{ ok: boolean; usage: ClaudeUsageStats }>(`/api/claude/sessions/usage${recent ? '?recent=1' : ''}`),
+  claudeUsageStats: (recent = false, refresh = false) => {
+    const q = new URLSearchParams()
+    if (recent) q.set('recent', '1')
+    if (refresh) q.set('refresh', '1')
+    const qs = q.toString()
+    return request<{ ok: boolean; usage: ClaudeUsageStats }>(`/api/claude/sessions/usage${qs ? `?${qs}` : ''}`)
+  },
   claudeSessionInfo: (sessionId: string, dir?: string) =>
     request<{ ok: boolean; session: ClaudeSessionInfo | null }>(
       `/api/claude/sessions/${encodeURIComponent(sessionId)}/info${dir ? `?dir=${encodeURIComponent(dir)}` : ''}`,
@@ -154,8 +159,13 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  deleteSession: (id: string) =>
-    request<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSession: (id: string, options?: { deleteClaudeFile?: boolean }) => {
+    const qs = options?.deleteClaudeFile ? '?deleteClaudeFile=1' : ''
+    return request<{ ok: boolean; deletedClaudeFile?: boolean; wslDeleteError?: string | null }>(
+      `/api/sessions/${encodeURIComponent(id)}${qs}`,
+      { method: 'DELETE' },
+    )
+  },
   sendMessage: (
     id: string,
     text: string,

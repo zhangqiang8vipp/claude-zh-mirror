@@ -27,6 +27,14 @@ function cleanDir(dir) {
   return normalized
 }
 
+// Historical CLI transcripts created under disabled mounts (e.g. /mnt/d/...) still live inside
+// ~/.claude/projects/; allow deleteSession to drop the unsafe dir hint and delete strictly by UUID.
+function cleanDirOrIgnore(dir) {
+  if (dir == null || dir === '') return undefined
+  const normalized = normalizePosix(String(dir))
+  return normalized && isSafeCwd(normalized) ? normalized : undefined
+}
+
 function cleanTitle(value, { optional = false } = {}) {
   if (value == null) {
     if (optional) return undefined
@@ -233,7 +241,7 @@ export class ClaudeSessionManager {
 
   async deleteSession(sessionId, { dir } = {}) {
     const id = requireUuid(sessionId)
-    const safeDir = cleanDir(dir)
+    const safeDir = cleanDirOrIgnore(dir)
     const deleteWithOptions = (withDir) => this._call('deleteSession', { sessionId: id, options: withDir && safeDir ? { dir: safeDir } : {} })
     try {
       await deleteWithOptions(true)

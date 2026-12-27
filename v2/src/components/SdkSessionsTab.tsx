@@ -127,7 +127,7 @@ export function SdkSessionsTab() {
     }
     setUsageLoading(true)
     try {
-      const res = await api.claudeUsageStats(false)
+      const res = await api.claudeUsageStats(false, force)
       usageStatsCache = { at: Date.now(), value: res.usage }
       setUsage(res.usage)
     } catch {

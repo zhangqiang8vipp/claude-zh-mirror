@@ -6,6 +6,8 @@ import path from 'node:path'
 import { createDesktopBridge } from '../server/desktop-bridge.mjs'
 import { createWorkbenchServer } from '../server/index.mjs'
 
+const FIXTURE_REPO_ROOT = path.join(os.tmpdir(), 'claude-zh-fixture-repo')
+
 test('desktop bridge starts legacy server and WSL services on demand', async () => {
   let legacyStarted = false
   const spawnCalls = []
@@ -20,7 +22,7 @@ test('desktop bridge starts legacy server and WSL services on demand', async () 
     return { killed: false, on() {}, unref() {} }
   }
   const bridge = createDesktopBridge({
-    repoRoot: 'C:/mirror-ui',
+    repoRoot: FIXTURE_REPO_ROOT,
     legacyPort: 18765,
     fetchImpl,
     spawnImpl,
@@ -36,14 +38,14 @@ test('desktop bridge starts legacy server and WSL services on demand', async () 
   assert.equal(status.attempted, true)
   const legacySpawn = spawnCalls.find((call) => call.args.some((arg) => String(arg).endsWith('server.js')))
   assert.ok(legacySpawn)
-  assert.equal(legacySpawn.options.cwd, 'C:/mirror-ui')
+  assert.equal(legacySpawn.options.cwd, FIXTURE_REPO_ROOT)
   assert.equal(legacySpawn.options.detached, true)
   if (process.platform === 'win32') {
-    assert.ok(spawnCalls.some((call) => call.command === 'wsl.exe' && call.args.includes('claude-vnc')))
+    assert.ok(spawnCalls.some((call) => call.command === 'wsl.exe' && call.args.includes('claude-vnc') && call.args.includes('claude-novnc')))
   }
 })
 
-test('desktop bridge stop tears down legacy bridge and WSL desktop units only', async () => {
+test('desktop bridge stop tears down legacy bridge and noVNC/bridge units while keeping claude-vnc alive', async () => {
   let legacyKilled = false
   const spawnCalls = []
   let legacyStarted = false
@@ -60,7 +62,7 @@ test('desktop bridge stop tears down legacy bridge and WSL desktop units only', 
     return { killed: false, on() {}, unref() {} }
   }
   const bridge = createDesktopBridge({
-    repoRoot: 'C:/mirror-ui',
+    repoRoot: FIXTURE_REPO_ROOT,
     fetchImpl,
     spawnImpl,
     pollIntervalMs: 1,
@@ -73,9 +75,10 @@ test('desktop bridge stop tears down legacy bridge and WSL desktop units only', 
   if (process.platform === 'win32') {
     const stopCall = spawnCalls.find((call) => call.command === 'wsl.exe' && call.args.includes('stop'))
     assert.ok(stopCall)
-    assert.ok(stopCall.args.includes('claude-vnc'))
+    assert.ok(stopCall.args.includes('claude-novnc'))
     assert.ok(stopCall.args.includes('claude-clip-sse'))
     assert.ok(stopCall.args.includes('claude-x99-control'))
+    assert.equal(stopCall.args.includes('claude-vnc'), false)
     assert.equal(stopCall.args.includes('mihomo'), false)
     assert.equal(stopCall.args.includes('us-killswitch'), false)
   }
@@ -101,7 +104,7 @@ test('desktop bridge proxy auto-starts legacy once when unreachable', async () =
     return { killed: false, on() {}, unref() {} }
   }
   const bridge = createDesktopBridge({
-    repoRoot: 'C:/mirror-ui',
+    repoRoot: FIXTURE_REPO_ROOT,
     fetchImpl,
     spawnImpl,
     pollIntervalMs: 1,
@@ -211,7 +214,7 @@ test('v2 server exposes desktop channel proxy, actions and allowlist', async () 
     assert.equal(calls.at(-1).legacyPath, '/api/x99-mode')
     assert.deepEqual(calls.at(-1).body, { mode: 'code' })
 
-    const realBridge = createDesktopBridge({ repoRoot: 'C:/mirror-ui', log: { warn() {} } })
+    const realBridge = createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, log: { warn() {} } })
     assert.equal(realBridge.actionPath('x99-meta'), '/api/x99-meta')
     assert.equal(realBridge.actionPath('x99-mode'), '/api/x99-mode')
     assert.equal(realBridge.actionPath('x99-rename'), '/api/x99-rename')
@@ -246,4 +249,82 @@ test('v2 server exposes desktop channel proxy, actions and allowlist', async () 
     await app.stop()
     await fsp.rm(dataDir, { recursive: true, force: true }).catch(() => {})
   }
+})
+
+test('desktop bridge controlWindow validates actions and isolates claude-vnc restart/stop', async () => {
+  const calls = []
+  const spawnImpl = (command, args) => {
+    calls.push({ command, args })
+    const stdoutHandlers = []
+    const closeHandlers = []
+    queueMicrotask(() => {
+      if (args.includes('is-active')) {
+        for (const cb of stdoutHandlers) cb('active\ninactive\ninactive\ninactive\n')
+      }
+      for (const cb of closeHandlers) cb(0)
+    })
+    return {
+      stdout: { on: (ev, cb) => { if (ev === 'data') stdoutHandlers.push(cb) } },
+      stderr: { on: () => {} },
+      on: (ev, cb) => { if (ev === 'close') closeHandlers.push(cb) },
+      kill() {},
+    }
+  }
+  const bridge = createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, spawnImpl, log: { warn() {} } })
+  const bad = await bridge.controlWindow('nuke')
+  assert.equal(bad.ok, false)
+  if (process.platform === 'win32') {
+    const restarted = await bridge.controlWindow('restart')
+    assert.equal(restarted.ok, true)
+    assert.equal(restarted.windowActive, true)
+    assert.equal(restarted.novncActive, false)
+    assert.deepEqual(calls[0].args.slice(-2), ['restart', 'claude-vnc'])
+
+    calls.length = 0
+    const stopped = await bridge.controlWindow('stop')
+    assert.equal(stopped.ok, true)
+    assert.deepEqual(calls[0].args.slice(-5), ['stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc', 'claude-vnc'])
+  }
+})
+
+test('desktop bridge respawns legacy server if previous handle exited with killed=false', async () => {
+  let spawns = 0
+  let ready = false
+  const fetchImpl = async () => {
+    if (!ready) throw new Error('ECONNREFUSED')
+    return new Response(JSON.stringify({ vncOk: true, sseOk: true, controlOk: true }), { status: 200 })
+  }
+  const spawnImpl = () => {
+    spawns += 1
+    ready = true
+    return {
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      on() {},
+      unref() {},
+    }
+  }
+  const children = []
+  const bridge = createDesktopBridge({
+    repoRoot: FIXTURE_REPO_ROOT,
+    fetchImpl,
+    spawnImpl: (...args) => {
+      const child = spawnImpl(...args)
+      children.push(child)
+      return child
+    },
+    pollIntervalMs: 1,
+    ensureTimeoutMs: 500,
+    log: { warn() {} },
+  })
+  const first = await bridge.ensureCore()
+  assert.equal(first.ready, true)
+  assert.equal(spawns, 1)
+  // Simulate external exit where Node keeps child.killed === false
+  children[0].exitCode = 0
+  ready = false
+  const second = await bridge.ensureCore()
+  assert.equal(second.ready, true)
+  assert.equal(spawns, 2)
 })

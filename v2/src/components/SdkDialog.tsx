@@ -182,8 +182,30 @@ export function SdkDialog() {
 
   useEffect(() => {
     if (!open) return
+    const order: SdkTab[] = ['overview', 'sessions', 'control', 'options']
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSdkOpen(false)
+      if (event.key === 'Escape') {
+        setSdkOpen(false)
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+        const idx = ['1', '2', '3', '4'].indexOf(event.key)
+        if (idx >= 0 && order[idx]) {
+          event.preventDefault()
+          setTab(order[idx])
+        }
+        return
+      }
+      const target = event.target as HTMLElement | null
+      const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
+      if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        setTab((cur) => {
+          const i = order.indexOf(cur)
+          if (i < 0) return cur
+          const next = event.key === 'ArrowRight' ? (i + 1) % order.length : (i - 1 + order.length) % order.length
+          return order[next]
+        })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

@@ -11,10 +11,9 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"
 # Enable Linux AT-SPI accessibility tree (read-only mirror, no OCR / no extra API calls)
 gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
 
-# Stop any existing DISPLAY=:0 claude-desktop or old :99 VNC
+# Stop any existing DISPLAY=:0 claude-desktop or old :99 Xvnc
 pkill -x claude-desktop 2>/dev/null || true
 pkill -f "Xvnc :99" 2>/dev/null || true
-pkill -f "websockify.*6080" 2>/dev/null || true
 rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
 sleep 1
 
@@ -51,11 +50,7 @@ mkdir -p /home/claude/.config/tint2
 tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
 sleep 0.5
 
-# 3. Start noVNC websockify on 127.0.0.1:6080 with 20s heartbeat (prevents WSL2 idle TCP drop!)
-websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
-sleep 0.5
-
-# 4. Unlock GNOME Keyring and launch Claude Desktop on :99 (with --disable-gpu so zero WebGL errors!)
+# 3. Unlock GNOME Keyring and launch Claude Desktop on :99 (noVNC websockify runs in claude-novnc.service)
 if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -S "/run/user/$(id -u)/bus" ]; then
   export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
 fi
@@ -68,9 +63,6 @@ trap 'pkill -P $$ 2>/dev/null || true; exit 0' TERM INT
 while true; do
   if ! kill -0 "$XVNC_PID" 2>/dev/null; then
     exit 1
-  fi
-  if ! pgrep -f "websockify.*6080" >/dev/null 2>&1; then
-    websockify --heartbeat=20 --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5999 >/tmp/novnc99.log 2>&1 &
   fi
   if ! pgrep -x tint2 >/dev/null 2>&1; then
     tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &

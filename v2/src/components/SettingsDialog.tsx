@@ -70,7 +70,28 @@ export function SettingsDialog() {
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSettingsOpen(false)
+      if (event.key === 'Escape') {
+        setSettingsOpen(false)
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+        const idx = ['1', '2', '3', '4'].indexOf(event.key)
+        if (idx >= 0 && TABS[idx]) {
+          event.preventDefault()
+          setTab(TABS[idx].value)
+        }
+        return
+      }
+      const target = event.target as HTMLElement | null
+      const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
+      if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        setTab((cur) => {
+          const i = TABS.findIndex((t) => t.value === cur)
+          if (i < 0) return cur
+          const next = event.key === 'ArrowRight' ? (i + 1) % TABS.length : (i - 1 + TABS.length) % TABS.length
+          return TABS[next].value
+        })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

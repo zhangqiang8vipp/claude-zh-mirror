@@ -206,7 +206,7 @@ interface DesktopState {
   setQuickComposerOpen: (open: boolean) => void
   toggleQuickComposer: () => void
   setQuickComposerHotkey: (hotkey: string) => string
-  setQuickComposerHotkeyStatus: (hotkey: string, registered: boolean) => void
+  setQuickComposerHotkeyStatus: (hotkey: string, registered: boolean | null) => void
   setScreenScale: (scale: DesktopScreenScale) => void
   setGrabMode: (mode: DesktopGrabMode) => Promise<void>
   setTypeSpeed: (speed: DesktopTypeSpeed) => void
@@ -520,11 +520,15 @@ export const useDesktop = create<DesktopState>((set, get) => {
       es.addEventListener('init', (event) => {
         try {
           const data = JSON.parse((event as MessageEvent).data)
+          const wasMissingVnc = !get().bridge.vncOk
           set((state) => ({
             desktopStatus: data.status || state.desktopStatus,
-            bridge: { ...state.bridge, ready: true, checked: true },
+            bridge: { ...state.bridge, ready: true, checked: true, error: null },
             eventState: 'open',
           }))
+          if (wasMissingVnc) {
+            void get().refreshBridgeStatus()
+          }
           if (typeof data.a11yEnabled === 'boolean') {
             set({ a11yEnabled: data.a11yEnabled })
             try {
@@ -839,10 +843,20 @@ export const useDesktop = create<DesktopState>((set, get) => {
 
     refreshBridgeStatus: async () => {
       try {
+        const prev = get().bridge
         const data = await desktopRequest<DesktopBridgeStatus>('/api/desktop/status', undefined, 10_000)
         bridgeStatusFailures = 0
         const next: DesktopBridgeStatus = { ...emptyBridge, ...data, starting: false, checked: true, error: null }
-        set({ bridge: next })
+        const recoveredVnc = next.ready && next.vncOk && !(prev.ready && prev.vncOk)
+        set({
+          bridge: next,
+          ...(next.ready ? { online: true } : {}),
+          ...(recoveredVnc ? { vncNonce: Date.now() } : {}),
+        })
+        if (next.ready && (!prev.ready || get().eventState === 'error' || get().eventState === 'closed')) {
+          if (get().eventState === 'error') get().disconnectEvents()
+          get().connectEvents()
+        }
         return next
       } catch (error) {
         bridgeStatusFailures += 1
@@ -1355,7 +1369,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
 
     toggleQuickComposer: () => {
       const now = Date.now()
-      if (now - lastQuickToggleAt < 140) return
+      if (now - lastQuickToggleAt < 220) return
       lastQuickToggleAt = now
       set((state) => ({ quickComposerOpen: !state.quickComposerOpen }))
     },
@@ -1387,7 +1401,7 @@ export const useDesktop = create<DesktopState>((set, get) => {
       const previous = get().grabMode
       set((state) => ({
         grabMode: mode,
-        ...(mode === 'ocr' ? { screenScale: 'fit' as DesktopScreenScale, screenOpen: true } : {}),
+        ...(mode === 'ocr' ? { screenOpen: true } : {}),
         ...(mode !== 'ocr' ? { liveOcr: { ...EMPTY_LIVE_OCR } } : { liveOcr: state.liveOcr }),
       }))
       if (mode !== 'off') {
@@ -1395,11 +1409,6 @@ export const useDesktop = create<DesktopState>((set, get) => {
       }
       if (mode === 'ocr') {
         writeBoolPref(SCREEN_OPEN_KEY, true)
-        try {
-          localStorage.setItem(SCALE_KEY, 'fit')
-        } catch {
-          // ignore
-        }
       }
       try {
         localStorage.setItem('claude-zh-desktop-grab-mode', mode)

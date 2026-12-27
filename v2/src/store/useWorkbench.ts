@@ -298,7 +298,7 @@ interface WorkbenchState {
   refreshWorkspaces: () => Promise<void>
   openSession: (id: string) => Promise<void>
   newSession: (cwd?: string) => Promise<void>
-  deleteSession: (id: string) => Promise<void>
+  deleteSession: (id: string, options?: { deleteClaudeFile?: boolean }) => Promise<void>
   sendMessage: (
     text: string,
     options?: { mode?: 'queue' | 'interrupt'; priority?: TurnPriority; attachments?: AttachmentPayload[] },
@@ -585,9 +585,9 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  async deleteSession(id) {
+  async deleteSession(id, options) {
     try {
-      await api.deleteSession(id)
+      const res = await api.deleteSession(id, options)
       const remaining = get().sessions.filter((item) => item.id !== id)
       set({ sessions: remaining })
       if (get().activeId === id) {
@@ -597,6 +597,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
         const next = remaining[0]
         if (next) await get().openSession(next.id)
         else await get().newSession()
+      }
+      if (options?.deleteClaudeFile) {
+        if (res.deletedClaudeFile) {
+          get().toast('已删除本地记录及 WSL 中的 Claude 原始会话文件', 'success')
+        } else if (res.wslDeleteError) {
+          get().toast(`本地记录已删除，但 WSL 原始会话文件删除失败：${res.wslDeleteError}`, 'error')
+        }
       }
     } catch (error) {
       get().toast(error instanceof Error ? error.message : '删除失败', 'error')

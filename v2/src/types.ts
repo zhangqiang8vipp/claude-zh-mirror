@@ -59,6 +59,7 @@ export interface SessionSummary {
   fastMode: boolean
   ultracode: boolean
   modelActual?: string | null
+  claudeSessionId?: string | null
   permissionMode: PermissionMode
   status: string
   messageCount?: number
@@ -275,6 +276,32 @@ export interface QuotaExtraUsage {
   currency: string
 }
 
+export interface QuotaBehaviorItem {
+  name: string
+  pct: number
+}
+
+export interface QuotaBehaviorRecommendation {
+  key: string
+  pct: number | null
+  title: string
+  detail: string | null
+}
+
+export interface QuotaBehaviorWindow {
+  requestCount: number
+  sessionCount: number
+  models: QuotaBehaviorItem[]
+  mcpServers: QuotaBehaviorItem[]
+  skills: QuotaBehaviorItem[]
+  recommendations: QuotaBehaviorRecommendation[]
+}
+
+export interface QuotaBehaviors {
+  day: QuotaBehaviorWindow | null
+  week: QuotaBehaviorWindow | null
+}
+
 export interface PlanQuotaSnapshot {
   updatedAt: number
   responseAt?: number | null
@@ -284,6 +311,7 @@ export interface PlanQuotaSnapshot {
   rateLimitsAvailable: boolean
   windows: QuotaWindow[]
   breakdown: QuotaBreakdownRow[]
+  behaviors?: QuotaBehaviors | null
   extraUsage: QuotaExtraUsage | null
   meter: { showFrom: number; warning: number; critical: number }
   sessionCostUsd: number | null

@@ -121,4 +121,29 @@ test('mergeQuotaSnapshot blocks stale overwrites in same window, isolates accoun
   assert.equal(computeQuotaBackoffMs(2), 120_000)
   assert.equal(computeQuotaBackoffMs(5), 15 * 60_000)
   assert.equal(computeQuotaBackoffMs(10), 15 * 60_000)
+
+  // Empty rate_limits: null from an idle CLI must not wipe still-valid windows or overwrite freshness.
+  const emptySdkRaw = {
+    subscription_type: 'pro',
+    rate_limits_available: true,
+    rate_limits: null,
+    behaviors: {
+      week: {
+        request_count: 221,
+        session_count: 18,
+        models: [{ name: 'claude-opus-5-6', pct: 99 }],
+        mcp_servers: [{ name: 'ccd_turn', pct: 19 }],
+        skills: [{ name: 'optix-render', pct: 2 }],
+        recommendations: [{ key: 'long_context', pct: 69, title: 'Start fresh', detail: 'run /clear' }],
+      },
+    },
+  }
+  const emptyNormalized = normalizeUsageQuota(emptySdkRaw, { now: 9000, responseAt: 9000, source: 'sdk-usage', accountKey: accA })
+  const preserved = mergeQuotaSnapshot(freshLive, emptyNormalized, { now: Date.parse('2026-12-27T15:00:00Z') })
+  assert.equal(preserved.windows.length, 1)
+  assert.equal(preserved.windows[0].percent, 85)
+  assert.equal(preserved.responseAt, 5000)
+  assert.equal(preserved.source, 'rate-limit-event')
+  assert.equal(preserved.behaviors?.week?.requestCount, 221)
+  assert.equal(preserved.behaviors?.week?.mcpServers[0].name, 'ccd_turn')
 })

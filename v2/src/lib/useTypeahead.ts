@@ -13,6 +13,7 @@ interface UseTypeaheadOptions<T extends TypeaheadItem> {
   onChoose: (item: T) => void
   enabled?: boolean
   filter?: boolean
+  alwaysNavigate?: boolean
 }
 
 export function typeaheadScore(item: TypeaheadItem, rawQuery: string): number {
@@ -42,6 +43,7 @@ export function useTypeahead<T extends TypeaheadItem>({
   onChoose,
   enabled = true,
   filter = true,
+  alwaysNavigate = false,
 }: UseTypeaheadOptions<T>) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -82,9 +84,10 @@ export function useTypeahead<T extends TypeaheadItem>({
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable),
       )
       const searching = query.trim().length > 0
+      const canNavigate = alwaysNavigate || searching
 
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        if (!searching || matches.length === 0) return
+        if (!canNavigate || matches.length === 0) return
         event.preventDefault()
         setActiveIndex((index) =>
           event.key === 'ArrowDown'
@@ -93,8 +96,13 @@ export function useTypeahead<T extends TypeaheadItem>({
         )
         return
       }
+      if ((event.key === 'Home' || event.key === 'End') && alwaysNavigate && matches.length > 0 && !typingTarget) {
+        event.preventDefault()
+        setActiveIndex(event.key === 'Home' ? 0 : matches.length - 1)
+        return
+      }
       if (event.key === 'Enter') {
-        if (!searching || matches.length === 0) return
+        if (!canNavigate || matches.length === 0) return
         event.preventDefault()
         const chosen = matches[Math.min(activeIndex, matches.length - 1)]
         if (chosen) onChooseRef.current(chosen)
@@ -121,7 +129,7 @@ export function useTypeahead<T extends TypeaheadItem>({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, enabled, query, matches, activeIndex])
+  }, [open, enabled, alwaysNavigate, query, matches, activeIndex])
 
   const activeItem = matches.length ? matches[Math.min(activeIndex, matches.length - 1)] : null
 

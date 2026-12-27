@@ -1,9 +1,21 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { decodeWslText } from './claude-bridge.mjs'
+import { disposeWslRunner } from './wsl-runner.mjs'
 
 const execFileAsync = promisify(execFile)
 const DISTRO_RE = /^[A-Za-z0-9._-]+$/
+const STATUS_CACHE_TTL_MS = 3_000
+const statusCache = new Map()
+const statusInflight = new Map()
+
+function invalidateWslStatusCache(distro) {
+  const key = String(distro || '').trim().toLowerCase()
+  if (key) {
+    statusCache.delete(key)
+    statusInflight.delete(key)
+  }
+}
 
 export function assertValidDistro(distro) {
   const name = String(distro || '').trim()
@@ -50,23 +62,37 @@ export function parseWslListVerbose(text, targetDistro) {
   }
 }
 
-export async function getWslDistroStatus(distro) {
+export async function getWslDistroStatus(distro, { force = false } = {}) {
   const safeDistro = assertValidDistro(distro)
   if (process.platform !== 'win32') {
     return { distro: safeDistro, exists: false, isDefault: false, running: false, state: 'Unsupported', version: null }
   }
-  try {
-    const { stdout } = await execFileAsync('wsl.exe', ['-l', '-v'], {
-      encoding: 'buffer',
-      timeout: 8000,
-      windowsHide: true,
-    })
-    return parseWslListVerbose(decodeWslText(stdout), safeDistro)
-  } catch (error) {
-    const raw = error?.stderr?.length ? error.stderr : error?.stdout?.length ? error.stdout : ''
-    const detail = raw ? decodeWslText(raw) : String(error?.message || '')
-    throw Object.assign(new Error(`读取 WSL 状态失败：${detail.trim().slice(0, 180) || 'unknown error'}`), { statusCode: 502 })
+  const key = safeDistro.toLowerCase()
+  if (!force) {
+    const cached = statusCache.get(key)
+    if (cached && Date.now() - cached.at < STATUS_CACHE_TTL_MS) return cached.value
+    if (statusInflight.has(key)) return statusInflight.get(key)
   }
+  const pending = (async () => {
+    try {
+      const { stdout } = await execFileAsync('wsl.exe', ['-l', '-v'], {
+        encoding: 'buffer',
+        timeout: 8000,
+        windowsHide: true,
+      })
+      const parsed = parseWslListVerbose(decodeWslText(stdout), safeDistro)
+      statusCache.set(key, { at: Date.now(), value: parsed })
+      return parsed
+    } catch (error) {
+      const raw = error?.stderr?.length ? error.stderr : error?.stdout?.length ? error.stdout : ''
+      const detail = raw ? decodeWslText(raw) : String(error?.message || '')
+      throw Object.assign(new Error(`读取 WSL 状态失败：${detail.trim().slice(0, 180) || 'unknown error'}`), { statusCode: 502 })
+    } finally {
+      if (statusInflight.get(key) === pending) statusInflight.delete(key)
+    }
+  })()
+  statusInflight.set(key, pending)
+  return pending
 }
 
 export async function startWslDistro(distro) {
@@ -74,6 +100,7 @@ export async function startWslDistro(distro) {
   if (process.platform !== 'win32') {
     throw Object.assign(new Error('仅支持在 Windows 上控制 WSL 发行版'), { statusCode: 501 })
   }
+  invalidateWslStatusCache(safeDistro)
   try {
     await execFileAsync('wsl.exe', ['-d', safeDistro, '--exec', 'true'], {
       encoding: 'buffer',
@@ -87,7 +114,8 @@ export async function startWslDistro(distro) {
       statusCode: 502,
     })
   }
-  return getWslDistroStatus(safeDistro)
+  invalidateWslStatusCache(safeDistro)
+  return getWslDistroStatus(safeDistro, { force: true })
 }
 
 export async function stopWslDistro(distro) {
@@ -95,6 +123,8 @@ export async function stopWslDistro(distro) {
   if (process.platform !== 'win32') {
     throw Object.assign(new Error('仅支持在 Windows 上控制 WSL 发行版'), { statusCode: 501 })
   }
+  invalidateWslStatusCache(safeDistro)
+  disposeWslRunner(safeDistro)
   try {
     // Only terminate the target distro; never run `wsl --shutdown` which stops docker-desktop and other distros.
     await execFileAsync('wsl.exe', ['--terminate', safeDistro], {
@@ -109,5 +139,6 @@ export async function stopWslDistro(distro) {
       statusCode: 502,
     })
   }
-  return getWslDistroStatus(safeDistro)
+  invalidateWslStatusCache(safeDistro)
+  return getWslDistroStatus(safeDistro, { force: true })
 }

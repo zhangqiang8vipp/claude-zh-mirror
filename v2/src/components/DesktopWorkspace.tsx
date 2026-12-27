@@ -479,11 +479,14 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
   const deactivate = useDesktop((state) => state.deactivate)
   const bridgeReady = useDesktop((state) => state.bridge.ready)
   const bridgeVncOk = useDesktop((state) => state.bridge.vncOk)
+  const eventState = useDesktop((state) => state.eventState)
+  const refreshBridgeStatus = useDesktop((state) => state.refreshBridgeStatus)
   const screenExpanded = useDesktop((state) => state.screenExpanded)
   const setScreenExpanded = useDesktop((state) => state.setScreenExpanded)
   const setScreenPoppedOut = useDesktop((state) => state.setScreenPoppedOut)
   const setScreenTopmost = useDesktop((state) => state.setScreenTopmost)
   const setQuickComposerHotkeyStatus = useDesktop((state) => state.setQuickComposerHotkeyStatus)
+  const setQuickComposerOpen = useDesktop((state) => state.setQuickComposerOpen)
   const toggleQuickComposer = useDesktop((state) => state.toggleQuickComposer)
   // The desktop bridge is shared by both channels: desktop chat needs it, and
   // CLI keeps working as soon as the shared :99 screen panel is open.
@@ -496,6 +499,39 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
   }, [active, activate, deactivate])
 
   useDesktopBridgePolling(active, bridgeReady, bridgeVncOk)
+
+  // Standalone ?window=screen does not mount SidebarRuntimeCard; keep a passive reconnect check
+  // so recovering from a server/bridge restart restores :99 automatically without waking stopped services.
+  useEffect(() => {
+    if (!forceActive) return
+    let lastRefresh = Date.now()
+    const checkNow = () => {
+      const state = useDesktop.getState()
+      if (state.bridge.starting) return
+      void refreshBridgeStatus()
+    }
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return
+      const now = Date.now()
+      if (now - lastRefresh < 2500) return
+      lastRefresh = now
+      checkNow()
+    }
+    const degraded = !bridgeReady || !bridgeVncOk || eventState !== 'open'
+    const timer = degraded
+      ? window.setInterval(() => {
+          if (document.visibilityState === 'hidden') return
+          checkNow()
+        }, 3000)
+      : null
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
+    return () => {
+      if (timer !== null) window.clearInterval(timer)
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
+    }
+  }, [forceActive, bridgeReady, bridgeVncOk, eventState, refreshBridgeStatus])
 
   // Listen to native WebView2 messages (companion window lifecycle, topmost state, customizable hotkey).
   useEffect(() => {
@@ -524,8 +560,13 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
         setScreenTopmost(payload.topmost)
       } else if (payload.type === 'quick-composer-toggle') {
         if (document.body.dataset.hotkeyRecording !== '1') toggleQuickComposer()
+      } else if (payload.type === 'quick-composer-open') {
+        if (document.body.dataset.hotkeyRecording !== '1') setQuickComposerOpen(true)
       } else if (payload.type === 'quick-hotkey-status' && typeof payload.hotkey === 'string') {
-        setQuickComposerHotkeyStatus(payload.hotkey, Boolean(payload.registered))
+        setQuickComposerHotkeyStatus(
+          payload.hotkey,
+          typeof payload.registered === 'boolean' ? payload.registered : null,
+        )
       }
     }
     wv.addEventListener('message', onMessage)
@@ -534,7 +575,7 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
       wv.postMessage?.({ type: 'screen-ready' })
     }
     return () => wv.removeEventListener?.('message', onMessage)
-  }, [forceActive, setScreenPoppedOut, setScreenTopmost, setQuickComposerHotkeyStatus, toggleQuickComposer])
+  }, [forceActive, setScreenPoppedOut, setScreenTopmost, setQuickComposerHotkeyStatus, setQuickComposerOpen, toggleQuickComposer])
 
   // Highest-priority JS capture-phase shortcut (also serves browser / CDP mode).
   useEffect(() => {
@@ -1148,19 +1189,20 @@ export function DesktopRuntimeCard() {
         }
         setPowered(true)
         writeBoolPref(DESKTOP_ENABLED_KEY, true)
-        toast.success('桌面服务已启动')
+        toast.success('noVNC 与桌面桥接已连接')
       } else {
         await new Promise((resolve) => window.setTimeout(resolve, 500))
         await refreshBridgeStatus()
+        useDesktop.getState().clearLiveOcr()
         useDesktop.setState({
           bridge: { ...useDesktop.getState().bridge, vncOk: false, sseOk: false, controlOk: false },
         })
         setPowered(false)
         writeBoolPref(DESKTOP_ENABLED_KEY, false)
-        toast.success('桌面服务已停止')
+        toast.success('已关闭 noVNC 与桥接（Claude Desktop 窗口保持运行）')
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '切换桌面服务失败')
+      toast.error(error instanceof Error ? error.message : '切换 noVNC 与桥接失败')
     } finally {
       setBusy(false)
     }
@@ -1171,12 +1213,12 @@ export function DesktopRuntimeCard() {
       <div className="runtime-switch-row">
         <span className={cn('runtime-dot', busy ? 'is-warn' : powered && online ? 'is-ok' : powered ? 'is-warn' : 'is-down')} />
         <div className="runtime-switch-copy">
-          <span className="runtime-label">桌面版</span>
-          <span className="runtime-sub">{busy ? '处理中…' : powered ? '已开启' : '已关闭'}</span>
+          <span className="runtime-label">noVNC 画面</span>
+          <span className="runtime-sub">{busy ? '处理中…' : powered ? '已连接' : '已关闭'}</span>
         </div>
         <Switch
           checked={powered}
-          aria-label="开关桌面版"
+          aria-label="开关桌面版 noVNC"
           disabled={busy}
           onCheckedChange={() => void togglePower()}
         />

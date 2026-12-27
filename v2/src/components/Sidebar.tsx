@@ -27,6 +27,7 @@ import { ClaudeBrandIcon } from './ClaudeBrandIcon'
 
 const COLLAPSED_PROJECTS_KEY = 'claude-zh-collapsed-projects'
 import { ConfirmDialog } from './ui/ConfirmDialog'
+import { Checkbox } from './ui/Checkbox'
 import { Tooltip } from './ui/Tooltip'
 import { DesktopSessionList } from './DesktopSessionList'
 import { SidebarRuntimeCard } from './SidebarRuntimeCard'
@@ -60,8 +61,34 @@ export function Sidebar() {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() =>
     readStringSetPref(COLLAPSED_PROJECTS_KEY),
   )
-  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string
+    title: string
+    claudeSessionId?: string | null
+  } | null>(null)
+  const [alsoDeleteWslFile, setAlsoDeleteWslFile] = useState(false)
   const [envOpen, setEnvOpen] = useState(false)
+
+  useEffect(() => {
+    const onToggleEnv = () => setEnvOpen((prev) => !prev)
+    window.addEventListener('claude-zh:toggle-env', onToggleEnv)
+    return () => window.removeEventListener('claude-zh:toggle-env', onToggleEnv)
+  }, [])
+
+  useEffect(() => {
+    if (!pendingDelete?.claudeSessionId) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if (event.key.toLowerCase() === 'd') {
+        event.preventDefault()
+        setAlsoDeleteWslFile((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pendingDelete?.claudeSessionId])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -94,15 +121,18 @@ export function Sidebar() {
     await newSession()
   }
 
-  function handleDelete(id: string, title: string) {
-    setPendingDelete({ id, title: title || 'New session' })
+  function handleDelete(id: string, title: string, claudeSessionId?: string | null) {
+    setAlsoDeleteWslFile(false)
+    setPendingDelete({ id, title: title || 'New session', claudeSessionId: claudeSessionId || null })
   }
 
   async function confirmDelete() {
     const target = pendingDelete
     if (!target) return
+    const deleteWsl = Boolean(target.claudeSessionId && alsoDeleteWslFile)
     setPendingDelete(null)
-    await deleteSession(target.id)
+    setAlsoDeleteWslFile(false)
+    await deleteSession(target.id, { deleteClaudeFile: deleteWsl })
   }
 
   function toggleTheme(event: MouseEvent<HTMLButtonElement>) {
@@ -177,9 +207,18 @@ export function Sidebar() {
           <div className="sidebar-search">
             <Search size={13} />
             <input
+              id="sidebar-search-input"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索会话"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (query) setQuery('')
+                  else event.currentTarget.blur()
+                }
+              }}
+              placeholder="搜索会话 (Ctrl+Shift+L)"
               spellCheck={false}
               aria-label="搜索会话"
             />
@@ -188,9 +227,18 @@ export function Sidebar() {
           <div className="sidebar-search">
             <Search size={13} />
             <input
+              id="sidebar-search-input"
               value={desktopQuery}
               onChange={(event) => setDesktopQuery(event.target.value)}
-              placeholder="搜索桌面会话"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (desktopQuery) setDesktopQuery('')
+                  else event.currentTarget.blur()
+                }
+              }}
+              placeholder="搜索桌面会话 (Ctrl+Shift+L)"
               spellCheck={false}
               aria-label="搜索桌面会话"
             />
@@ -246,7 +294,31 @@ export function Sidebar() {
                                 tabIndex={0}
                                 onClick={() => void openSession(session.id)}
                                 onKeyDown={(event) => {
-                                  if (event.key === 'Enter' || event.key === ' ') void openSession(session.id)
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault()
+                                    void openSession(session.id)
+                                    return
+                                  }
+                                  if (event.key === 'Delete') {
+                                    event.preventDefault()
+                                    handleDelete(session.id, session.title, session.claudeSessionId)
+                                    return
+                                  }
+                                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+                                    event.preventDefault()
+                                    const all = Array.from(document.querySelectorAll('.sidebar .session-item')) as HTMLElement[]
+                                    const cur = all.indexOf(event.currentTarget)
+                                    if (cur < 0 || !all.length) return
+                                    const nextIdx = event.key === 'Home'
+                                      ? 0
+                                      : event.key === 'End'
+                                        ? all.length - 1
+                                        : event.key === 'ArrowDown'
+                                          ? (cur + 1) % all.length
+                                          : (cur - 1 + all.length) % all.length
+                                    all[nextIdx]?.focus()
+                                    all[nextIdx]?.scrollIntoView({ block: 'nearest' })
+                                  }
                                 }}
                               >
                                 <span className="session-icon-wrap">
@@ -287,7 +359,7 @@ export function Sidebar() {
                                     className="session-delete"
                                     onClick={(event) => {
                                       event.stopPropagation()
-                                      void handleDelete(session.id, session.title)
+                                      void handleDelete(session.id, session.title, session.claudeSessionId)
                                     }}
                                   >
                                     <Trash2 size={13} />
@@ -351,12 +423,42 @@ export function Sidebar() {
         icon="trash"
         title="删除这个会话？"
         target={pendingDelete?.title || 'New session'}
-        description="仅移除工作台里的本地对话记录。"
-        impacts={[{ text: 'WSL 中的 Claude 原始会话文件不会受影响', tone: 'safe' }]}
-        confirmLabel="删除会话"
-        onCancel={() => setPendingDelete(null)}
+        description={
+          pendingDelete?.claudeSessionId
+            ? alsoDeleteWslFile
+              ? '将同时移除工作台记录与 WSL 原始会话文件。'
+              : '默认仅移除工作台里的本地对话记录。'
+            : '仅移除工作台里的本地对话记录。'
+        }
+        impacts={
+          pendingDelete?.claudeSessionId
+            ? [
+                alsoDeleteWslFile
+                  ? { text: 'WSL 中的 Claude 原始会话文件将被永久删除，无法恢复', tone: 'danger' }
+                  : { text: 'WSL 中的 Claude 原始会话文件不会受影响', tone: 'safe' },
+              ]
+            : [{ text: '此会话未关联 WSL 中的 Claude 原始会话文件', tone: 'neutral' }]
+        }
+        confirmLabel={pendingDelete?.claudeSessionId && alsoDeleteWslFile ? '一并彻底删除' : '删除会话'}
+        onCancel={() => {
+          setPendingDelete(null)
+          setAlsoDeleteWslFile(false)
+        }}
         onConfirm={() => void confirmDelete()}
-      />
+      >
+        {pendingDelete?.claudeSessionId && (
+          <label className="confirm-option-row" htmlFor="delete-wsl-session-file">
+            <Checkbox
+              id="delete-wsl-session-file"
+              checked={alsoDeleteWslFile}
+              onCheckedChange={setAlsoDeleteWslFile}
+              ariaLabel="同时删除 WSL 中的 Claude 原始会话文件"
+            />
+            <span>同时删除 WSL 中的 Claude 原始会话文件</span>
+            <kbd className="confirm-kbd ml-auto">D</kbd>
+          </label>
+        )}
+      </ConfirmDialog>
 
       <EnvironmentDialog open={envOpen} onClose={() => setEnvOpen(false)} />
     </aside>

@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import {
   BookOpen,
   Bot,
@@ -137,6 +137,11 @@ export function SlashCommandMenu({
   onRefresh: () => void
 }) {
   const filtered = useMemo(() => filterSlashCommands(commands, query), [commands, query])
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+
+  useEffect(() => {
+    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, filtered.length])
 
   return (
     <div className="slash-menu" role="listbox" aria-label="Claude Code 斜杠命令">
@@ -188,6 +193,9 @@ export function SlashCommandMenu({
           return (
             <button
               key={command.name}
+              ref={(el) => {
+                itemRefs.current[index] = el
+              }}
               type="button"
               role="option"
               aria-selected={active}
@@ -213,7 +221,7 @@ export function SlashCommandMenu({
       </div>
 
       <div className="slash-menu-foot">
-        <span>↑↓ 选择</span>
+        <span>↑↓ / PgUp·PgDn / Home·End</span>
         <span>Enter / Tab 补全</span>
         <span>Esc 关闭</span>
       </div>

@@ -119,6 +119,7 @@ export function mergeQuotaSnapshot(prev, next, { now = Date.now() } = {}) {
   const nextAt = next.responseAt ?? next.updatedAt ?? now
   const prevWindows = Array.isArray(prev.windows) ? prev.windows : []
   const nextWindows = Array.isArray(next.windows) ? next.windows : []
+  const hasNextWindows = nextWindows.length > 0
   const mergedWindows = nextWindows.map((win) => {
     const oldWin = prevWindows.find((item) => item.key === win.key)
     if (!oldWin) return { ...win }
@@ -129,8 +130,12 @@ export function mergeQuotaSnapshot(prev, next, { now = Date.now() } = {}) {
     }
     return { ...win }
   })
-  // Carry forward still-valid sibling windows missing from partial snapshots (e.g. single-window rate_limit_event).
-  if (next.source === 'rate-limit-event' || next.source === 'usage-report') {
+  // Carry forward still-valid windows whenever an incoming snapshot is partial or returns rate_limits: null.
+  const shouldCarryWindows =
+    next.source === 'rate-limit-event' ||
+    next.source === 'usage-report' ||
+    !hasNextWindows
+  if (shouldCarryWindows) {
     for (const oldWin of prevWindows) {
       if (mergedWindows.some((w) => w.key === oldWin.key)) continue
       const oldResets = oldWin.resetsAt ? Date.parse(oldWin.resetsAt) : Number.NaN
@@ -138,19 +143,46 @@ export function mergeQuotaSnapshot(prev, next, { now = Date.now() } = {}) {
       mergedWindows.push({ ...oldWin })
     }
   }
+  const keepPrevFreshness = !hasNextWindows && mergedWindows.length > 0
   return {
     ...next,
-    updatedAt: Math.max(next.updatedAt || now, prev.updatedAt || 0),
-    responseAt: Math.max(nextAt, prevAt),
-    source: nextAt >= prevAt ? next.source : prev.source,
+    updatedAt: keepPrevFreshness ? (prev.updatedAt || now) : Math.max(next.updatedAt || now, prev.updatedAt || 0),
+    responseAt: keepPrevFreshness ? prevAt : Math.max(nextAt, prevAt),
+    source: keepPrevFreshness ? prev.source : (nextAt >= prevAt ? next.source : prev.source),
     subscriptionType: next.subscriptionType || prev.subscriptionType || null,
     accountKey: next.accountKey || prev.accountKey || null,
     windows: mergedWindows,
     breakdown: Array.isArray(next.breakdown) && next.breakdown.length > 0
       ? next.breakdown
       : (Array.isArray(prev.breakdown) ? prev.breakdown : []),
+    behaviors: next.behaviors || prev.behaviors || null,
     extraUsage: next.extraUsage ?? prev.extraUsage ?? null,
     sessionCostUsd: next.sessionCostUsd ?? prev.sessionCostUsd ?? null,
+  }
+}
+
+function normalizeBehaviorWindow(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const pickList = (arr) => (Array.isArray(arr) ? arr : [])
+    .filter((item) => item && typeof item === 'object' && typeof item.name === 'string' && typeof item.pct === 'number')
+    .slice(0, 6)
+    .map((item) => ({ name: item.name, pct: Math.round(item.pct) }))
+  const recommendations = (Array.isArray(raw.recommendations) ? raw.recommendations : [])
+    .filter((item) => item && typeof item === 'object' && typeof item.title === 'string')
+    .slice(0, 3)
+    .map((item) => ({
+      key: String(item.key || ''),
+      pct: typeof item.pct === 'number' ? Math.round(item.pct) : null,
+      title: item.title,
+      detail: typeof item.detail === 'string' ? item.detail : null,
+    }))
+  return {
+    requestCount: typeof raw.request_count === 'number' ? raw.request_count : 0,
+    sessionCount: typeof raw.session_count === 'number' ? raw.session_count : 0,
+    models: pickList(raw.models),
+    mcpServers: pickList(raw.mcp_servers),
+    skills: pickList(raw.skills),
+    recommendations,
   }
 }
 
@@ -274,6 +306,14 @@ export function normalizeUsageQuota(raw, { now = Date.now(), responseAt = now, s
       }
     : null
 
+  const rawBehaviors = raw.behaviors && typeof raw.behaviors === 'object' ? raw.behaviors : null
+  const behaviors = rawBehaviors
+    ? {
+        day: normalizeBehaviorWindow(rawBehaviors.day),
+        week: normalizeBehaviorWindow(rawBehaviors.week),
+      }
+    : null
+
   return {
     updatedAt: now,
     responseAt: responseAt ?? now,
@@ -285,6 +325,7 @@ export function normalizeUsageQuota(raw, { now = Date.now(), responseAt = now, s
     rateLimitsAvailable: raw.rate_limits_available === true || windows.length > 0,
     windows,
     breakdown,
+    behaviors: behaviors && (behaviors.day || behaviors.week) ? behaviors : null,
     extraUsage,
     meter,
     sessionCostUsd: typeof raw.session?.total_cost_usd === 'number' ? raw.session.total_cost_usd : null,

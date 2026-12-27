@@ -117,14 +117,15 @@ sealed class ScreenWindowForm : Form
         ActiveStateChanged?.Invoke(false);
     }
 
-    public void ToggleQuickComposer()
+    public void PostQuickComposer(bool openOnly)
     {
         if (!_webReady || _webView.CoreWebView2 == null) return;
         try
         {
             ActiveControl = _webView;
             _webView.Focus();
-            _webView.CoreWebView2.PostWebMessageAsJson("{\"type\":\"quick-composer-toggle\"}");
+            string type = openOnly ? "quick-composer-open" : "quick-composer-toggle";
+            _webView.CoreWebView2.PostWebMessageAsJson($"{{\"type\":\"{type}\"}}");
         }
         catch { }
     }

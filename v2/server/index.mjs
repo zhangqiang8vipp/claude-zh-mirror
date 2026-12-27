@@ -3,7 +3,10 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+const gzipAsync = promisify(zlib.gzip)
 import { DIST_DIR, ROOT_DIR, ALLOWED_PROJECTS, DEFAULT_DISTRO, isSafeCwd } from './paths.mjs'
 import { WorkbenchStore, createId, sanitizeTitle, PERMISSION_MODES, EFFORT_LEVELS, normalizePermissionMode } from './store.mjs'
 import { SessionEventBus } from './events.mjs'
@@ -28,6 +31,7 @@ import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 import { createDesktopBridge } from './desktop-bridge.mjs'
 import { getWslDistroStatus, startWslDistro, stopWslDistro } from './wsl-control.mjs'
+import { disposeWslRunner } from './wsl-runner.mjs'
 import {
   computeQuotaBackoffMs,
   hasExpiredQuotaWindow,
@@ -181,6 +185,63 @@ export async function createWorkbenchServer({
   const slashCommandInflight = new Map()
   const SLASH_COMMAND_TTL_MS = 5 * 60_000
   const PERSISTED_CATALOG_TTL_MS = 24 * 60 * 60_000
+  const GZIP_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json'])
+  const GZIP_MIN_BYTES = 1024
+  const GZIP_MAX_BYTES = 2 * 1024 * 1024
+  const GZIP_CACHE_MAX_ENTRIES = 40
+  const gzipAssetCache = new Map()
+
+  function createTimedCache({ ttlMs, maxEntries = 64 }) {
+    const entries = new Map()
+    const inflight = new Map()
+    let generation = 0
+    return {
+      async getOrLoad(key, loader, { force = false } = {}) {
+        const now = Date.now()
+        if (!force) {
+          const hit = entries.get(key)
+          if (hit && now - hit.at < ttlMs) return hit.value
+          if (inflight.has(key)) return inflight.get(key)
+        }
+        const myGen = generation
+        const pending = Promise.resolve()
+          .then(loader)
+          .then((value) => {
+            if (myGen === generation) {
+              entries.delete(key)
+              entries.set(key, { at: Date.now(), value })
+              if (entries.size > maxEntries) {
+                const oldest = entries.keys().next().value
+                entries.delete(oldest)
+              }
+            }
+            return value
+          })
+          .finally(() => {
+            if (inflight.get(key) === pending) inflight.delete(key)
+          })
+        inflight.set(key, pending)
+        return pending
+      },
+      clear() {
+        generation += 1
+        entries.clear()
+        inflight.clear()
+      },
+    }
+  }
+
+  const usageStatsCache = createTimedCache({ ttlMs: 30_000, maxEntries: 16 })
+  const cliSessionsCache = createTimedCache({ ttlMs: 8_000, maxEntries: 32 })
+  const modelCatalogCache = createTimedCache({ ttlMs: 30_000, maxEntries: 8 })
+  const workspacesCache = createTimedCache({ ttlMs: 15_000, maxEntries: 8 })
+  const gitReadCache = createTimedCache({ ttlMs: 2_000, maxEntries: 32 })
+
+  function invalidateTurnCaches() {
+    gitReadCache.clear()
+    cliSessionsCache.clear()
+    usageStatsCache.clear()
+  }
   const QUOTA_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
   // Live turns push usage_report / rate_limit_event automatically; keep passive probes rare (30 min),
   // popover opens responsive (2 min), and expired-window refreshes unlocked after a 10s debounce.
@@ -300,24 +361,39 @@ export async function createWorkbenchServer({
       try {
         let raw = null
         let responseAt = Date.now()
+        // Include local `behaviors` usage insights on manual refresh; keep passive checks lightweight.
+        const usageArgs = force ? [] : [{ skipBehaviors: true }]
         if (active && typeof active.run?.control === 'function') {
-          raw = await active.run.control(QUOTA_METHOD, [{ skipBehaviors: true }])
+          raw = await active.run.control(QUOTA_METHOD, usageArgs)
           responseAt = active.lastApiResponseAt || responseAt
         } else if (typeof bridgeImpl.callSdkMethod === 'function') {
           raw = await bridgeImpl.callSdkMethod({
             cwd: settings.defaultCwd || '/home/claude',
             sdk: { ...(settings.sdk || {}) },
             method: QUOTA_METHOD,
-            args: [{ skipBehaviors: true }],
+            args: usageArgs,
             timeoutMs: 25_000,
           })
           responseAt = Date.now()
         }
         const normalized = applyQuotaRaw(raw, sessionId || null, { responseAt, source: 'sdk-usage' })
-        if (normalized) {
+        const gotLiveWindows = Boolean(raw?.rate_limits) && Array.isArray(normalized?.windows) && normalized.windows.length > 0
+        if (normalized && gotLiveWindows) {
           quotaFailureCount = 0
           quotaBackoffUntil = 0
           return { ok: true, quota: normalized, cached: false, stale: false, expired: hasExpiredQuotaWindow(normalized, Date.now()) }
+        }
+        if (normalized) {
+          // Idle CLI processes can return `rate_limits: null` even when `rate_limits_available: true`.
+          // Surface the honest stale state while keeping any prior valid windows + freshly fetched `behaviors`.
+          return {
+            ok: Boolean(normalized.windows?.length),
+            quota: normalized,
+            cached: Boolean(normalized.windows?.length),
+            stale: true,
+            expired: hasExpiredQuotaWindow(normalized, Date.now()),
+            error: '当前空闲 CLI 暂未返回实时 5h/7d 窗口（完成一轮对话后自动实时更新）',
+          }
         }
         quotaFailureCount += 1
         quotaBackoffUntil = Date.now() + computeQuotaBackoffMs(quotaFailureCount)
@@ -1650,6 +1726,7 @@ export async function createWorkbenchServer({
           thinkingState.timer = null
         }
         activeTurns.delete(session.id)
+        invalidateTurnCaches()
         emit(session.id, { type: 'queue.updated', sessionId: session.id, queue: [] })
       }
       if (pendingFallback && !turn.hardCancelled) {
@@ -1790,15 +1867,39 @@ export async function createWorkbenchServer({
         filePath = path.join(filePath, 'index.html')
         stat = await fsp.stat(filePath)
       }
-      const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream'
-      const isHtml = path.extname(filePath).toLowerCase() === '.html'
+      const ext = path.extname(filePath).toLowerCase()
+      const type = MIME[ext] || 'application/octet-stream'
+      const isHtml = ext === '.html'
+      const isImmutable = normalized.startsWith('/assets/')
+      const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+      const canGzip = acceptsGzip && GZIP_EXTS.has(ext) && stat.size >= GZIP_MIN_BYTES && stat.size <= GZIP_MAX_BYTES
       const headers = {
         'content-type': type,
-        'content-length': stat.size,
-        'cache-control': normalized.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'cache-control': isImmutable ? 'public, max-age=31536000, immutable' : 'no-cache',
         'x-content-type-options': 'nosniff',
       }
       if (isHtml) headers['content-security-policy'] = LOOPBACK_CSP
+      if (canGzip) {
+        const cacheKey = `${filePath}:${stat.mtimeMs}:${stat.size}`
+        let gz = isImmutable ? gzipAssetCache.get(cacheKey) : null
+        if (!gz) {
+          const rawBuf = await fsp.readFile(filePath)
+          gz = await gzipAsync(rawBuf, { level: 6 })
+          if (isImmutable) {
+            gzipAssetCache.delete(cacheKey)
+            gzipAssetCache.set(cacheKey, gz)
+            if (gzipAssetCache.size > GZIP_CACHE_MAX_ENTRIES) {
+              gzipAssetCache.delete(gzipAssetCache.keys().next().value)
+            }
+          }
+        }
+        headers['content-encoding'] = 'gzip'
+        headers['vary'] = 'Accept-Encoding'
+        headers['content-length'] = gz.length
+        res.writeHead(200, headers)
+        return req.method === 'HEAD' ? res.end() : res.end(gz)
+      }
+      headers['content-length'] = stat.size
       res.writeHead(200, headers)
       if (req.method === 'HEAD') return res.end()
       const stream = fs.createReadStream(filePath)
@@ -1901,6 +2002,36 @@ export async function createWorkbenchServer({
       const status = await desktopImpl.ensureLegacy()
       return sendJson(res, 200, { ok: Boolean(status.ready), ...status })
     }
+    if (pathname === '/api/desktop/window/status' && method === 'GET') {
+      const distro = settings.distro || DEFAULT_DISTRO
+      const wslStatus = await getWslDistroStatus(distro)
+      if (!wslStatus.running) {
+        return sendJson(res, 200, {
+          ok: true,
+          wslRunning: false,
+          windowActive: false,
+          vncState: 'stopped',
+          novncActive: false,
+          sseActive: false,
+          controlActive: false,
+        })
+      }
+      const win = await desktopImpl.getWindowStatus?.()
+      return sendJson(res, 200, { ok: true, wslRunning: true, ...(win || {}) })
+    }
+    if (pathname === '/api/desktop/window' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' || body.action === 'stop' || body.action === 'restart' ? body.action : ''
+      if (!action) return sendJson(res, 400, { ok: false, error: 'action must be start, stop, or restart' })
+      if (action === 'stop') {
+        desktopImpl.stop?.({ stopDesktop: false })
+      }
+      const result = await desktopImpl.controlWindow?.(action)
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, error: result?.error || '操作 Claude 桌面窗口失败' })
+      }
+      return sendJson(res, 200, result)
+    }
     if (pathname === '/api/desktop/services' && method === 'POST') {
       const body = await readJsonBody(req)
       const action = body.action === 'start' ? 'start' : 'stop'
@@ -1908,7 +2039,7 @@ export async function createWorkbenchServer({
         const deadline = Date.now() + timeoutMs
         let last = await desktopImpl.pingLegacy()
         while (!predicate(last) && Date.now() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 450))
+          await new Promise((resolve) => setTimeout(resolve, 250))
           last = await desktopImpl.pingLegacy()
         }
         return last
@@ -1922,10 +2053,9 @@ export async function createWorkbenchServer({
         desktopImpl.stop?.({ stopDesktop: false })
         status = { ...status, ready: false }
       } else {
-        // Starting desktop services from CLI works without mounting DesktopWorkspace first:
-        // make sure the legacy bridge process is available before polling its readiness.
-        await desktopImpl.ensureCore?.()
+        // Kick off WSL unit startup in parallel with the Windows legacy bridge so toggles settle quickly.
         desktopImpl.startWslServices?.()
+        await desktopImpl.ensureCore?.()
         status = await waitStatus((s) => s.vncOk && s.sseOk && s.controlOk, 20000)
       }
       const settled = action === 'stop'
@@ -2019,7 +2149,13 @@ export async function createWorkbenchServer({
       return sendJson(res, result.status, result.data)
     }
     if (pathname === '/api/claude/models' && method === 'GET') {
-      const catalog = await filesImpl.readModelCatalog()
+      const refresh = url.searchParams.get('refresh') === '1'
+      const rawCatalog = await modelCatalogCache.getOrLoad(
+        `${settings.distro}|${settings.claudeBin}`,
+        () => filesImpl.readModelCatalog(),
+        { force: refresh },
+      )
+      const catalog = { ...rawCatalog, models: Array.isArray(rawCatalog?.models) ? rawCatalog.models.map((m) => ({ ...m })) : [] }
       const cachedOnly = url.searchParams.get('cachedOnly') === '1'
       const support = await getFastModeSupport({ cachedOnly })
       if (support) {
@@ -2043,21 +2179,33 @@ export async function createWorkbenchServer({
     }
 
     if (pathname === '/api/claude/sessions' && method === 'GET') {
-      const sessions = await claudeSessionsImpl.listSessions({
+      const params = {
         dir: url.searchParams.get('dir') || undefined,
         limit: url.searchParams.get('limit') || 60,
         offset: url.searchParams.get('offset') || 0,
         includeWorktrees: url.searchParams.get('includeWorktrees') !== '0',
         includeProgrammatic: url.searchParams.get('includeProgrammatic') !== '0',
-      })
+      }
+      const key = `${params.dir || ''}|${params.limit}|${params.offset}|${params.includeWorktrees}|${params.includeProgrammatic}`
+      const sessions = await cliSessionsCache.getOrLoad(
+        key,
+        () => claudeSessionsImpl.listSessions(params),
+        { force: url.searchParams.get('refresh') === '1' },
+      )
       return sendJson(res, 200, { ok: true, sessions })
     }
     if (pathname === '/api/claude/sessions/usage' && method === 'GET') {
-      const usage = await claudeSessionsImpl.readUsageStats({
+      const params = {
         recent: url.searchParams.get('recent') === '1',
         entrypoint: url.searchParams.get('entrypoint') || undefined,
         excludeInternal: url.searchParams.has('excludeInternal') ? url.searchParams.get('excludeInternal') === '1' : undefined,
-      })
+      }
+      const key = `${params.recent}|${params.entrypoint || ''}|${params.excludeInternal ?? ''}`
+      const usage = await usageStatsCache.getOrLoad(
+        key,
+        () => claudeSessionsImpl.readUsageStats(params),
+        { force: url.searchParams.get('refresh') === '1' },
+      )
       return sendJson(res, 200, { ok: true, usage })
     }
     const subagentsMatch = pathname.match(/^\/api\/claude\/sessions\/([^/]+)\/subagents$/)
@@ -2108,22 +2256,27 @@ export async function createWorkbenchServer({
             upToMessageId: body.upToMessageId,
             title: body.title,
           })
+          cliSessionsCache.clear()
           return sendJson(res, 200, { ok: true, sessionId: result?.sessionId || null, result })
         }
         if (action === 'rename') {
           const result = await claudeSessionsImpl.renameSession(cliSessionId, body.title, { dir: body.dir })
+          cliSessionsCache.clear()
           return sendJson(res, 200, { ok: true, ...result })
         }
         if (action === 'tag') {
           const result = await claudeSessionsImpl.tagSession(cliSessionId, body.tag, { dir: body.dir })
+          cliSessionsCache.clear()
           return sendJson(res, 200, { ok: true, ...result })
         }
         if (action === 'archive') {
           const result = await claudeSessionsImpl.archiveSession(cliSessionId, { dir: body.dir })
+          cliSessionsCache.clear()
           return sendJson(res, 200, { ok: true, ...result })
         }
         if (action === 'unarchive') {
           const result = await claudeSessionsImpl.unarchiveSession(cliSessionId, { dir: body.dir })
+          cliSessionsCache.clear()
           return sendJson(res, 200, { ok: true, ...result })
         }
       }
@@ -2133,6 +2286,8 @@ export async function createWorkbenchServer({
       const cliSessionId = decodeURIComponent(claudeSessionMatch[1])
       if (method === 'DELETE') {
         const result = await claudeSessionsImpl.deleteSession(cliSessionId, { dir: url.searchParams.get('dir') || undefined })
+        cliSessionsCache.clear()
+        usageStatsCache.clear()
         return sendJson(res, 200, { ok: true, ...result })
       }
       if (method === 'GET') {
@@ -2173,6 +2328,9 @@ export async function createWorkbenchServer({
       bridgeImpl.updateConfig({ distro: settings.distro, claudeBin: settings.claudeBin })
       filesImpl.setDistro(settings.distro)
       gitImpl.setDistro(settings.distro)
+      modelCatalogCache.clear()
+      workspacesCache.clear()
+      gitReadCache.clear()
       claudeSessionsImpl.setDistro?.(settings.distro)
       emit(null, { type: 'settings.updated', settings: publicSettings(settings) })
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings) })
@@ -2449,6 +2607,9 @@ export async function createWorkbenchServer({
         return sendJson(res, 200, { ok: true, session: updated })
       }
       if (method === 'DELETE') {
+        const deleteClaudeFile = url.searchParams.get('deleteClaudeFile') === '1'
+        const linkedClaudeId = session.claudeSessionId || null
+        const linkedCwd = session.cwd || undefined
         const active = activeTurns.get(session.id)
         if (active) {
           active.cancelled = true
@@ -2461,7 +2622,19 @@ export async function createWorkbenchServer({
         bus.clear?.(session.id)
         store.deleteSession(session.id)
         store.persist({ immediate: true })
-        return sendJson(res, 200, { ok: true })
+        let deletedClaudeFile = false
+        let wslDeleteError = null
+        if (deleteClaudeFile && linkedClaudeId && typeof claudeSessionsImpl.deleteSession === 'function') {
+          try {
+            await claudeSessionsImpl.deleteSession(linkedClaudeId, { dir: linkedCwd })
+            deletedClaudeFile = true
+            cliSessionsCache.clear()
+            usageStatsCache.clear()
+          } catch (error) {
+            wslDeleteError = error?.message || String(error)
+          }
+        }
+        return sendJson(res, 200, { ok: true, deletedClaudeFile, ...(wslDeleteError ? { wslDeleteError } : {}) })
       }
     }
 
@@ -2770,7 +2943,11 @@ export async function createWorkbenchServer({
     }
 
     if (pathname === '/api/files/workspaces' && method === 'GET') {
-      const projects = await filesImpl.listProjects()
+      const projects = await workspacesCache.getOrLoad(
+        `${settings.distro}|${ALLOWED_PROJECTS}`,
+        () => filesImpl.listProjects(),
+        { force: url.searchParams.get('refresh') === '1' },
+      )
       return sendJson(res, 200, {
         ok: true,
         projects,
@@ -2902,10 +3079,13 @@ export async function createWorkbenchServer({
       const requestedSession = url.searchParams.get('sessionId') ? store.getSession(url.searchParams.get('sessionId')) : null
       const target = url.searchParams.get('path') || requestedSession?.cwd || settings.defaultCwd || ALLOWED_PROJECTS
       if (typeof filesImpl.gitDiff !== 'function') return sendJson(res, 501, { ok: false, error: 'Git diff is unavailable.' })
-      const result = await filesImpl.gitDiff(target, {
-        scope: url.searchParams.get('scope') || 'all',
-        skipStatus: url.searchParams.get('skipStatus') === '1',
-      })
+      const scope = url.searchParams.get('scope') || 'all'
+      const skipStatus = url.searchParams.get('skipStatus') === '1'
+      const result = await gitReadCache.getOrLoad(
+        `diff|${target}|${scope}|${skipStatus}`,
+        () => filesImpl.gitDiff(target, { scope, skipStatus }),
+        { force: url.searchParams.get('refresh') === '1' },
+      )
       return sendJson(res, 200, { ok: true, ...result })
     }
     if (pathname.startsWith('/api/git/')) {
@@ -2915,7 +3095,12 @@ export async function createWorkbenchServer({
       }
       if (pathname === '/api/git/status' && method === 'GET') {
         const target = getTarget(url.searchParams.get('path'), url.searchParams.get('sessionId'))
-        return sendJson(res, 200, { ok: true, ...(await gitImpl.status(target)) })
+        const result = await gitReadCache.getOrLoad(
+          `status|${target}`,
+          () => gitImpl.status(target),
+          { force: url.searchParams.get('refresh') === '1' },
+        )
+        return sendJson(res, 200, { ok: true, ...result })
       }
       if (pathname === '/api/git/branches' && method === 'GET') {
         const target = getTarget(url.searchParams.get('path'), url.searchParams.get('sessionId'))
@@ -2938,17 +3123,21 @@ export async function createWorkbenchServer({
       if (method === 'POST') {
         const body = await readJsonBody(req)
         const target = getTarget(body.path, body.sessionId)
-        if (pathname === '/api/git/init') return sendJson(res, 200, { ok: true, ...(await gitImpl.init(target)) })
-        if (pathname === '/api/git/stage') return sendJson(res, 200, { ok: true, ...(await gitImpl.stage(target, body)) })
-        if (pathname === '/api/git/unstage') return sendJson(res, 200, { ok: true, ...(await gitImpl.unstage(target, body)) })
-        if (pathname === '/api/git/discard') return sendJson(res, 200, { ok: true, ...(await gitImpl.discard(target, body)) })
-        if (pathname === '/api/git/commit') return sendJson(res, 200, { ok: true, ...(await gitImpl.commit(target, body)) })
-        if (pathname === '/api/git/checkout') return sendJson(res, 200, { ok: true, ...(await gitImpl.checkout(target, body.branch)) })
-        if (pathname === '/api/git/branch-create') return sendJson(res, 200, { ok: true, ...(await gitImpl.createBranch(target, body)) })
-        if (pathname === '/api/git/fetch') return sendJson(res, 200, { ok: true, ...(await gitImpl.fetch(target)) })
-        if (pathname === '/api/git/pull') return sendJson(res, 200, { ok: true, ...(await gitImpl.pull(target)) })
-        if (pathname === '/api/git/push') return sendJson(res, 200, { ok: true, ...(await gitImpl.push(target, body)) })
-        if (pathname === '/api/git/stash') return sendJson(res, 200, { ok: true, ...(await gitImpl.stash(target, body)) })
+        try {
+          if (pathname === '/api/git/init') return sendJson(res, 200, { ok: true, ...(await gitImpl.init(target)) })
+          if (pathname === '/api/git/stage') return sendJson(res, 200, { ok: true, ...(await gitImpl.stage(target, body)) })
+          if (pathname === '/api/git/unstage') return sendJson(res, 200, { ok: true, ...(await gitImpl.unstage(target, body)) })
+          if (pathname === '/api/git/discard') return sendJson(res, 200, { ok: true, ...(await gitImpl.discard(target, body)) })
+          if (pathname === '/api/git/commit') return sendJson(res, 200, { ok: true, ...(await gitImpl.commit(target, body)) })
+          if (pathname === '/api/git/checkout') return sendJson(res, 200, { ok: true, ...(await gitImpl.checkout(target, body.branch)) })
+          if (pathname === '/api/git/branch-create') return sendJson(res, 200, { ok: true, ...(await gitImpl.createBranch(target, body)) })
+          if (pathname === '/api/git/fetch') return sendJson(res, 200, { ok: true, ...(await gitImpl.fetch(target)) })
+          if (pathname === '/api/git/pull') return sendJson(res, 200, { ok: true, ...(await gitImpl.pull(target)) })
+          if (pathname === '/api/git/push') return sendJson(res, 200, { ok: true, ...(await gitImpl.push(target, body)) })
+          if (pathname === '/api/git/stash') return sendJson(res, 200, { ok: true, ...(await gitImpl.stash(target, body)) })
+        } finally {
+          gitReadCache.clear()
+        }
       }
     }
 
@@ -2971,6 +3160,7 @@ export async function createWorkbenchServer({
         Promise.resolve(desktopImpl.stop?.({ stopDesktop: body.stopDesktop !== false }))
           .catch(() => {})
           .finally(() => {
+            disposeWslRunner()
             server.close(() => process.exit(0))
             setTimeout(() => process.exit(0), 800).unref?.()
           })
@@ -3073,6 +3263,7 @@ export async function createWorkbenchServer({
         // ignore
       }
       await new Promise((resolve) => server.close(() => resolve()))
+      disposeWslRunner()
       await store.flush()
     },
   }

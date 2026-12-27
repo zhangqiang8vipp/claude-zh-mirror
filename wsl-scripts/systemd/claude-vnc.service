@@ -1,5 +1,5 @@
 [Unit]
-Description=Claude Desktop Isolated Virtual Display (:99 + noVNC 6080)
+Description=Claude Desktop Isolated Virtual Display (:99 + claude-desktop)
 After=network-online.target mihomo.service user@1000.service
 Wants=user@1000.service
 

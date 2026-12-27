@@ -1594,6 +1594,98 @@ button:disabled {
 .composer textarea::placeholder {
   color: var(--text-muted);
 }
+.composer-editor {
+  display: block;
+  width: 100%;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.65;
+  padding: 1px 2px 6px;
+  min-height: 46px;
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+.composer-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.composer-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 4px 1px 5px;
+  margin: 0 2px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: color-mix(in srgb, var(--accent) 82%, var(--text));
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  vertical-align: baseline;
+  user-select: all;
+  cursor: default;
+  white-space: nowrap;
+}
+.dark .composer-mention-chip {
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: color-mix(in srgb, var(--accent) 70%, #ffffff);
+}
+.composer-mention-chip.is-dir {
+  border-color: color-mix(in srgb, var(--border-strong) 85%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 85%, transparent);
+  color: var(--text-soft);
+}
+.composer-mention-chip.is-slash {
+  border-color: color-mix(in srgb, #6b7280 28%, transparent);
+  background: color-mix(in srgb, #6b7280 10%, transparent);
+  color: var(--text);
+  font-weight: 500;
+}
+.dark .composer-mention-chip.is-slash {
+  border-color: color-mix(in srgb, #cbd5e1 26%, transparent);
+  background: color-mix(in srgb, #cbd5e1 12%, transparent);
+  color: var(--text);
+}
+.composer-mention-icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+.composer-mention-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+.composer-mention-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-left: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 120ms, background-color 120ms;
+}
+.composer-mention-x:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
 .composer-actions {
   display: flex;
   align-items: center;
@@ -7330,11 +7422,17 @@ body.is-resizing-panels iframe {
   opacity: 0.5;
   cursor: default;
 }
+.desktop-live-ocr-viewport {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
 .desktop-live-ocr-overlay {
   position: absolute;
   pointer-events: none;
   overflow: hidden;
-  z-index: 6;
 }
 .desktop-live-ocr-item {
   position: absolute;
@@ -10042,6 +10140,29 @@ body.is-resizing-panels iframe {
   flex-direction: column;
   gap: 6px;
   text-align: left;
+}
+.confirm-option-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin-top: 9px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 56%, transparent);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 140ms, background-color 140ms;
+}
+.confirm-option-row:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--surface-2) 86%, transparent);
 }
 .confirm-impact-item {
   display: flex;

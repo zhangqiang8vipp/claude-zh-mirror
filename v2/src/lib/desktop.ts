@@ -381,7 +381,38 @@ export async function setDesktopServices(action: 'start' | 'stop') {
     action === 'start' ? 25_000 : 12_000,
   )
   if (!data || data.ok === false) {
-    throw new Error(data?.error || (action === 'stop' ? '停止桌面服务超时' : '启动桌面服务超时'))
+    throw new Error(data?.error || (action === 'stop' ? '关闭 noVNC 与桥接超时' : '启动 noVNC 与桥接超时'))
+  }
+  return data
+}
+
+export interface DesktopWindowStatus {
+  ok: boolean
+  wslRunning?: boolean
+  windowActive: boolean
+  vncState: string
+  novncActive: boolean
+  sseActive: boolean
+  controlActive: boolean
+  error?: string
+}
+
+export async function fetchDesktopWindowStatus(): Promise<DesktopWindowStatus> {
+  const data = await desktopRequest<DesktopWindowStatus>('/api/desktop/window/status', undefined, 10_000)
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || '读取桌面窗口状态失败')
+  }
+  return data
+}
+
+export async function controlDesktopWindow(action: 'start' | 'stop' | 'restart'): Promise<DesktopWindowStatus> {
+  const data = await desktopRequest<DesktopWindowStatus>(
+    '/api/desktop/window',
+    { method: 'POST', body: JSON.stringify({ action }) },
+    30_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || '操作 Claude 桌面窗口失败')
   }
   return data
 }

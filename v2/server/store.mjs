@@ -248,6 +248,7 @@ export function summarizeSession(session) {
     fastMode: Boolean(session.fastMode),
     ultracode: Boolean(session.ultracode),
     modelActual: session.modelActual || null,
+    claudeSessionId: session.claudeSessionId || null,
     permissionMode: normalizePermissionMode(session.permissionMode),
     status: session.status,
     messageCount: session.messages?.length || 0,

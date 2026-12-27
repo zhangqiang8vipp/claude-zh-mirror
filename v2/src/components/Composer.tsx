@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   ArrowUp,
   ChevronDown,
@@ -23,10 +23,21 @@ import type { EffortLevel, FileSearchEntry, PermissionMode, SlashCommandInfo } f
 import { ModelPicker, PermissionPicker } from './ComposerPickers'
 import { FolderPickerDialog } from './FolderPickerDialog'
 import { FileMentionMenu } from './FileMentionMenu'
+import { ComposerMentionInput, type ComposerMentionInputHandle } from './ComposerMentionInput'
 import { ComposerGitChip } from './git/ComposerGitChip'
 import { QuotaPopover } from './QuotaPopover'
 import { filterSlashCommands, SlashCommandMenu } from './SlashCommandMenu'
 import { Tooltip } from './ui/Tooltip'
+
+const PERMISSION_CYCLE: PermissionMode[] = ['manual', 'acceptEdits', 'auto', 'plan']
+const PERMISSION_CYCLE_LABELS: Record<PermissionMode, string> = {
+  manual: '逐项确认',
+  acceptEdits: '自动改文件',
+  auto: '智能自动',
+  plan: '仅规划',
+  dontAsk: '免打扰',
+  bypassPermissions: '完全访问',
+}
 
 function folderTitle(posixPath: string) {
   if (posixPath === '/home/claude') return '主目录'
@@ -71,8 +82,9 @@ export function Composer() {
   const loadSlashCommands = useWorkbench((state) => state.loadSlashCommands)
   const toast = useWorkbench((state) => state.toast)
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const editorRef = useRef<ComposerMentionInputHandle>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [textBeforeCaret, setTextBeforeCaret] = useState(draft)
   const [folderOpen, setFolderOpen] = useState(false)
   const [attachments, setAttachments] = useState<DraftAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
@@ -82,6 +94,8 @@ export function Composer() {
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionResults, setMentionResults] = useState<FileSearchEntry[]>([])
   const [mentionLoading, setMentionLoading] = useState(false)
+  const historyCursorRef = useRef(-1)
+  const historyStashRef = useRef('')
 
   const sessionId = session?.id || ''
   const status = session?.status || 'idle'
@@ -107,13 +121,13 @@ export function Composer() {
   const permissionMode = (session?.permissionMode ?? settings?.permissionMode ?? 'manual') as PermissionMode
   const hasMessages = (session?.messages.length || 0) > 0
 
-  const slashMatch = /^\/([^\s]*)$/.exec(draft)
+  const slashMatch = /^\/([^\s]*)$/.exec(textBeforeCaret)
   const slashQuery = slashMatch?.[1] || ''
   const slashOpen = Boolean(slashMatch) && !slashDismissed && !busy
   const slashFiltered = useMemo(() => filterSlashCommands(slashCommands, slashQuery), [slashCommands, slashQuery])
   const safeSlashActive = slashFiltered.length ? Math.min(slashActive, slashFiltered.length - 1) : 0
 
-  const mentionMatch = !slashOpen ? /(?:^|\s)@([^\s]*)$/.exec(draft) : null
+  const mentionMatch = !slashOpen ? /(?:^|\s)@([^\s]*)$/.exec(textBeforeCaret) : null
   const mentionQuery = mentionMatch ? mentionMatch[1] : ''
   const mentionOpen = Boolean(mentionMatch) && !mentionDismissed && Boolean(session)
   const safeMentionActive = mentionResults.length ? Math.min(mentionActive, mentionResults.length - 1) : 0
@@ -157,39 +171,35 @@ export function Composer() {
     }
   }, [mentionOpen, mentionQuery, cwd])
 
+  const userHistory = useMemo(
+    () => (session?.messages || [])
+      .filter((msg) => msg.role === 'user')
+      .map((msg) => (msg.textZh || msg.textEn || '').trim())
+      .filter(Boolean),
+    [session?.messages],
+  )
+
   useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 46), 220)}px`
+    historyCursorRef.current = -1
+    historyStashRef.current = ''
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!draft) setTextBeforeCaret('')
   }, [draft])
 
   useEffect(() => {
-    if (!busy) textareaRef.current?.focus()
+    if (!busy) editorRef.current?.focus()
   }, [session?.id, busy])
 
   function applySlashCommand(command: SlashCommandInfo) {
-    const next = `/${command.name} `
-    setDraft(next)
     setSlashDismissed(true)
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(next.length, next.length)
-    })
+    editorRef.current?.insertSlashCommand(command)
   }
 
   function applyFileMention(entry: FileSearchEntry) {
-    const next = draft.replace(/@([^\s]*)$/, `@${entry.relPath} `)
-    setDraft(next)
     setMentionDismissed(true)
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (!el) return
-      el.focus()
-      el.setSelectionRange(next.length, next.length)
-    })
+    editorRef.current?.insertMention(entry)
   }
 
   async function addFiles(fileList: FileList | File[]) {
@@ -198,18 +208,6 @@ export function Composer() {
     const { added, errors } = await readDraftAttachments(files, attachments.length)
     if (added.length) setAttachments((prev) => [...prev, ...added])
     if (errors.length) toast(errors.join('；'), 'error')
-  }
-
-  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const items = Array.from(event.clipboardData?.items || [])
-    const pastedFiles = items
-      .filter((item) => item.kind === 'file')
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => Boolean(file))
-    if (pastedFiles.length > 0) {
-      event.preventDefault()
-      void addFiles(pastedFiles)
-    }
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>) {
@@ -411,16 +409,22 @@ export function Composer() {
               </div>
             )}
 
-            <textarea
+            <ComposerMentionInput
               id="composer-input"
-              ref={textareaRef}
-              rows={1}
+              ref={editorRef}
               value={draft}
-              onPaste={handlePaste}
-              onChange={(event) => {
-                setDraft(event.target.value)
+              placeholder={placeholder}
+              ariaLabel="输入消息"
+              onPasteFiles={(files) => void addFiles(files)}
+              onChange={(next, beforeCaret) => {
+                historyCursorRef.current = -1
+                setDraft(next)
+                setTextBeforeCaret(beforeCaret)
                 setSlashDismissed(false)
                 setMentionDismissed(false)
+              }}
+              onCaretChange={(beforeCaret) => {
+                setTextBeforeCaret(beforeCaret)
               }}
               onKeyDown={(event) => {
                 if (slashOpen) {
@@ -432,6 +436,26 @@ export function Composer() {
                   if (event.key === 'ArrowUp') {
                     event.preventDefault()
                     if (slashFiltered.length) setSlashActive((index) => (index - 1 + slashFiltered.length) % slashFiltered.length)
+                    return
+                  }
+                  if (event.key === 'Home') {
+                    event.preventDefault()
+                    setSlashActive(0)
+                    return
+                  }
+                  if (event.key === 'End') {
+                    event.preventDefault()
+                    if (slashFiltered.length) setSlashActive(slashFiltered.length - 1)
+                    return
+                  }
+                  if (event.key === 'PageDown') {
+                    event.preventDefault()
+                    if (slashFiltered.length) setSlashActive((index) => Math.min(slashFiltered.length - 1, index + 6))
+                    return
+                  }
+                  if (event.key === 'PageUp') {
+                    event.preventDefault()
+                    if (slashFiltered.length) setSlashActive((index) => Math.max(0, index - 6))
                     return
                   }
                   if (event.key === 'Escape') {
@@ -462,6 +486,26 @@ export function Composer() {
                     if (mentionResults.length) setMentionActive((index) => (index - 1 + mentionResults.length) % mentionResults.length)
                     return
                   }
+                  if (event.key === 'Home') {
+                    event.preventDefault()
+                    setMentionActive(0)
+                    return
+                  }
+                  if (event.key === 'End') {
+                    event.preventDefault()
+                    if (mentionResults.length) setMentionActive(mentionResults.length - 1)
+                    return
+                  }
+                  if (event.key === 'PageDown') {
+                    event.preventDefault()
+                    if (mentionResults.length) setMentionActive((index) => Math.min(mentionResults.length - 1, index + 6))
+                    return
+                  }
+                  if (event.key === 'PageUp') {
+                    event.preventDefault()
+                    if (mentionResults.length) setMentionActive((index) => Math.max(0, index - 6))
+                    return
+                  }
                   if (event.key === 'Escape') {
                     event.preventDefault()
                     setMentionDismissed(true)
@@ -473,8 +517,64 @@ export function Composer() {
                     return
                   }
                 }
+                if (event.key === 'Tab' && event.shiftKey && !event.nativeEvent.isComposing && !controlsDisabled) {
+                  event.preventDefault()
+                  const currentIdx = PERMISSION_CYCLE.indexOf(permissionMode)
+                  const nextMode = PERMISSION_CYCLE[(currentIdx + 1) % PERMISSION_CYCLE.length]
+                  void updateActiveSession({ permissionMode: nextMode })
+                  toast(`权限模式：${PERMISSION_CYCLE_LABELS[nextMode]}（Shift+Tab 切换）`, 'info')
+                  return
+                }
+                if (event.key === 'ArrowUp' && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                  const browsing = historyCursorRef.current >= 0
+                  if ((!draft.trim() || browsing) && userHistory.length > 0) {
+                    const nextIdx = browsing
+                      ? Math.min(userHistory.length - 1, historyCursorRef.current + 1)
+                      : 0
+                    if (!browsing) historyStashRef.current = draft
+                    historyCursorRef.current = nextIdx
+                    const recalled = userHistory[userHistory.length - 1 - nextIdx]
+                    event.preventDefault()
+                    setDraft(recalled)
+                    setTextBeforeCaret(recalled)
+                    requestAnimationFrame(() => editorRef.current?.setTextAndCaretEnd(recalled))
+                    return
+                  }
+                }
+                if (event.key === 'ArrowDown' && !event.nativeEvent.isComposing && historyCursorRef.current >= 0) {
+                  const nextIdx = historyCursorRef.current - 1
+                  event.preventDefault()
+                  if (nextIdx < 0) {
+                    historyCursorRef.current = -1
+                    const restored = historyStashRef.current
+                    setDraft(restored)
+                    setTextBeforeCaret(restored)
+                    requestAnimationFrame(() => editorRef.current?.setTextAndCaretEnd(restored))
+                  } else {
+                    historyCursorRef.current = nextIdx
+                    const recalled = userHistory[userHistory.length - 1 - nextIdx]
+                    setDraft(recalled)
+                    setTextBeforeCaret(recalled)
+                    requestAnimationFrame(() => editorRef.current?.setTextAndCaretEnd(recalled))
+                  }
+                  return
+                }
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  if (suggestion && !busy) {
+                    event.preventDefault()
+                    clearSuggestion(sessionId)
+                    return
+                  }
+                  if (canStop) {
+                    event.preventDefault()
+                    void cancelTurn()
+                    return
+                  }
+                }
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault()
+                  historyCursorRef.current = -1
+                  historyStashRef.current = ''
                   if ((event.ctrlKey || event.metaKey) && canStreamEnqueue) {
                     void submit('interrupt')
                   } else {
@@ -482,9 +582,6 @@ export function Composer() {
                   }
                 }
               }}
-              placeholder={placeholder}
-              spellCheck={false}
-              aria-label="输入消息"
             />
             <div className="composer-toolbar">
               <div className="composer-tools-left">

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { ClaudeSessionManager } from '../server/claude-sessions.mjs'
 import {
   fromWslUnc,
   isBlockedPosix,
@@ -49,4 +50,29 @@ test('allows any real WSL directory as cwd but blocks Windows mounts and pseudo 
 test('root POSIX path maps to the distro UNC root', () => {
   assert.equal(toWslUnc('/'), '\\\\wsl.localhost\\claude\\')
   assert.equal(toWslUnc('/tmp'), '\\\\wsl.localhost\\claude\\tmp')
+})
+
+test('ClaudeSessionManager deleteSession drops unsafe legacy dir hints while keeping UUID and other methods strict', async () => {
+  const mgr = new ClaudeSessionManager({ distro: 'claude', log: { warn() {} } })
+  const calls = []
+  mgr._call = async (method, params) => {
+    calls.push({ method, params })
+    return {}
+  }
+  const id = '5d89698c-000a-4cab-b603-7a9b29ee668e'
+
+  await mgr.deleteSession(id, { dir: '/mnt/d/ai/mirror-ui' })
+  assert.deepEqual(calls.at(-1), {
+    method: 'deleteSession',
+    params: { sessionId: id, options: {} },
+  })
+
+  await mgr.deleteSession(id, { dir: '/home/claude/projects/demo' })
+  assert.deepEqual(calls.at(-1), {
+    method: 'deleteSession',
+    params: { sessionId: id, options: { dir: '/home/claude/projects/demo' } },
+  })
+
+  await assert.rejects(() => mgr.deleteSession('not-a-uuid', { dir: '/mnt/d/ai/mirror-ui' }), /UUID/)
+  await assert.rejects(() => mgr.listSessions({ dir: '/mnt/d/ai/mirror-ui' }), /工作区目录不可用/)
 })

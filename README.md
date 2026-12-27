@@ -1,458 +1,418 @@
-# Claude ZH — 纯美区 WSL2 隔离 + 后台虚拟屏全自动中文镜像完整实战指南
+# Claude ZH · mirror-ui
 
-> 当前版本：**v2.0.0（Claude ZH React 中文工作台）**（默认推荐 CLI 通道；桌面 Claude 通道与 v1.9.16 旧版工作台继续保留。安全默认：所有自动化/高风险开关默认关闭，CLI 权限为手动确认，桌面通道默认仅复制英文不自动输入/发送，AT-SPI 自动直读、自动监听、回复抓取、OCR、9333 调试口默认关闭；需要开启时请先咨询 AI 或截图相关界面让 AI 指导。v1.9.16 桌面版最终归档见 Release `v1.9.16`。）
-
-> **v2.0.0 运行安全与按需启停**：WSL 内仅 `mihomo / us-killswitch / nftables` 常驻；桌面自动化三件套 `claude-vnc / claude-clip-sse / claude-x99-control` 已取消开机自启，桌面通道被使用时由 v2 按需拉起，关闭 ClaudeZH 时自动停止（不关闭供 CLI 联网的 mihomo/隔离）。v2 直接通过 `wsl.exe` 与 `\\wsl.localhost\claude` 访问 WSL，不再依赖 SSH 2222 与 Mutagen 同步；`mihomo` 的 `external-controller` 已移除、配置权限为 `600`；AT-SPI 默认关闭（存在 `~/.config/claude-zh-a11y.disabled` 时启动脚本不传 `--force-renderer-accessibility`，在界面开启 AT-SPI 时自动恢复）。
-
-> 一套在 Windows 上零污染隔离运行 **Claude Desktop（Linux 官方版）+ Claude Code CLI + 美区 Chrome**，并通过 **后台独立虚拟屏（`Xvnc :99`）+ 贝塞尔拟人键鼠 + 纯内存 SSE + 双轨智能翻译** 实现“全程微软拼音打中文、后台无感美式英文敲入、Claude 回复完自动拟人点复制、右侧 0.5 秒出 Claude 官方深色中文排版”的完整开源方案。
-
-> **v2.0 React 中文工作台（分支 `v2.0-react-workbench`）**：借鉴 Kettu 的暖色桌面工作台外观，但 WSL 保持纯干净——不安装 Kettu daemon/`kettu.service`、不在 WSL 装任何 SDK 包或新增服务；Windows 桌面壳（`desktop-shell/Program.cs`）默认在 `127.0.0.1:18780` 启动 `v2/server/index.mjs`，由 Windows 本地 Node 服务运行官方 `@anthropic-ai/claude-agent-sdk`，通过其官方 `spawnClaudeCodeProcess` 钩子经 `wsl.exe` 启动原版 Claude Code CLI，翻译和会话状态都在 Windows 侧完成，Inspector 只读访问 `\\wsl.localhost\claude\...` 并支持选择任意允许的 WSL 目录与 5.5/5.6 完整模型清单；官方 SDK 全能力已接入：Options 全量校验透传（高级配置 JSON）、`canUseTool` 消息内权限审批卡（允许/修改参数允许/本会话始终允许/拒绝）、7 个只读元数据探测 + 25 个 Query 控制方法（含空闲延迟控制与活跃轮次实时控制）、Hooks 观察器、扩展 SDKMessage/任务/Hook/工具进度事件 telemetry 落盘，以及侧栏底部 SDK 控制台入口（Blocks 图标，能力概览 / 高级配置 / 实时控制）；v2 还用开源组件统一接入：xterm.js + node-pty 应用内 WSL 终端（顶栏终端按钮 / Ctrl `，独立 PowerShell 窗口兜底）、`@headless-tree/react` 异步 WSL 文件树与文件夹选择器、`react-diff-viewer-continued` 对话内 Write/Edit/MultiEdit 行级 diff、`react-resizable-panels` 可拖拽会话/检查器/底部终端布局、`cmdk` 命令面板（Ctrl K）与 `sonner` 通知；模型菜单接入原版 Claude Code 的 **Fast mode**（lucide `Zap` 图标 + 标题 + 开关，蓝色开启态，按 SDK `supportedModels()` 实时判定模型是否支持；始终显示，当前模型不支持时为禁用态并提示切换 Fable 5.2 / Opus 5.5 等支持模型；经 SDK `settings.fastMode` 透传）与 **Ultracode** 开关（lucide `Workflow` 图标 + 标题 + 开关，紫色开启态，经 SDK `settings.ultracode` 透传），触发按钮和会话卡片同步显示对应图标；会话列表卡片简化为「Claude Code 彩色 SVG 图标（来自开源库 `@lobehub/icons-static-svg`）+ 会话标题 + 时间」，运行/错误状态以图标角标提示；未发送第一条消息的空白草稿会话不计入侧栏列表和数量，首次发言后才进入会话列表；侧栏字体层级调整为文件夹标签小于会话标题（10.5px / 13px）；模型/权限选择器、设置、文件夹、SDK 控制台、命令面板与删除确认弹窗统一精修层次、圆角、描边和过渡动效，原生 `window.confirm` 已替换为应用内确认弹窗；输入框输入 `/` 弹出实时 `supportedCommands()` 斜杠命令面板（67 条，图标来自 `lucide-react`，↑↓ 选择、Enter / Tab 补全、Esc 关闭、可刷新，带参数时只翻译中文参数并保留命令名）；模型/权限浮层和文件夹选择器支持直接键盘输入搜索，搜索结果实时高亮并自动居中，搜索状态下可用 ↑↓ 在结果间跳转、Enter 确认/定位、Esc 清除搜索；文件夹搜索经 `/api/files/folders/search` 以有界广度优先方式检索 WSL 目录（支持 `/` 与 `~` 短路径提示）。开发构建：`pnpm --dir v2 install` → `pnpm --dir v2 build` → `dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app`；运行 `app\ClaudeZH.exe`（旧版回退：`app\ClaudeZH.exe --legacy` 或托盘“切回旧版工作台”；直调 CLI 回退：环境变量 `CLAUDE_ZH_PROTOCOL=stream-json`）。另已打通：SDK 文件检查点与 `rewindFiles` 回滚（消息 footer 的“回滚改动”先 dry-run 预览再确认回滚，并显示已回滚文件数徽标）、流式增量翻译（按稳定 Markdown 段落推送 `translation.delta`，未闭合代码围栏自动留到后续）、官方 SDK 本地会话管理导出（SDK 控制台“CLI 会话”tab：用量统计、列表/详情/消息、分叉、重命名、标签、归档/取消归档、删除；worker 通过 `CLAUDE_CONFIG_DIR` 指向 WSL `~/.claude` 并清理 UNC 半删除残留）、`tool_result.structuredPatch` 归一化与 `ToolCard` 官方 patch 视图、工作区只读 `git diff`（`GET /api/files/git-diff` + Inspector“文件 / Git 改动”面板）、消息数超过 40 的 `@tanstack/react-virtual` 虚拟滚动，以及 Settings/SDK/Terminal/CommandPalette/MarkdownView 按需分包（首包不再预加载 Markdown/Mermaid/Terminal）；工作区文件写入按需求保持不接入。架构细节见 `docs/plans/2026-12-26-v2.0-react-kettu-workbench.md` 第 7、9 节。
+> 当前版本：**Claude ZH `v2.0.0`**（React 中文工作台，分支 `v2.0-react-workbench`）。
+> 默认推荐 **CLI 通道**；桌面 Claude 通道按需开启；旧版 `v1.9.16` 可通过 `app\ClaudeZH.exe --legacy` 或托盘菜单回退。
+>
+> **安全默认**：所有自动化/高风险开关默认关闭。CLI 权限为手动确认；桌面通道默认仅复制英文、不自动输入/发送；AT-SPI 自动直读、自动监听、回复抓取、OCR、9333 调试口默认关闭；需要开启时先咨询 AI 或查看对应界面说明。
+>
+> **单向隔离**：Windows 可直接通过 `\\wsl.localhost\claude\...` 查看 WSL 文件；WSL 不能挂载 Windows 盘、调用 Windows 程序，也不能访问 Windows 宿主/局域网中主动监听的服务。
+>
+> 开源仓库：https://github.com/zhangqiang8vipp/claude-zh-mirror
 
 ---
 
-## 一、实测效果与硬件/资源门槛
+## 一、当前形态与实测基线
 
-### 1. 真机实测环境评分
-| 检测站 | 实测结果 | 关键亮点 |
+### 1. 两条通道 + 旧版回退
+
+| 通道 | 运行方式 | 适用场景 | 默认状态 |
+| :--- | :--- | :--- | :--- |
+| **CLI 通道（推荐）** | Windows 桌面壳启动 `v2/server`（`127.0.0.1:18780`）→ 官方 `@anthropic-ai/claude-agent-sdk` → `spawnClaudeCodeProcess` → `wsl.exe` → WSL 原版 Claude Code CLI | 日常问答、代码、工具调用与 SDK 全能力工作台 | 默认可用；权限手动确认 |
+| **桌面 Claude 通道** | v2 按需拉起旧版桌面桥与 WSL 桌面三件套 `claude-vnc / claude-clip-sse / claude-x99-control` → `Xvnc :99` → 官方 Linux Claude Desktop；Windows 侧内嵌查看/操作 `:99` | 保留官方桌面客户端、拟人操作、镜像与回复抓取链路 | 按需开启；自动化默认关 |
+| **旧版回退** | `app\ClaudeZH.exe --legacy` 或托盘“切回旧版工作台” → v1.9.16 / `server.js` / `:18765` | 仅排障或使用旧版接口 | 默认不启用 |
+
+切换 CLI / 桌面通道只切换聊天窗口与会话视图，不卸载常驻按钮，不重置面板显隐、分栏比例、窗口大小与位置；CLI 通道下也可打开并保留 `:99` 画面。
+
+### 2. 实测环境评分
+
+| 检测站 | 实测结果 | 说明 |
 | :--- | :--- | :--- |
-| **`fuck-claude.com`** | **`3 / 100`（Low risk，相当于 97 分）** | 时区、语言、0 中文字体、Locale、偏移、浏览器、设备 7 大核心项全 `+0`（仅 Linux OS 固有 `+3`），终端代理环境变量全空 |
+| **`fuck-claude.com`** | **`3 / 100`（Low risk，相当于 97 分）** | 时区、语言、0 中文字体、Locale、偏移、浏览器、设备 7 大核心项全 `+0`，仅 Linux 系统固有 `+3` |
+| **`checkcc.org`** | **`41%`** | 本地指纹项基本 `+0`；失分主要来自网络出口 ASN、数据中心属性与多源 IP 一致性等服务端判断，不是本机指纹泄露 |
 | **`whoer.net`** | **IP 质量 `100%`** | DNS 100% 美国无泄露、WebRTC 无泄露、无黑名单、无代理特征 |
-| **`ping0.cc`** | **原生 IP · 风控 `20%`（纯净）** | 共享人数 `1-10`、AI 应用 4 星推荐 |
+| **`ping0.cc`** | **原生 IP · 风控 `20%`（纯净）** | 共享人数 `1–10`，AI 应用 4 星推荐 |
 
-### 2. 硬件与资源实测占用（真机实测）
-| 资源项 | 实测占用 | 推荐配置 |
+> 评分随检测站策略与网络出口变化；WSL Chrome 与浏览器指纹/WebRTC 检测属于**按需服务**，不计入核心体检通过数。
+
+### 3. 硬件与资源门槛（2026-12-27 实测）
+
+| 资源项 | 真机实测 | 推荐配置 |
 | :--- | :--- | :--- |
-| **磁盘空间** | WSL 内部已用 **`4.9 GB`**，`ext4.vhdx` 镜像 **`5.82 GB`** | 目标盘预留 **10–15 GB**（**切勿装在快满的 C 盘**，建议装在 `D:\dev\wsl\claude`） |
-| **内存占用** | 整套满血运行（WSL2 + `mihomo` + `Xvnc :99` + `noVNC` + `Claude Desktop`）实测 **`~1.2 GB`（1196 MB）**；Windows 侧 `server.js` + `clip-watch.exe` 约 **`60 MB`** | 宿主机 **16 GB 及以上内存**即可完全无感流畅运行 |
-| **CPU 占用** | 平时待机接近 **`0%`**（剪贴板全走 Win32 内核事件 + 内存 TCP SSE，零轮询进程） | 任意支持 WSL2 虚拟化的现代 x64 CPU |
-| **前置条件** | Windows 10/11（WSL 2.4+ / 3.0）、1 个干净的**美国固定静态 ISP（SOCKS5）**、宿主机代理客户端（如 Clash Verge 用于中转加速固定 IPS）、Node.js 22 | 国内免费翻译推荐：小牛翻译（20万/天免费）+ 百度翻译（100万/月免费）；美式改写推荐：Groq 或本地 OpenAI 兼容网关 |
+| **磁盘空间** | WSL 内部已用 `~6.9 GB`，`ext4.vhdx` 镜像 `~9.1 GB`（含 Claude Desktop、Chrome、依赖与项目缓存） | 目标盘预留 **20 GB 以上**，建议装在 `D:\dev\wsl\claude`，不要装在快满的 C 盘；VHDX 默认只增不减，空间紧张时再压缩或重新导入回收 |
+| **内存占用** | WSL 满血约 `1.2–1.4 GB`；Windows 镜像端约 `60 MB` | 宿主机 **16 GB 及以上**；WSL 上限建议 `5GB`，Windows 侧不要长期占满 |
+| **CPU 占用** | 日常待机接近 `0%`（剪贴板走 Win32 事件 + 内存 TCP SSE，零轮询） | 任意支持 WSL2 虚拟化的现代 x64 CPU |
+| **前置条件** | Windows 10/11、**WSL 3.0.5+**（实测内核 `6.18.58.1` / WSLg `1.0.79`）、干净且固定的**美国静态 ISP（SOCKS5）**、Node.js 22、pnpm、.NET 8 SDK（仅重建桌面壳需要）、WebView2 Runtime | `.wslconfig` 基线见第三节；国内免费机翻建议小牛（20 万字符/天）+ 百度（100 万字符/月） |
 
 ---
 
-## 二、从零搭建纯美区 WSL 镜像（完整清单）
+## 二、整体架构
 
-### 1. 新建独立 Ubuntu 24.04 WSL 镜像（装到非系统盘）
+```mermaid
+flowchart LR
+  A["ClaudeZH.exe v2.0\nWebView2 中文工作台"] --> B["Windows v2 server :18780\nSDK / 翻译 / 会话 / 终端 / 文件树"]
+  B -->|"wsl.exe"| C["WSL claude 发行版\nClaude Code CLI"]
+  B -->|"只读 UNC"| D["\\wsl.localhost\claude"]
+  B -.->|"按需拉起"| E["Xvnc :99 + Claude Desktop\n旧版桥 :18765 + 桌面三件套"]
+  C --> F["mihomo + us-killswitch + nftables\n常驻，100% 走美国固定 IPS"]
+  E --> F
+```
+
+- **Windows 侧**：WebView2 桌面壳、官方 SDK、翻译、会话状态与全部 UI 都在 Windows；WSL 不安装 Kettu daemon/service、不安装任何 SDK 包、不新增常驻服务。
+- **WSL 侧**：只保留 `claude` 发行版；常驻 `mihomo / us-killswitch / nftables`；桌面三件套 `claude-vnc / claude-clip-sse / claude-x99-control` 由 v2 在桌面通道启用时按需拉起，关闭 ClaudeZH 时自动停止桌面三件套，不停止供 CLI 联网的 `mihomo / us-killswitch / nftables`。
+- **访问方式**：v2 通过 `wsl.exe` 与只读 `\\wsl.localhost\claude` 访问 WSL，不再依赖 SSH 2222、Mutagen 同步或 `/mnt` 挂载。
+- **网络边界**：WSL 全部公网与 DNS 流量经 `mihomo` 锁死唯一美国固定 ISP；`mihomo` 已移除 `external-controller`，配置文件权限 `600`。
+
+---
+
+## 三、从零搭建纯美区 WSL2
+
+### 1. 新建发行版与 WSL 2 调优基线
+
 ```powershell
 New-Item -ItemType Directory -Force -Path D:\dev\wsl\claude
 wsl --install Ubuntu-24.04 --name claude --location D:\dev\wsl\claude --no-launch
+wsl --update
+wsl --version
 ```
 
-### 2. 初始化纯美区系统指纹（非 root 用户 + 锁定美东时区 + 0 中文字体 + 禁 IPv6）
-- 创建普通用户 `claude`（免密 sudo，Electron / Chrome 必须用非 root 运行）；
-- `/etc/wsl.conf` 开启 `systemd=true`、`default=claude`、`generateResolvConf=false`（防止 WSL 自动写入宿主机国内 DNS）；
-- 安装 `tzdata`，锁定为与美国固定 IPS 所在城市一致的时区（例如纽约 `America/New_York`），并建一个 `us-timezone.service` 防止 WSL 重启时被宿主机同步回北京时间；
-- 生成并锁定 `LANG=en_US.UTF-8`、`LC_ALL=en_US.UTF-8`；
-- 只装基础英文字体（`fonts-liberation`、`fonts-dejavu-core`），**严禁安装任何中文字体**；
-- `/etc/sysctl.d/99-disable-ipv6.conf` 全面禁用 IPv6（防 IPv4 在美国、IPv6 暴露本地运营商）。
+在 `%USERPROFILE%\.wslconfig` 写入 16GB 宿主机实测基线：
 
-### 3. 配置 `mihomo`（Clash Meta）透明代理（100% 锁死唯一美国固定 IPS）
-- 在 WSL 内安装 `mihomo` 并注册为 `systemd` 开机自启服务（`/etc/mihomo/config.yaml`）：
-  - **仅配置唯一出口节点 `US-IPS`**（你的美国固定 SOCKS5）；
-  - **TUN 模式透明接管所有流量**（`fake-ip-range` 使用 `198.19.0.1/16`，与宿主机 Clash Verge 的 `198.18.0.1/16` 错开防冲突）；
-  - **规则极简锁死**：私有局域网 `DIRECT` → 非 DNS 的 UDP 全部 `REJECT`（彻底消灭 WebRTC 公网 IP 泄露）→ `MATCH,US-IPS`（**不做国内分流**，让整个 WSL 100% 表现得像一台放在纽约的纯美国机器）；
-  - **DNS**：`tun.dns-hijack` 劫持 53 端口，全部走 `https://1.1.1.1/dns-query#US-IPS`；
-  - **中转加速技巧**：如果直连美国固定 IPS 不通或慢，宿主机 Clash Verge 开启 TUN 并将该固定 IPS 的 IP 定向走你最快的美国/专线节点中转（实测经美西节点中转到纽约延迟 ~310ms，峰值下载 3 MB/s）。
+```ini
+[wsl2]
+guiApplications=true
+memory=5GB
+processors=10
+swap=4GB
+networkingMode=nat
 
-### 4. WSL 内必装软件清单
-| 类别 | 组件 | 作用 |
-| :--- | :--- | :--- |
-| **运行环境** | `Node.js 22 LTS`、`python3-pil`、`python3-numpy` | 运行 CLI、虚拟屏控制、纯内存截帧匹配 |
-| **Claude 全家桶** | `@anthropic-ai/claude-code`、`claude-desktop`（Anthropic 官方 Ubuntu APT 源） | 官方命令行 + 官方 Linux 桌面版 |
-| **密钥加密** | `gnome-keyring` + `/usr/local/bin/claude-desktop` 包装脚本 | 自动解锁钥匙串并传 `--password-store=gnome-libsecret` |
-| **浏览器与自动化** | `google-chrome-stable`、`playwright` | 美区环境检测与网页自动化 |
-| **后台虚拟屏** | `tigervnc-standalone-server`、`openbox`、`novnc`、`websockify`、`xdotool`、`xclip` | 跑独立后台 `DISPLAY=:99`（`1600×900`）、内嵌网页实时画面、完全不抢 Windows 键鼠 |
-
----
-
-## 三、全自动闭环与源码清单（100% 明文，零黑盒）
-
-### 工作流闭环（全程只打中文按回车，手不离键盘）
-1. 你在右侧 **`Claude ZH`** 暖白窗口底部用**微软拼音打中文**按 `Enter`；
-2. **中 → 英（发给 Claude）**：优先 **4 家大模型渠道按“家”轮询**（一家挂了直接跳下一家，不在同一家内死磕）+ **美式母语工程师提示词** + **代码层概率控制的自然微瑕疵**（绝不拼错代码/路径/命令），全部失败自动降级免费机翻；
-3. **后台无感拟人敲入**：WSL 常驻服务 `x99-control.py`（`127.0.0.1:18767`）用 `libX11 + libXtst(XTEST)` 直接在隔离屏 `DISPLAY=:99` 注入输入（不再每次 `wsl.exe` 冷启动 + `xdotool` 子进程逐键）：鼠标按 **Fitts 定律**估算移动时间（`MT=a+b·log2(D/W+1)`，并对大目标加弹道速度下限）+ **Sigma-Lognormal 非对称速度曲线**（峰值约 38% 行程，σ≈0.40）+ **单侧非对称三次贝塞尔弧线** + **按瞬时速度缩放的手抖** + 距离/目标宽度自适应过冲或轻微落偏校正 + 长距离偶发微停顿，点击带悬停与 45–84ms 按压驻留；键盘按 **对数正态击键间隔（IKI）** + 高频双字母加速 + 同手惩罚/异手连打 + 大小写/符号修正 + 主动/被动节奏波段 + 偶发自纠错误（邻键误触 / 同键双击 / 相邻字母颠倒，带发现与纠正停顿；键程驻留计入 IKI）；失败自动回退旧 `x99-human-type.js`（**Windows 物理鼠键纹丝不动**）；
-4. **自动检测回复完结 + 拟人点复制**：`/usr/local/bin/x99-auto-copy.py` 纯内存 `libX11` 截帧监测到 Claude 停止吐字 2.2 秒后，用 `numpy` 多尺度匹配定位最新回复左下角复制按钮（实测命中率 `1.000`），贝塞尔鼠标划过去点一下复制再划回输入框；
-5. **纯内存推送 + 极速免费回译**：`/usr/local/bin/x99-clip-watch.py` 通过 XFixes 选区所有者事件检测到复制事件，经 **纯内存 TCP SSE（`127.0.0.1:18766`）** 毫秒推给 Windows `server.js`（零磁盘 I/O，不污染宿主机剪贴板）→ **英 → 中优先 Google 免费翻译，其次微软 Azure（填 key 后启用），再按小牛 → 百度 → 腾讯 → 火山 → MyMemory → 大模型池兜底**→ 右侧按 **Claude 同款暖白 Markdown 排版** 瞬间渲染（代码块高亮、可点击链接、中英对照开关）。
-
-### 源码清单
-- **Windows 侧（工作台根目录，当前 `D:\ai\mirror-ui\`）**：
-  - `server.js`：纯 Node.js 22 后端（零第三方依赖），负责 4 家大模型按家轮询、免费机翻容灾链、Markdown 块级批量翻译、内存 SSE 桥接、会话缓存/翻译持久化与内部缩放接口；
-  - `agent-bridge.js` / `x99-control-client.js`：Agent 串行调度与 WSL 常驻拟人控制服务客户端（daemon 不可用时自动回退）；
-  - `partial-translate.js`：规则级局部提取与原位拼接翻译；
-  - `public/index.html`：Claude 同款 `#FAF9F5` 暖白前端，支持右侧会话列表/历史切换、noVNC 可拖拽分屏、左右/互换/上下 3 布局、`🔍+ / 🔍-` 内部矢量缩放、`A+ / A-` 阅读字号、内置「⚙️ 密钥」弹窗；
-  - `desktop-shell/Program.cs` + `XingyuViewer.cs` → `app/ClaudeZH.exe`：原生 WebView2 桌面壳（三屏自适应、托盘、全局快捷键、环境体检；内置 XINGYU View :99 交互窗口，主界面 🪟 或 `ClaudeZH.exe --viewer` 同进程秒开，`app/` 为构建产物不入库）；
-  - `ClipWatch.cs` → `clip-watch.exe`（约 12 KB）：0% CPU Win32 `WM_CLIPBOARDUPDATE` + `GetForegroundWindow` 仅监听 WSL 来源 + 全局 `Alt+R` 强翻；
-  - `TypeClaude.cs` → `type-claude.exe`（约 10.5 KB）：前台 WSLg 模式备用拟人打字器（带前台焦点安全锁）；
-  - `ocr-tool/ocr_rapid.py` + `ocr-tool/.venv`：RapidOCR（PP-OCRv6 ONNX）离线识别与段落/长图切片重建，`.venv` 不入库；
-  - `tests/test_x99_human.py`：拟人核心与常驻服务回归测试（15 项，约 0.6 秒，不操作真实 `:99` 窗口）；
-  - `public/icon.svg` / `claude-zh.ico`：暖陶色 Claude 星芒 + 右下角 `ZH` 徽标；
-  - `config.json`：渠道池与翻译密钥配置（热加载）；
-  - `启动-Claude中文镜像.bat`：使用 `%~dp0` 相对路径启动原生 WebView2 桌面壳 `app\ClaudeZH.exe`。
-- **WSL 侧（`wsl -d claude`）**：
-  - `/etc/mihomo/config.yaml`
-  - `/usr/local/bin/start-claude-vnc.sh`
-  - `/usr/local/bin/claude-desktop`
-  - `/usr/local/bin/x99-human-type.js`（旧版一次性格键脚本，作为 daemon 不可用时的回退）
-  - `/usr/local/bin/x99_human_core.py`（研究型拟人输入核心：Fitts 定律 + Sigma-Lognormal 轨迹 + 校正子运动 + 对数正态击键动力学，直接 XTEST 注入）
-  - `/usr/local/bin/x99-control.py`（常驻 `127.0.0.1:18767` 控制服务：`/health` `/status` `/select` `/new` `/type`，免 wsl.exe 冷启动）
-  - `/usr/local/bin/x99-clip-watch.py`（XFixes 选区监听，经内存 SSE 推送复制内容到 Windows）
-  - `/usr/local/bin/x99-auto-copy.py`
-  - `/usr/local/bin/x99-grab-chat.py`（长截图 + 只裁最新回复正文）
-  - `/usr/local/bin/x99-session.py`（CLI 包装，复用 `x99_human_core.py` 的拟人点击/搜索切换）
-  - `/usr/local/bin/x99-a11y.py`（WSL 内通过 Linux AT-SPI 无障碍树读取真实窗口的会话列表与完整消息，零额外 claude.ai 请求、不依赖 OCR/剪贴板）
-  - `/usr/local/bin/claude-web-api.py`（仅用其 `local` 子命令读取桌面/服务/免费额度本地状态；已不再用其 snapshot/messages 调 claude.ai 接口）
-
----
-
-## 四、给 AI 的提示词模板（可直接抄去复刻！）
-
-### 模板 1：让 AI 帮你从零一键复刻整套环境（发给 Antigravity / Claude Code / Codex）
-```text
-帮我在 Windows 上搭建一套完整的「纯美区 WSL2 隔离 + 后台虚拟屏全自动 Claude 中文镜像」环境，硬要求如下：
-
-1. 新建独立 Ubuntu 24.04 WSL 镜像（名为 claude，安装到 D:\dev\wsl\claude，不要装 C 盘）：
-   - 创建普通用户 claude（免密 sudo），开启 systemd=true、generateResolvConf=false；
-   - 锁定与我美国固定 IPS 城市一致的时区（用 tzdata + systemd 开机锁定防 WSL 覆写）、LANG=en_US.UTF-8；
-   - 严禁安装任何中文字体或 Linux 中文输入法，全面禁用 IPv6；
-   - 在 WSL 内安装 mihomo（systemd 自启 + TUN 模式，fake-ip 段用 198.19.0.1/16 避开宿主机 Clash），仅配置我提供的唯一美国固定 SOCKS5 IPS，拦截非 DNS 的 UDP（防 WebRTC 泄露），所有流量 100% 走美国固定 IPS（不做国内分流），DNS 走美区 DoH。
-
-2. 在 WSL 内安装：
-   - Node.js 22 LTS、@anthropic-ai/claude-code、官方 APT 源的 claude-desktop（配 gnome-keyring + --password-store=gnome-libsecret 包装脚本）、Google Chrome、Playwright；
-   - 后台虚拟屏套件：tigervnc-standalone-server、openbox（配置窗口无边框最大化）、novnc、websockify（127.0.0.1:6080）、xdotool、xclip、python3-pil、python3-numpy；
-   - 将 claude-desktop 运行在独立后台屏 DISPLAY=:99（1600x900，加 --disable-gpu），使其与 Windows 物理键鼠 100% 隔离。
-
-3. 在 Windows 侧用纯 Node.js（零第三方 npm 依赖）+ 原生 HTML/CSS + 轻量 Win32 C# 搭建 Claude ZH 镜像工作台（端口 18765）：
-   - 左侧内嵌 noVNC (:99) 实时画面，支持拖拽分割条、左右/互换/上下 3 种布局切换、Claude 内部矢量缩放（Ctrl+=/Ctrl+-）；右侧复刻 Claude 暖白 Markdown 排版，支持字号缩放、中英对照、代码块高亮、可点击链接和密钥配置弹窗；回复中的链接可在设置里选择「系统默认浏览器」或「应用内 WebView 浏览器」；
-   - 中→英（发给 Claude）：优先多厂商大模型池按“家”轮询（一家失败直接跳下一家），使用美式工程师母语提示词 + 代码层概率控制的自然微瑕疵；通过 :99 后台贝塞尔曲线鼠标划入点击 + 美式盲打快慢节奏 + 偶尔邻键退格自纠敲入发送，不抢 Windows 前台焦点；
-   - 自动复制与英→中：发送后后台纯内存 libX11 截帧监测回复结束，用 numpy 模板匹配定位最新回复左下角复制按钮并拟人点击；:99 剪贴板通过 XFixes 选区事件 + 纯内存 TCP SSE (127.0.0.1:18766) 推送给 Windows（零磁盘 I/O，不污染宿主机剪贴板），优先走 Google 免费通道，其次微软 Azure、小牛/百度/腾讯/火山，最后由大模型池兜底；
-   - 用 Win32 C# 编译 0% CPU 事件剪贴板监听器（WM_CLIPBOARDUPDATE + 前台进程过滤默认仅 WSL + 全局 Alt+R 强翻），并生成带 Claude+ZH 图标的桌面快捷方式。
-
-我的美国固定 IPS 是：<填你的 IP:端口:账号:密码>
-我的免费翻译/大模型 Key 是：<填你的 Key>
+[experimental]
+autoMemoryReclaim=dropcache
 ```
 
-### 模板 2：美式工程师母语改写 + 受控真人微瑕疵 System Prompt
-```text
-Rewrite the user's Chinese message into 100% authentic, natural American English—exactly how a native US software engineer in New York or San Francisco chats with Claude.
+- `memory=5GB` 是**上限而不是预占**；16GB 机器还要跑 Windows 浏览器/Electron 客户端，不要套用社区默认的 50%（8GB）或 10GB；32GB 可按需加到 8–12GB。
+- `processors=10`（18 逻辑线程给 WSL 10、留 8 给 Windows）；当前 WSL CPU/内存压力接近 0，无需继续加。
+- `swap=4GB` 只作峰值缓冲（默认按内存 25% 约 2GB），日常 Claude 会话实测 `Swap used=0`。
+- 保持 `networkingMode=nat`：本发行版使用 `generateResolvConf=false`、`nftables` 隔离和 9333 转发；没有 VPN / 端口冲突需求不要切 `mirrored`，以免打乱隔离与代理出口规则。
+- `autoMemoryReclaim=dropcache` 适合 Windows 内存偏紧的 16GB 机器；若长期反复构建感觉冷缓存变慢，再考虑 `gradual`。
+- 不要开启 `sparseVhd=true`（潜在数据损坏风险）；当前 `ext4.vhdx` 约 9GB。
+- 改 `.wslconfig` 后必须 `wsl --shutdown` 再启动 `claude` 才生效（会中断 `:99`、Claude Desktop、Chrome 与 `mihomo`）。
 
-Core Style Rules:
-1. Think from first principles in US English; NEVER translate word-for-word or mirror Chinese topic-comment syntax.
-2. Match length and casualness to the input: if the Chinese is a short casual follow-up (e.g. "不行，还是报错" or "换个思路"), keep the English equally short and punchy (e.g. "Nope, still throwing an error." or "Let's try another angle.").
-3. Drop stiff/over-polite Chinglish openers ("Please help me to...", "I want to ask you...", "Can you kindly...", "Please give me some suggestions about..."). Use natural US openers ("Can you spin up...", "What's the cleanest way to...", "Walk me through...", "How do I...", "Let's fix...").
-4. Use natural American contractions (I'm, don't, can't, won't, it's, let's, what's) and US spelling (optimize, behavior, color, analyze, canceled).
-5. Avoid both Chinglish and robotic AI-slop ("delve into", "utilize", "in terms of", "it is worth noting", "carry out", "bring about"). Prefer plain, direct American verbs (use, fix, tweak, figure out, break down, tighten up, handle).
-6. Keep all code snippets, error messages, CLI flags, file paths, product names, and URLs 100% verbatim.
-7. [代码层按概率动态注入]：约 72% 正常干净；约 16% 美式随手快打（短句小写开头/省句号/自然用 gonna, btw, rn）；约 12%（长句）最多允许 1 个普通非技术词的真实顺手拼写小失误（如 becuase / definately / seperate / dont），严禁拼错代码、路径或命令。
-8. Output ONLY the final English message. No quotes, no explanations, no extra commentary.
-```
-
----
-
-## 五、血泪避坑清单（一定要避免的 10 件事！）
-
-1. **严禁在 WSL 里装中文字体或 Linux 中文输入法（`fcitx5` 等）**
-   - 一旦装了中文字体，`fuck-claude.com` / `ping0.cc` 的 Canvas 字体探测会直接扫出 CJK 字体并大幅扣分。打中文一律留在 Windows 侧用微软拼音。
-2. **严禁对美区专用 WSL 开启“国内直连分流”**
-   - 像 `checkcc.org` 这类检测站会故意请求国内 IP 查询接口来抓分流代理；WSL 专用镜像必须 100% 全局锁死同一个美国固定 IPS（仅宿主机自己做日常分流）。
-3. **严禁在专用美区 WSL Chrome 里登录国内网站（如 QQ 邮箱、国内网盘）**
-   - 收验证码请直接在 Windows 宿主机浏览器收，不要污染美区浏览器的 Cookie 和历史记录。
-4. **严禁给官方 `claude-desktop` 传 `--remote-debugging-port`，也不要用带调试端口的 Chrome 登录 `claude.ai`**
-   - 官方 Linux `claude-desktop` 检测到调试开关会直接拒绝启动；`claude.ai` 登录页也会拦截挂着 CDP 调试端口的 Chrome。
-5. **严禁修改官方 `.asar` 汉化包或装自签 MITM 根证书抓包改包**
-   - 会破坏 TLS 指纹或客户端完整性校验，极易触发账号风控。
-6. **严禁把 Linux Chrome 的 `User-Agent` 伪装成 Windows 去刷 `fuck-claude.com` 的最后 3 分**
-   - 伪造 UA 会导致 `User-Agent` 与底层 `Client Hints`、字体、图形栈、TCP 栈矛盾，在真实风控里属于高危作弊特征。老老实实做一名真实的美国 Ubuntu 开发者（`3/100`）最安全。
-7. **严禁同一个 Claude 账号在宿主机和 WSL 之间双出口混用**
-   - 首次 CLI `claude login` 弹出的 OAuth 链接，务必在走同一个美国固定 IPS 的浏览器里完成，杜绝同账号瞬间跨国 IP 跳变。
-8. **严禁用 `powershell.exe` 定时轮询剪贴板或用文件 I/O 跨 WSL 传剪贴板**
-   - 每秒拉起多次 PowerShell 会让电脑明显卡顿；跨 `/mnt/d` 9P 文件 I/O 也有延迟。正确姿势是 **Win32 `WM_CLIPBOARDUPDATE` 内核事件 + 本机内存 TCP SSE**。
-9. **严禁在 WSLg `DISPLAY=:0` 里对 `xdotool` 使用 `--window` 或 `--sync`**
-   - Electron/Chromium 会忽略 `--window` 发出的合成事件（`XSendEvent`），而 `--sync` 在 WSLg 下会死等焦点卡死；改用独立虚拟屏 `DISPLAY=:99` + XTest 彻底根治。
-10. **开源/发帖分享前务必脱敏！**
-    - 清空 `config.json` 中所有 API Key / SecretKey，清空 `/etc/mihomo/config.yaml` 中固定 IPS 的服务器地址与账密，切勿原样打包上传！
-
----
-
-## 六、Windows Agent 对接指南（`claude-us` CLI / OpenAI 接口 / MCP）
-
-> 完整工作原理（如何自动等回复并从 `:99` 原样拿回、多轮对话控制）及 PowerShell / Python / OpenAI SDK / Agent 提示词 / REST / MCP 全套实战示例，请直接查阅独立文档：[**AGENT对接手册.md**](./AGENT对接手册.md)（命令行也可随时执行 `claude-us --help` 查看用法）。
-
-本机 Windows 内的其他 Agent 或终端脚本可直接把美区 `:99` Claude Desktop 当成串行排队的「高智商纯美外脑」调用，内置**规则级局部提取 + 原位拼接**：
-
-- **纯英文（含全角中文标点自动洗白）**：`0` 次翻译 API 调用，原样直通；
-- **大段英文/代码混夹中文注释或单句**：只抠出中文注释与含中文整句分别走免费机翻与最小化改写，其余 95%+ 英文与代码结构不动；
-- **回传零回译**：默认原样返回 Claude 英文 Markdown，Agent 直接消费。
-
-### 1. CLI 命令行（推荐给 Windows Agent 直接执行）
-
-已内置启动器 [cli/claude-us.js](./cli/claude-us.js) 与 `claude-us.cmd`。本机另在 `D:\dev\tools\bin\claude-us.cmd` 放了一个包装器（该目录在用户 PATH 中），任意终端直接敲 `claude-us` 即可；工作台搬家后需同步改这一行里的路径。
+重启后核对：
 
 ```powershell
-# 直接提问（纯英文 0 API 调用）
-claude-us "Reply concisely: how does MVCC prevent read locks?"
-
-# 附带本地代码文件 + 新开对话（仅局部翻译其中的中文注释）
-claude-us -n -f src/app.js "Review this file for concurrency bugs"
-
-# 管道传入 diff / 日志
-git diff | claude-us "Summarize risks in this diff"
-
-# 测试规则级局部翻译拼接与 API 节省率（不发送）
-claude-us --dry-run --json "Explain MVCC（PostgreSQL），keep it brief！"
-
-# 查看 Claude 在线状态 / 桌面 / 服务 / 额度与当前会话
-claude-us --status
-
-# 列出 Claude 会话（* 为真实 :99 窗口当前会话），支持标题、uuid 前缀、#序号
-claude-us --list-sessions
-
-# 仅切换真实 Claude Desktop 窗口到指定会话（模拟人点击 :99 侧栏；不在前 5 条时走 Ctrl+K 搜索）
-claude-us --select "U.S. domestic"
-claude-us --select 5
-
-# 指定会话再提问（-s/--session，不能与 -n 同用）
-claude-us -s "C++20 routing solver" "Continue from section 3 only"
+wsl --version
+wsl -d claude -- free -h
+wsl -d claude -- systemctl is-active mihomo us-killswitch nftables claude-vnc claude-clip-sse claude-x99-control
 ```
 
-### 2. OpenAI 兼容 HTTP 接口（`http://127.0.0.1:18765/v1`）
+预期：内核 `6.18.58+`、内存约 `4.8Gi`、Swap `4.0Gi`；`mihomo / us-killswitch / nftables` 常驻 `active`，桌面三件套在桌面通道启用后 `active`（未启用时 `inactive` 属正常按需状态）。
 
-- 支持 `GET /v1/models` 与 `POST /v1/chat/completions`（流式与非流式均支持）。
-- 模型名填 `claude-desktop-us`（复用上下文）或 `claude-desktop-us-new`（自动 `Ctrl+N` 新开对话）。
-- 可选 `session` 字段（uuid / 标题子串 / `#序号` / 数字序号）：请求前先切换真实 :99 Claude 窗口到该会话，例如 `{"model":"claude-desktop-us","session":"U.S. domestic","messages":[...]}`；与 `new_chat:true` 互斥。
-- 会话与在线状态接口：`GET /api/sessions`、`POST /api/sessions/select`、`GET /api/sessions/:uuid/messages`、`POST /api/translate-blocks`。
+> 克隆/迁移到第二台机器时，`.wslconfig` 不会随 `wsl --export` 带走，需要在新主机单独配置并执行 `wsl --update`；完整步骤见 `WSL备份与克隆为第二台独立机.md`。
 
-### 3. 标准 MCP Server 配置（[cli/mcp-server.js](./cli/mcp-server.js)）
+### 2. 系统指纹与单向隔离
 
-```json
-{
-  "mcpServers": {
-    "claude-us-desktop": {
-      "command": "node",
-      "args": ["<工作台根目录>\\cli\\mcp-server.js"]
+- 创建普通用户 `claude`（免密 sudo；Electron / Chrome 必须用非 root 运行）；
+- `/etc/wsl.conf`：
+
+```ini
+[boot]
+systemd=true
+
+[user]
+default=claude
+
+[network]
+generateResolvConf=false
+hostname=ubuntu-dev
+
+[interop]
+enabled=false
+appendWindowsPath=false
+
+[automount]
+enabled=false
+mountFsTab=true
+```
+
+`mountFsTab=true` 不能关：实测在 WSL 2.7.8 下关闭它会连带阻断 `\\wsl.localhost` 的 9P 共享，导致 Windows 访问 WSL 文件时报“指定网络名不再可用”；当前 WSL 3.0.5 基线继续保留此设置。`/etc/fstab` 保持为空即可，不会因此挂载任何 Windows 盘。
+
+- 安装 `tzdata`，锁定与美国固定 ISP 城市一致的时区（如 `America/New_York`），并配置 `us-timezone.service` 防止 WSL 重启时被宿主机同步回北京时间；
+- 锁定 `LANG=en_US.UTF-8`、`LC_ALL=en_US.UTF-8`；
+- 只装基础英文字体（`fonts-liberation`、`fonts-dejavu-core` 等），**严禁安装任何中文字体或 Linux 中文输入法**；
+- `/etc/sysctl.d/99-disable-ipv6.conf` 全面禁用 IPv6；
+- 执行 `sudo loginctl enable-linger claude`，确保 `user@1000.service`、D-Bus 与 `gnome-keyring` 持久存活，Electron 登录态不丢失；
+- 在 `claude-desktop`、`google-chrome`、`start-claude-vnc.sh` 与 `.bashrc` 中显式 `unset WSL_DISTRO_NAME WSL_INTEROP WSLENV WSL2_GUI_APPS_ENABLED`；
+- 修改 `/etc/wsl.conf` 后 `wsl --terminate claude` 再 `wsl -d claude`；修改 `.wslconfig` 必须 `wsl --shutdown`。
+
+### 3. `mihomo` 透明代理（100% 锁死唯一美国固定 IPS）
+
+- 在 WSL 内安装 `mihomo` 并注册 systemd 自启（`/etc/mihomo/config.yaml`，权限 `600`）：
+  - 仅配置唯一出口 `US-IPS`（你的美国固定 SOCKS5）；
+  - 开启 TUN 透明接管，`fake-ip-range` 设为 `198.19.0.1/16`（与宿主机 Clash 的 `198.18.0.1/16` 错开）；
+  - 规则锁死：私有局域网 `DIRECT` → 非 DNS 的 UDP 全部 `REJECT`（防 WebRTC 泄露）→ `MATCH,US-IPS`（**不做国内分流**）；
+  - DNS 全部劫持走 `https://1.1.1.1/dns-query#US-IPS`；
+  - 不暴露 `external-controller`，仅本机经 TUN/端口使用代理；
+  - 若直连固定 IPS 慢，可在 Windows 宿主机 Clash Verge 中把该固定 IPS 的目标地址定向走最快的美国/专线节点中转，WSL 仍只看到唯一美国固定 IPS。
+
+### 4. WSL 内组件清单
+
+| 类别 | 组件 | 用途 |
+| :--- | :--- | :--- |
+| **运行环境** | `Node.js 22 LTS`、`python3-pil`、`python3-numpy` | Claude Code CLI、拟人输入、纯内存截帧与 FFT 匹配 |
+| **Claude 套件** | Claude Code CLI（`~/.local/bin/claude`）、`claude-desktop`（官方 APT 源） | 官方 CLI 与官方 Linux 桌面版 |
+| **密钥持久化** | `gnome-keyring` + `--password-store=gnome-libsecret` | 重启不掉登录态 |
+| **单向隔离** | `nftables` | 阻断 WSL → Windows/局域网监听服务，保留公网、DNS 与代理 |
+| **后台虚拟屏** | `tigervnc-standalone-server`、`openbox`、`novnc`、`websockify`、`xdotool`、`xclip`、`tint2` | 独立 `:99`（1600×900）、noVNC 6080 与内嵌预览 |
+| **按需浏览器** | `google-chrome-stable`、`playwright` | 美区 Chrome 与 9333 CDP（按需开启，不属于常驻） |
+
+> WSL 内**不安装** Kettu daemon/service、不安装 Claude Agent SDK 包；Node/SDK/翻译/会话都在 Windows v2 server 运行。
+
+### 5. `nftables` 出站隔离与验证
+
+仅靠 Windows 防火墙不能保证隔离：Windows 在 `0.0.0.0:PORT` 监听时，WSL 仍可能经网关或 Windows 局域网地址访问。`/etc/nftables.conf`（`<WSL_ADDR>` 换成 `ip -4 addr show eth0` 的实际地址）：
+
+```nft
+#!/usr/sbin/nft -f
+flush ruleset
+table inet wsl_isolation {
+    chain output {
+        type filter hook output priority 0; policy accept;
+        oifname "lo" accept
+        ip daddr 10.255.255.254 accept
+        ip daddr <WSL_ADDR> accept
+        ip daddr 198.19.0.0/30 accept
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 198.18.0.0/16, 224.0.0.0/4, 255.255.255.255/32 } drop
+        ip6 daddr { fe80::/10, fc00::/7 } drop
     }
-  }
 }
 ```
 
-> 工作台内部已全部按相对路径定位（`server.js` 用 `__dirname`，WSL 侧经 `wslpath` 换算），整个目录可任意搬迁；上面 `<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。
+```bash
+sudo systemctl enable --now nftables
+```
+
+验证：
+
+```powershell
+cmd /c dir \\wsl.localhost\claude\home\claude\projects
+```
+
+```bash
+systemctl is-active mihomo us-killswitch nftables
+ls /mnt
+command -v powershell.exe || true
+curl -I https://example.com
+curl -x http://127.0.0.1:7890 -I https://example.com
+```
+
+应确认 `ls /mnt` 为空、`command -v powershell.exe` 无输出；在 Windows 临时监听端口上，WSL 访问 WSL 网关地址和 Windows 局域网地址均应超时或被阻断，同时公网仍返回 200。
+
+边界：规则只防普通进程/网络访问，WSL 内 root 可 `nft flush ruleset` 绕过，不能当强沙箱；不要用关闭 `mountFsTab` 修 UNC；不要开启 `interop=true` 或重新挂载 Windows 盘。
 
 ---
 
-## 七、Windows 本机访问 WSL 美区 Chrome CDP（127.0.0.1:9333）
+## 四、安装、构建与运行
 
-WSL 里的 Chrome 调试端口统一为 `9333`（不再使用 `9222`）。`server.js` 在体检弹窗点击「🔧 开 9333」（以及「🔍 测纯净度」走 9333 路径）时会自动完成映射：
-
-1. **WSL 侧**：Chrome 监听 `127.0.0.1:9333`；NAT 模式下由 `socat` 只在 `<WSL_IP>:9333` 上转发到 `127.0.0.1:9333`（同端口，不再出现 9222 → 9333 两套端口）；
-2. **Windows 侧**：
-   - `.wslconfig` 为 `networkingMode=mirrored` 时，WSL 的 `127.0.0.1:9333` 直接共享到 Windows `127.0.0.1:9333`，**不需要 socat / portproxy**；
-   - NAT 模式下自动写入 `netsh interface portproxy`：`127.0.0.1:9333 → <WSL_IP>:9333`。
-
-- **9333 被 Windows 本机 Chrome 占用时的自动避让**：mirrored 模式下 WSL 与 Windows 共用 `127.0.0.1`。如果 Windows 上已有别的 Chrome 监听 `9333`，WSL Chrome 会自动避让到 `19333`，socat 同步改指 `19333`，Windows 侧入口仍是 `http://127.0.0.1:9333`。关掉那个 Windows Chrome 后，下次重启 WSL Chrome 会回到 `9333`。
-- 固定用 `9333` 是因为 Windows 的 WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`，在 Windows 侧绑定这些端口会报 `WinError 10013`。
-- `server.js` 启动时也会预检一次；env-check 第 11 项（CDP 调试桥）和点击「🔧 开 9333」都会做幂等自检/自愈（socat 绑定地址或目标不对会自动重启，且带串行锁避免并发重复拉起）。
-
-**冷启动重试**：应用启动后 1.5 秒触发首次建桥。若此时 WSL 还在冷启动（拿不到 WSL IP、或 socat 尚未就绪），会自动每隔 3 秒重试一次，最多 8 次（约 24 秒窗口）；全部失败才在控制台打印 `[cdp-bridge] not ready after retries: <原因>`，不影响主界面使用，手动点「🔧 开 9333」仍可随时补齐。成功时打印 `[cdp-bridge] Windows http://127.0.0.1:9333 -> WSL Chrome 9333 (<方式>) ready`。
-
-验证方式：
+### 1. 构建
 
 ```powershell
+pnpm --dir v2 install
+pnpm --dir v2 build
+dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
+app\ClaudeZH.exe
+```
+
+- `app/` 是构建产物，不入库；仓库新 clone 或修改桌面壳源码后必须重新 `dotnet publish`。
+- 旧版回退：`app\ClaudeZH.exe --legacy` 或托盘菜单“切回旧版工作台”；
+- 直调协议回退：环境变量 `CLAUDE_ZH_PROTOCOL=stream-json`；
+- 可选环境变量：`CLAUDE_ZH_V2_PORT`（默认 `18780`）、`CLAUDE_ZH_LEGACY_PORT`（默认 `18765`）、`CLAUDE_ZH_V2_DATA`（默认 `<repo>\v2-data`）。
+
+### 2. 启动与停止
+
+1. 启动 `app\ClaudeZH.exe`；桌面壳默认启动 `node v2/server/index.mjs` 并打开 `http://127.0.0.1:18780/`；
+2. 首次使用在「设置」中检查翻译渠道/模型与工作区目录，再在「环境」中做核心体检；
+3. 需要桌面 Claude 通道时，在界面开启桌面版开关：v2 按需拉起旧版桥（`18765`）与 WSL 三件套，关闭 ClaudeZH 时停止桌面桥与三件套；
+4. 退出桌面壳：托盘退出或关闭窗口（按已配置的关闭策略）；关闭后 `mihomo / us-killswitch / nftables` 仍可保留供下次 CLI 使用。
+
+### 3. 端口与服务（默认 vs 按需 vs 手动）
+
+| 端口/服务 | 归属 | 启动时机 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `127.0.0.1:18780` | Windows v2 server | **默认监听** | 主工作台 API / SSE / 健康检查 `/api/health` |
+| `127.0.0.1:18765` | Windows 旧版桥 `server.js` | **按需** | 桌面通道或旧版接口访问时由 v2 拉起；`--legacy` 直接使用 |
+| `Xvnc :99` / `5999` | WSL 桌面通道 | **按需** | 桌面通道启用后由 `claude-vnc` 拉起 |
+| `6080` | WSL noVNC | **按需** | 随 `claude-vnc` 启动，`http://127.0.0.1:6080/vnc.html` |
+| `127.0.0.1:18766` | WSL `claude-clip-sse` | **按需** | XFixes 剪贴板事件 → 内存 SSE |
+| `127.0.0.1:18767` | WSL `claude-x99-control` | **按需** | 拟人鼠标/键盘/切换会话控制 API |
+| `127.0.0.1:9333` | WSL Chrome CDP | **手动/按需** | 仅在「环境 → 按需服务」开启 9333 或运行浏览器检查时监听；不用于登录 `claude.ai` |
+| `7890` / `1053` | WSL `mihomo` | **常驻** | 代理与 DNS；配置权限 `600` |
+
+- 端口冲突只影响对应通道；纯 CLI 通道只依赖 `18780` 与 WSL 常驻网络服务。
+- WSL 常驻仅 `mihomo / us-killswitch / nftables`；桌面三件套由 v2 在桌面通道启用时拉起，退出时停止；重启 WSL 后 9333 不会自动恢复，属于正常按需状态。
+- 9333 被 Windows 本机 Chrome 占用时自动避让到 `19333`，Windows 入口仍是 `http://127.0.0.1:9333`。
+
+### 4. 配置、缓存与持久化
+
+| 文件/位置 | 内容 | 说明 |
+| :--- | :--- | :--- |
+| `config.json` | 翻译渠道、LLM 供应商、OCR、旧版 UI 状态 | 模板见 `config.example.json`；含密钥，**不要提交真实密钥** |
+| `v2-data/state.json` | v2 设置与会话（`version: 2`） | v2 运行状态；退出 ClaudeZH 后可备份/清理异常会话条目 |
+| `session-cache.db` | 旧版桌面桥会话/翻译缓存（WAL） | 兼容桌面通道使用；`.gitignore` 已忽略 |
+| 浏览器/桌面壳用户配置 | 窗口坐标、尺寸、关闭策略、快捷键 | 本机用户目录保存，不随仓库分发 |
+
+- 所有按钮状态、常驻面板显隐、分栏尺寸、窗口大小与位置跨刷新和重启记忆，不重置；用户手动调整后以最新状态为准。
+- `mihomo` 配置权限 `600`；不要把 `/etc/mihomo/config.yaml`、IPS 账密、API Key 或 `config.json` 提交进仓库。
+
+### 5. 工作台整体搬迁与桌面壳重建
+
+- 工作台不绑定盘符：`v2/server` 与旧 `server.js` 均按自身所在目录定位静态资源与 `wsl-scripts`，`启动-Claude中文镜像.bat` 使用 `%~dp0`，桌面壳从自身 `app/` 向上一级找 `v2/server/index.mjs`；
+- 搬迁步骤：托盘退出 ClaudeZH → 整体移动 `mirror-ui` 目录（不要出现嵌套同名目录）→ 双击 `启动-Claude中文镜像.bat` 或 `app\ClaudeZH.exe`；需要重新部署 WSL 脚本时在环境弹窗点「一键初始化」（`POST /api/env-init`，经 stdin tar 流写入 WSL 临时目录，不依赖 `/mnt`）；
+- 工作台外只需同步两处引用：`D:\dev\tools\bin\claude-us.cmd` 里的 `node "<工作台根目录>\cli\claude-us.js"`；其他 MCP 宿主配置里指向 `<工作台根目录>\cli\mcp-server.js` 的路径；
+- WSL 的 `ext4.vhdx` 仍在 `D:\dev\wsl\claude`，不随工作台目录移动；
+- 改了 `desktop-shell/` 源码必须重新 `dotnet publish`（典型症状：搬完家窗口空白、`127.0.0.1:18780` 没有监听、WebView2 用户数据目录仍指向旧路径）；
+- 部署/巡检踩坑：`wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 容易被 Windows 提前展开，`env-init` 改为按字面量展开；巡检脚本统一在 Node 侧 base64 编码后经 `echo <b64> | base64 -d | bash` 传入，避开 Windows 引号规则。
+
+### 6. 测试
+
+```powershell
+pnpm --dir v2 test          # v2 单元/接口/桥接测试
+tests\run-x99-tests.bat     # WSL 拟人核心与常驻服务回归测试（不操作真实 :99）
+tests\run-ui-tests.bat      # 模拟 SSE 流式 UI 回归测试（需后端运行）
+```
+
+---
+
+## 五、v2.0 工作台能力地图
+
+### 1. CLI 通道与官方 SDK
+
+- 官方 `@anthropic-ai/claude-agent-sdk` 全量 Options 校验透传（高级配置 JSON）；`canUseTool` 消息内权限审批卡（允许 / 修改参数允许 / 本会话始终允许 / 拒绝）；
+- 7 个只读元数据探测 + 25 个 Query 控制方法（含空闲延迟控制与活跃轮次实时控制）、Hooks 观察器、扩展 SDKMessage/任务/Hook/工具进度事件 telemetry 落盘；
+- 侧栏底部 SDK 控制台：能力概览 / 高级配置 / 实时控制 / CLI 会话管理（用量统计、列表/详情/消息、分叉、重命名、标签、归档/取消归档、删除）；
+- 检查点：消息 footer 的“回滚改动”先 dry-run 预览再确认 `rewindFiles`，并显示已回滚文件数；
+- 模型/权限：选择器支持键盘搜索；`Fast mode` 与 `Ultracode` 按 SDK `supportedModels()` 实时判定并透传 `settings.fastMode` / `settings.ultracode`，不支持时显示禁用并提示切换支持模型；默认均关闭；
+- 输入框 `/` 弹出实时 `supportedCommands()` 斜杠命令面板（↑↓ 选择、Enter / Tab 补全、Esc 关闭、可刷新；带参数时只翻译中文参数并保留命令名）；
+- 会话列表卡片为「状态图标 + 会话标题 + 时间」；未发送第一条消息的空白草稿会话不计入侧栏列表和数量；删除确认使用应用内弹窗。
+
+### 2. 对话、流式渲染与翻译
+
+- 流式 Markdown 渲染、代码高亮、表格、数学公式、Mermaid、长会话虚拟滚动（>40 条消息）；
+- 工具卡展示命令/结果/diff，`tool_result.structuredPatch` 归一化为官方 patch 视图；Write/Edit/MultiEdit 使用行级 diff 视图；思考过程与工具执行在回复上方，正文回复在下方；代码块使用浅色卡片主题；
+- **翻译顺序**：流式输出阶段只渲染原文；回复完整结束后再按稳定 Markdown 段落翻译并原样拼回，避免“边输出边翻译”拿到半截数据；等待回复期间批处理更新，避免界面卡顿；
+- 中 → 英：优先多厂商大模型池按“家”轮询（一家失败立即跳下一家）+ 美式工程师母语提示词，失败降级免费机翻；英 → 中：优先免费直连机翻（小牛 → 百度 → 微软 → Google 等），失败再由大模型池兜底；标题与会话列表译文支持缓存；
+- 国家/地区保真守卫：原文没有明确写国家时，改写与标题翻译不补国家/地区（如“国内”不译成 China/Chinese）；违规结果换供应商/重试，仍违规则回退机翻或保留原文；
+- 界面状态（主题、显示模式、字号、输入/输出翻译开关等）持久化；`config.json` 里旧版 UI 状态仅作兼容默认。
+
+### 3. 布局、双通道与工作区
+
+- 顶栏功能按钮与常用开关常驻；切换 CLI / 桌面通道只切换聊天窗口与会话，其他面板不动；
+- 工作区面板通栏到底、WSL 终端挂在聊天列下方并可拖拽调整；`react-resizable-panels` 分栏尺寸持久化；容器查询在窄窗口自动隐藏聊天列；
+- 桌面 `:99` 画面在 CLI 通道下也可打开并保留；内置 noVNC 自适应与 1:1 模式点击都按比例换算，不出现点击偏移；
+- 文件树使用 `@headless-tree/react`（异步 WSL 文件树 + 文件夹选择器，支持 `/`、`~` 与键盘搜索）；Inspector 只读访问 `\\wsl.localhost\claude\...`，提供只读 Git diff 面板与文件预览（PDF / Office / Monaco 代码 / 图片 / 音视频等只读组件）；**不接入工作区文件写入**；
+- 终端使用 `xterm.js + node-pty` 在 Windows 服务内创建 PTY 并运行 `wsl.exe -d claude --cd <cwd>`（顶栏终端按钮 / Ctrl ` 打开，独立 PowerShell 窗口兜底）；
+- `cmdk` 命令面板（Ctrl K）、`sonner` 通知、Radix 控件统一弹窗/浮层风格；
+- 回复内媒体/附件通过 `ReplyMediaStrip` 按会话展示，输入框通过 `FileMentionMenu` 选择文件，文件/目录选择统一走只读 WSL 树；
+
+### 4. 桌面 Claude 通道（按需）
+
+- 仅当用户在界面开启桌面通道时，v2 才启动旧版桥（`18765`）并拉起 `claude-vnc / claude-clip-sse / claude-x99-control`；关闭 ClaudeZH 时自动停止桌面桥与桌面三件套；
+- 完整保留 v1.9.16 桌面链路：`Xvnc :99`（1600×900）+ 官方 Linux Claude Desktop + noVNC + XFixes 剪贴板 SSE（18766）+ FFT/积分图 Copy 按钮定位 + 拟人贝塞尔键鼠（x99-control 18767）+ 会话侧栏/历史切换/翻译缓存；
+- 默认安全：桌面通道默认「仅复制英文」且不自动输入/发送；AT-SPI 自动直读默认关闭（存在 `~/.config/claude-zh-a11y.disabled` 时启动脚本不传 `--force-renderer-accessibility`，在界面开启后自动恢复）；回复抓取/OCR/自动监听默认关闭；
+- 默认使用程序内受控 `:99` 交互，不抢 Windows 前台鼠标键盘；输入方式、回复获取方式、监听模式均为互斥单选；
+- 旧版 Agent 桥（`claude-us` CLI / OpenAI `/v1` / REST / MCP）仍通过旧版 `server.js` 端口 `18765` 提供，详见 `AGENT对接手册.md`。
+
+### 5. 环境体检与按需服务
+
+- **核心体检（8 项，应 `8/8` 通过）**：WSL、系统指纹、`mihomo`、Claude 出口、DNS 防泄漏、`keyring`、脚本、Windows；
+- **按需服务（不计入核心通过数）**：
+  - 桌面自动化三件套（`:99` VNC / 剪贴板 SSE / 控制 daemon）；
+  - WSL Chrome 9333 调试桥；
+  - WSL Chrome 浏览器指纹与 WebRTC 检测（语言/时区/0 中文字体/无公网泄漏/WebGL/语音/WebGPU 状态展示）；
+  - 未开启时 `state: "off"` 不算体检异常；在 v2「环境 → 按需服务」中开关；
+- WSLg Chrome 图形：启动脚本显式设置 `MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0`，经 WSLg `/dev/dxg` 走 Mesa D3D12；实测 WebGL/WebGL2 为真实 GPU（如 `ANGLE (Microsoft Corporation, D3D12 (NVIDIA GeForce RTX 5060 Laptop GPU), OpenGL 4.6)`），不是 `Mesa llvmpipe`；WebGPU 因无可用 Vulkan 硬件 ICD 故意保持不可用，不启用 SwiftShader 伪装；
+- 浏览器启动：统一 profile `/home/claude/.config/chrome-cdp`；9333 调试模式与普通模式共用同一 profile；若 Windows 本机 Chrome 占用 9333 自动避让到 19333，入口仍是 `http://127.0.0.1:9333`；
+- 9333 端口：NAT 模式由 WSL `socat` + Windows `netsh portproxy` 转发；固定 9333 因 Windows WinNAT/Hyper-V 保留端口区间常包含 `9224–9323`；`server.js` 启动时预检并重试建桥，失败不影响主界面。
+
+---
+
+## 六、安全默认与按需开启
+
+| 功能 | 默认 | 开启位置 / 说明 |
+| :--- | :--- | :--- |
+| CLI 权限模式 | `manual` 手动确认 | 模型/权限选择器；`Fast mode` / `Ultracode` 默认关闭 |
+| 桌面 Claude 通道 | 关闭（按需） | 顶栏/侧栏桌面版开关；开启后才拉起旧版桥与 WSL 三件套 |
+| 桌面自动化输入/发送 | 仅复制英文，`autoSend/autoCopy=false` | 桌面通道设置；需要时手动确认 |
+| AT-SPI 自动直读 | 关闭 | 「环境 → 按需服务」；关闭时保留 `~/.config/claude-zh-a11y.disabled` |
+| 回复抓取、自动监听、OCR | 关闭 | 「环境 → 按需服务」或回复获取方式单选 |
+| WSL Chrome 9333 / 指纹 WebRTC 检测 | 关闭 | 「环境 → 按需服务」；不算全链路体检失败 |
+| 工作区文件写入 | 不接入 | Inspector 只读，保留只读 git diff 与文件夹选择 |
+
+> 不确定某个开关的含义时，先截图界面问 AI 或查看对应位置说明，不要一次性把所有自动化开关打开。不要覆盖用户已有 `config.json` / `v2-data/state.json`，升级前自行备份或自查。
+
+---
+
+## 七、环境体检、验证与排障
+
+### 1. 常用验证
+
+```powershell
+# Windows 侧
+curl http://127.0.0.1:18780/api/health
+wsl --version
+wsl -d claude -- free -h
+wsl -d claude -- systemctl is-active mihomo us-killswitch nftables claude-vnc claude-clip-sse claude-x99-control
+# 9333 仅在按需开启 WSL Chrome 后验证
 curl http://127.0.0.1:9333/json/version
 ```
 
-返回 WSL 内 Chrome 的 CDP 版本 JSON 即可；本地 CDP 脚本 / MCP 可直接连 `http://127.0.0.1:9333`。注意：这个带 `--remote-debugging-port` 的 Chrome 只用于本地调试/自动化，**不要用它登录 `claude.ai`**。
-
-### 统一资料目录与自然度增强（v1.9.10）
-
-- **单一 profile**：无论 9333 调试模式还是普通模式都使用 `/home/claude/.config/chrome-cdp`。9333 已在运行时点普通模式会直接复用当前实例开新标签（`reusedCdp: true`）；9333 未运行时以同一 profile、不带调试端口启动，避免同 profile 双开冲突与「新 profile 无登录态」。
-- **统一启动参数**：`--lang=en-US --accept-lang=en-US,en --disable-quic --use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-unsafe-swiftshader --no-first-run --no-default-browser-check`。v1.9.14 起 WSL Chrome 启动环境显式设置 `MESA_LOADER_DRIVER_OVERRIDE=d3d12 GALLIUM_DRIVER=d3d12 LIBGL_ALWAYS_SOFTWARE=0`，并由 `server.js` 自动识别 `MESA_D3D12_DEFAULT_ADAPTER_NAME`（NVIDIA/AMD/Intel，优先独显；也可用 `MIRROR_WSL_GPU_ADAPTER` 手动指定，留空则由 Mesa 自选适配器），经 WSLg `/dev/dxg` 走 Mesa D3D12：实测 WebGL/WebGL2 渲染器为 `ANGLE (Microsoft Corporation, D3D12 (NVIDIA GeForce RTX 5060 Laptop GPU), OpenGL 4.6)`，不再是 `Mesa llvmpipe` 软件渲染。
-- **WebGPU（结论：不启用软件适配器）**：启用 `--enable-unsafe-webgpu --enable-features=Vulkan` 虽可让 `requestAdapter()` 返回适配器，但 Chrome Linux 的 WebGPU/Dawn 只走 Vulkan，而本 WSL 没有可用的 Vulkan 硬件 ICD（Mesa Dozen 未提供），只能落到 Chrome 自带 `vendor=google / architecture=swiftshader`；已试 lavapipe（`VK_ICD_FILENAMES`）、`--use-vulkan=native`、`--use-webgpu-adapter=vulkan`、`--force-webgpu-adapter=vulkan`、`--use-webgpu-adapter=d3d12` 等均无法拿到真实 GPU 适配器。`google/swiftshader` 是明确的软件/无头适配器标识，因此最终不启用，保持 WebGPU 不可用；WebGL 已经可以通过 Mesa D3D12 使用真实 GPU，无需靠 SwiftShader 充当 WebGPU。
-- **emoji 与语音**：WSL 安装 `fonts-noto-color-emoji`、`speech-dispatcher`、`espeak-ng` 并启用 `speech-dispatcher.socket`；`/api/env-init` 检测缺包会自动 apt 安装并 `fc-cache -f`。Chrome `speechSynthesis.getVoices()` 返回 19 个 Google 语音（首次调用可能需要等 `voiceschanged`，env-check 会最多等 2.5s）。
-- **桌面字体基线（v1.9.11）**：补装 `fonts-noto-core`、`fonts-ubuntu`、`fonts-cantarell`、`fonts-freefont-ttf`（`--no-install-recommends`，避免带入 CJK 字体），`fc-list` 字体数由 207 增至 495，`fc-list :lang=zh` 仍为 0；`/api/env-init` 同步纳入缺包自动安装。
-- **环境体检第 12 项**：除 Chrome 版本/语言/时区/0 中文字体/WebRTC 外，新增 `WebGL=D3D12 NVIDIA GeForce RTX 5060 Laptop GPU`（或回退时的 `Mesa llvmpipe`）、`WebGPU=不可用`（仅展示状态，不要求可用）与 `语音=N`；`speechVoices === 0` 或 WebGL 不可用均判不通过。
-- **已知边界**：语音列表包含 Google 提供的多语言网络语音（含 zh-CN），这是 Chrome Linux 默认行为，未做额外伪装；无中文字体仍为 0。
-
-### 在本机 MCP 客户端里接入 9333（与 9223 同款方式）
-
-`chrome-devtools-mcp` 已按 9223 的命令照抄一份，只把 `--browser-url` 换成 `http://127.0.0.1:9333`：
-
-```json
-{
-  "mcpServers": {
-    "chrome-wsl-9333": {
-      "command": "cmd",
-      "args": ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--browser-url=http://127.0.0.1:9333"]
-    }
-  }
-}
+```bash
+# WSL 内
+ip -4 addr show eth0
+systemctl status mihomo us-killswitch nftables --no-pager
+curl -x http://127.0.0.1:7890 https://api.ip.sb/ip
+ls /mnt
+command -v powershell.exe || true
 ```
 
-本项目已同步写入：
+v2 核心体检接口：`GET http://127.0.0.1:18780/api/desktop/action/env-check`（v2 经 `desktop/action` 代理到核心检查，核心固定 8 项；`optional` 为按需服务，不唤醒 WSL 桌面自动化单元）；旧版直接接口在 `--legacy` 时为 `http://127.0.0.1:18765/api/env-check`。
 
-- Codex：`%USERPROFILE%\.codex\config.toml`（当前机器为 `%USERPROFILE%\.codex\config.toml`，已配置 `[mcp_servers.chrome_wsl_9333]`）
-- Claude Code：项目根目录 `.mcp.json`（已配置，打开本项目时自动识别）
-- Antigravity（可选）：若使用，在 `%USERPROFILE%\.gemini\antigravity\mcp_config.json` 按上方 JSON 添加 `chrome-wsl-9333`
+### 2. 常见问题
 
-配置改完后重启对应客户端 / 重载 MCP 即可出现 38 个浏览器工具（`list_pages` / `evaluate_script` / `take_screenshot` / `click` 等），操作的是 WSL 里通过 9333 映射出来的美区 Chrome。
-
-更完整的接入方式、对 AI 的点名口径、速度参考与排障见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。
+- **9333 连接失败**：先确认 WSL Chrome 是否通过「环境 → 按需服务」启动；重启 WSL 后 9333 不会自动恢复，属于正常按需状态；开启后仍失败时看 `server.js`/桌面桥日志里的 `[cdp-bridge]`。
+- **WSLg 打开 Chrome 白屏/不渲染**：检查 `/dev/dxg` 是否存在、启动环境是否带 Mesa D3D12 变量；WebGPU 不可用是设计选择，不是故障；不要为了 WebGPU 启用 SwiftShader 或修改 UA。
+- **Windows 整体卡顿**：先看任务管理器可用内存与内存压缩；16GB 机器 WSL 已限 `5GB` 且 swap 基本为 0 时，瓶颈通常在 Windows 常驻应用，不要只加 WSL 内存。
+- **`.wslconfig` 改了不生效**：执行 `wsl --shutdown` 后重新启动 `claude`，不是只 `wsl --terminate`。
+- **VNC / 剪贴板 / 控制 daemon 显示 inactive**：未使用桌面通道时属正常按需状态；开启桌面版开关后应自动拉起；关闭 ClaudeZH 后停止桌面三件套是正常清理。
+- **桌面通道启动失败 / 旧版桥未运行**：确认 `18765` 未被占用，或切回 CLI 通道；端口冲突只影响桌面通道，不影响纯 CLI。
+- **旧会话或缓存异常**：退出 ClaudeZH 后备份并检查 `v2-data/state.json`（v2 会话）或 `session-cache.db`（旧版桌面桥缓存），清理异常条目后再启动并验证 `/api/health`。
+- **搬迁后桌面壳空白或 18780 无监听**：确认 `app\ClaudeZH.exe` 已重新 `dotnet publish`，且目录内没有嵌套同名子目录；`v2/server` 与 `wsl-scripts` 保持相对路径。
+- **中文/英文链接被翻译后损坏**：链接、代码块、路径、命令、型号专有名词在翻译与改写时保留原文；Markdown 链接渲染交给成熟组件，不在翻译文本里重写 URL。
+- **旧版 `claude-us` / OpenAI `/v1` / MCP 调用失败**：这些接口属于旧版桌面桥（`18765`），v2 仅在桌面通道/兼容接口按需拉起；需要单独运行旧版时使用 `app\ClaudeZH.exe --legacy`。
 
 ---
 
-## 八、工作台整体搬迁与桌面壳重建
+## 八、避坑红线
 
-工作台不绑定盘符：`server.js` 的资源全部走 `path.join(__dirname, ...)`，启动脚本用 `%~dp0`，桌面壳 `ClaudeZH.exe` 从自身所在目录（`app\`）向上一级找 `server.js`。`/api/env-init` 通过 stdin 的 tar 流把 `wsl-scripts` 送进 WSL 的 `/tmp/env-init`，不依赖 `/mnt` 挂载。整个目录可以直接移动。
-
-> WSL2 发行版镜像（`ext4.vhdx`）仍在 `D:\dev\wsl\claude`，不随工作台目录搬迁。WSL 已禁用 `/mnt` 自动挂载与 Windows 互操作，只通过 WSL 内部临时目录和标准输入/输出传输文件。
-
-### 1. 搬迁步骤
-
-1. 托盘右键退出 Claude ZH（或结束 `ClaudeZH.exe` 进程）。
-2. 把整个工作台目录移到目标位置，目录内不要出现嵌套的同名子目录。
-3. 双击 `启动-Claude中文镜像.bat`（内容是 `%~dp0app\ClaudeZH.exe`），或直接运行 `app\ClaudeZH.exe`。
-4. 需要重新向 WSL 部署脚本 / systemd 单元时，点体检弹窗的「一键初始化」（`POST /api/env-init`），它会把当前目录下的 `wsl-scripts` 打包后经 stdin 送进 WSL 部署。
-5. 仓库外只有两处引用要手动同步：
-   - `D:\dev\tools\bin\claude-us.cmd` 里的 `node "<工作台根目录>\cli\claude-us.js"`（包装器在 PATH 目录里，无法相对定位）；
-   - 其他 MCP 宿主配置里若填过 `<工作台根目录>\cli\mcp-server.js` 的绝对路径。
-
-### 2. 改了桌面壳源码必须重新编译
-
-`app/` 在 `.gitignore` 中，仓库只存 `desktop-shell/Program.cs` 等源码；改了源码不重新发布，`ClaudeZH.exe` 仍按旧逻辑找目录（典型症状：搬完家窗口空白、`127.0.0.1:18765` 没有监听、WebView2 的 `--user-data-dir` 还指向旧路径）。重建命令：
-
-```powershell
-dotnet publish desktop-shell\ClaudeZH.csproj -c Release -o app
-```
-
-- .NET 8 SDK（8.0.428）由 mise 装在 `D:\dev\mise\data\dotnet-root`，已写入全局配置 `D:\dev\config\mise.toml`（`dotnet = "8.0.428"`），在终端直接执行 `dotnet publish` 即可；仓库新 clone 后同样要先重建一次 `app/` 才有可执行桌面壳。
-
-### 3. 两条踩坑记录
-
-- `wsl.exe ... bash -lc "<内联命令>"` 里的 `$变量`、`$()` 会被提前展开成空，所以 `env-init` 的部署命令改为在 JS 侧按字面量展开后传入，不依赖 shell 变量（同时修复了此前 systemd 单元静默未部署的问题）。
-- `wsl.exe -d claude -- bash -c <脚本>` 经 Windows `execFile` 传参时，脚本里的嵌套双引号/正则反斜杠容易被二次转义导致 `syntax error near unexpected token`；env-check 里的本地巡检、三域 trace、DNS 探测统一改用 `runWslScript()`：脚本在 Node 侧 base64 编码后以 `echo <b64> | base64 -d | bash` 传入，彻底避开 Windows 命令行引号规则。
-- 搬迁后验证：`/api/env-check` 核心体检应 8/8 通过（WSL、指纹、mihomo、Claude 出口、DNS 防泄漏、keyring、脚本、Windows）；VNC/剪贴板/控制 daemon、WSL Chrome 9333 调试桥和浏览器指纹/WebRTC 已拆到返回值的 `optional` 列表，属于按需服务，不计入核心通过数，可在 v2「环境 → 按需服务」里随时开启或关闭（开启 9333 后若被 Windows 本机 Chrome 占用会自动避让到 19333）。
-- 清理同 profile 旧 Chrome 时 `pkill -f` 的模式必须以 `/opt/google/chrome/chrome` 开头（如 `^/opt/google/chrome/chrome .*--user-data-dir=/home/claude/.config/chrome-cdp`），不能只写 `user-data-dir=...`，否则会匹配到命令行里同样带该字样的当前 bash 自身，导致启动脚本被自己杀掉。
+1. **严禁在 WSL 里装中文字体或 Linux 中文输入法**：会污染 Canvas 字体指纹；打中文留在 Windows 侧。
+2. **严禁对美区专用 WSL 开启国内直连分流**：必须 100% 锁死同一美国固定 IPS；仅宿主机做日常分流。
+3. **严禁在美区 WSL Chrome 登录国内网站**（QQ 邮箱、国内网盘等）：验证码请用 Windows 宿主机浏览器。
+4. **严禁给官方 `claude-desktop` 传 `--remote-debugging-port`**，也不要用带调试端口的 Chrome 登录 `claude.ai`。
+5. **严禁修改官方 `.asar` 或安装自签 MITM 根证书抓包改包**：会破坏客户端完整性/TLS 指纹。
+6. **严禁把 Linux Chrome UA 伪装成 Windows 刷分**：UA 与 Client Hints/字体/图形栈矛盾属于高危特征。
+7. **严禁同一 Claude 账号在宿主机与 WSL 双出口混用**：OAuth 登录也在同一美国固定 IPS 浏览器完成。
+8. **严禁用 `powershell.exe` 轮询剪贴板或跨 WSL 文件 I/O 传剪贴板**：用 Win32 事件 + 内存 TCP SSE。
+9. **严禁在 WSLg `DISPLAY=:0` 对 `xdotool` 用 `--window` / `--sync`**：用独立 `:99` + XTest。
+10. **严禁用 `mountFsTab=false` 做隔离**：会连带阻断 `\\wsl.localhost` 共享；用 `[automount] enabled=false` + `mountFsTab=true`。
+11. **不要在 16GB 宿主机把 WSL `memory` 顶到 8–10GB，也不要开 `sparseVhd=true`**：前者挤压 Windows，后者有数据损坏风险；改 `.wslconfig` 必须 `wsl --shutdown`。
+12. **公开分享或提交仓库前脱敏**：清空 `config.json` 密钥、`/etc/mihomo/config.yaml` 的 IPS 地址与账密，不提交个人路径与聊天缓存。
 
 ---
 
-## 九、静默读屏 OCR：两条路还原 Markdown
+## 九、旧版兼容与相关文档
 
-「👁️ 读取回复」统一先截屏：WSL `x99-grab-chat.py` 抓 :99 对话区 → 自动滚动拼长截图并只裁出最新一条回复正文 → Windows 临时 PNG。界面上的「回复获取方式」是互斥单选（不能同时开启多种）：**默认 `关闭（仅用 SSE 自动同步）`**，也可选 `自动复制回传` / `静默读屏·视觉` / `OCR整理·本地` / `纯OCR·Rapid`；旁边只有一个执行按钮，选择关闭时按钮禁用并显示「🚫 已关闭」，选择其他方式时按钮文案随所选项变化。
-- `关闭`（`off`）：不点击 :99 复制按钮、不触发 OCR，回复直接由右侧 AT-SPI SSE 会话同步与缓存更新。`/api/send` 仅在 `replyMode=auto-copy` 时启动后台自动复制。
-- `自动复制回传`（`auto-copy`）：发送后后台等待回复结束并拟人点复制，经剪贴板 SSE 回传翻译；旁边的「立即复制」按钮可手动触发。
-- 其余三项是手动触发 `/api/ocr-read`，分别对应 `?engine=vision`、`rapid+llm`、`rapid`（`auto` 仅保留给外部 API 兜底调用）。
-- OCR 路径选择与「监听模式」（`仅监听 WSL 复制` / `监听全部窗口复制` / `关闭自动监听`）、输入方式（`后台 :99` / `前台 WSLg` / `仅复制`）一样，都是单选，不会同时启用。
-
-| 路径 | 触发方式 | 流程 | 实测 |
-|---|---|---|---|
-| 路径一：视觉模型 OCR | 回复方式选「👁️ 静默读屏·视觉」= `vision`（Alt+Shift+O 按当前选中的回复方式执行） | 截图 → 视觉大模型（本机 magpie 网关 `127.0.0.1:3425/v1`，模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`）按 prompt 直接转写为 Markdown | 约 8–15 s，标题/加粗/列表/代码块/引用块/表格都能还原 |
-| 路径二：RapidOCR + LLM 整理 | 回复方式选「🧩 OCR整理·本地」= `rapid+llm` | 截图 → 本地 RapidOCR（PP-OCRv6 ONNX，离线，约 4.5 s）按行距重建段落 → 语言模型（复用 `llmProviders` 文本模型池，`ocr.llmFormat.models` 可指定优先顺序）修正 OCR 错字并整理 Markdown | 约 8–12 s，文本准确、能识别列表/加粗/代码 |
-| 路径三：纯 RapidOCR | 回复方式选「🔤 纯OCR·Rapid」= `rapid` | 截图 → 本地 RapidOCR 段落重建，不调用语言模型 | 约 4.5 s，纯文本段落 |
-| 外部 API 兜底 | `?engine=auto` | 视觉失败 → RapidOCR+LLM 整理 → 再失败纯 RapidOCR | 仅在直接调用接口且未指定明确引擎时使用 |
-
-- 配置（`config.json`，`config.example.json` 有完整最优默认模板）：
-  - 安全默认 UI：`mode=clipboard`（仅复制英文，不自动输入/发送）、`speed=slow`、`autoSend=false`、`autoCopy=false`、`a11yEnabled=false`、`replyMode=off`（不抓取回复）、`isSwapped=true`（镜像在左、Claude 在右）、`theme=system`（跟随系统）、`splitH=50`、`splitV=44`、`zhFont=16.5`、`vpPref=auto`。`server.js` 启动时会把缺失字段按这套默认值补齐；前端首次启动也使用同一套安全默认值。需要开启自动化功能前请先确认用途，或截图相关界面咨询 AI。
-  - `ocr.vision.enabled / models / baseUrl / apiKey`：`baseUrl`、`apiKey` 留空时自动复用 `llmProviders` 里指向 `127.0.0.1` 的 provider，默认模型 `codex/gpt-6.2-sol`、`auto/glm-5.4`。
-  - `ocr.llmFormat.enabled / models`：路径二用的文本模型列表（优先按 `models` 里写的 id 匹配 `llmProviders` 的模型，且会跳过返回太短/被安全策略过滤的结果）。
-- 截屏（`wsl-scripts/x99-grab-chat.py`，源文件在仓库，`/api/env-init` 会部署到 WSL `/usr/local/bin/`）：
-  - **长截图**：先滚轮滚到对话最底部，若回复超过一屏则每次上滚约 480px（4 格滚轮，实测 1 格 = 120px；和 816px 视口保留约 330px 重叠）逐帧截图，用行亮度轮廓粗筛 + 像素级 2D 差精排对齐拼接（底部输入框渐隐遮罩/额度横幅等固定叠加层不参与比对），沿正文向上直到遇到折叠思考条 / 用户消息气泡等上边界（最多 8 屏，裁后约 4000px 高）；截完自动滚回最底部并恢复鼠标位置。已用侧栏 `C++20 routing solver V1 optimization` 历史长回复实测：3 帧 × 480px 拼接，正文 1504×703 → 放大后 1054×2256，接缝无重复/缺行。
-  - **只截正文**：只在主对话列（x 300–1200、y 46–868，天然排除左侧栏、顶栏与输入框）内做版面分析——正文行亮白高对比，时间戳 / 折叠思考条 / 底部按钮行是弱对比次要文字，用户气泡右对齐且带浅底色块，代码块左对齐带底色块（容器内注释行不会误判为边界）；以最新回复底部的复制图标模板定位按钮行后向上回溯，只保留两条边界之间的回复正文，横向按正文墨迹 + 代码块容器收紧。实测彻底去掉了用户气泡/“Show more”、`20 minutes ago`、`Deciding whether ...`、复制/点赞/朗读按钮行等杂字。
-  - 输出：深色主题自动反色成白底黑字；高度 ≤2600px 放大 1.5×，更高则缩放系数取 `4096/高度`（最低 1.0）；任何异常自动退回旧版单屏固定裁剪兜底，读屏不中断。
-- 长图识别：RapidOCR（`ocr-tool/ocr_rapid.py`）检测到高度 ≥1500px 时自动按空白行/最小墨迹行切片（每片约 1150px，避免整张超长图被检测器缩得过小），逐片识别后把坐标归一化到整图并统一做段落重建；视觉模型直接接收整张长图（prompt 已要求长截图完整转写不省略，实测 3 屏约 2450px、5 屏约 4100px 均 100% 还原，分别约 25s / 38s）。`server.js` 截屏超时 8s→30s，视觉单模型超时 45s→80s，文本整理超时 40s→70s。
-- 视觉 prompt 会要求：逐字转写不翻译不总结、按字号还原标题、保留加粗/斜体/列表/引用/行内代码/围栏代码块/表格、合并折行段落、长截图从头到尾完整转写、忽略时间戳/图标/顶部折叠思考条（`Deciding whether ...` 等）。
-- 路径二 prompt 会要求：只修明显 OCR 错误不改写不增删，按语义恢复标题/列表/反引号/围栏代码块；若输出长度 < OCR 原文 60% 视为偷懒总结直接换下一个模型。
-- RapidOCR 段落重建规则：同一视觉行合并；行距 > 0.45×行高 / 列表项开头 / 缩进回退 / 上一行提前结束且以句末标点收尾 → 新段落；段内折行空格拼回（行尾连字符断词接上）；`2 minutes ago` 时间戳行与图标误识别（石/小/凸）过滤；弯引号统一直引号。
-- 依赖装在 `ocr-tool/.venv`（已加入 `.gitignore`，不入库）。新机器/重装时：
-
-```powershell
-D:\dev\mise\data\installs\python\3.13.14\python.exe -m venv ocr-tool\.venv
-.\ocr-tool\.venv\Scripts\python.exe -m pip install rapidocr
-```
-
-- 模型随 `rapidocr` 包内置在 `.venv\Lib\site-packages\rapidocr\models`，运行时不联网。
-- 旧的 Windows.Media.Ocr（`ocr-bin/win-ocr.exe`）只在 `.venv` 缺失时最后兜底。
-- 返回 JSON 里的 `engine` 字段会标明实际走的路径，例如 `vision:codex/gpt-6.2-sol`、`rapid+llm:groq/qwen/qwen3.8-27b`、`rapidocr`。
-
----
-
-## 十、右侧复刻 Claude 会话列表 / 历史切换 / 在线状态
-
-右侧不再是单条翻译流水，而是一个带 Claude 风格会话侧栏的「会话窗口」：所有会话列表与历史消息都从本机 Claude Desktop 的 claude.ai 登录态直接读取（不是 OCR 猜的），点击侧栏条目会同时在真实 `:99` Claude Desktop 上模拟人点击切换，保证两侧看到的是同一个会话。
-
-### 1. 数据来源（`wsl-scripts/x99-a11y.py`，本地 AT-SPI 读取）
-
-- 官方 Claude Desktop 封禁 `--remote-debugging-port`、`--ssl-key-log-file` 并会删除 `SSLKEYLOGFILE`（见第五节避坑），所以不再额外调 claude.ai 接口，也不做 MITM/OCR，而是让 `:99` 的 Electron 开启 Chromium 无障碍树，在 WSL 内通过 Linux AT-SPI 直接读取已渲染 UI 的文本（会话侧栏 Recents 链接 + 主对话 `article[Message N of M]` 内的段落/标题/列表/代码块）。
-- 开启方式（已写入 `wsl-scripts/start-claude-vnc.sh`）：`gsettings set org.gnome.desktop.interface toolkit-accessibility true` + `claude-desktop --force-renderer-accessibility`。WSL 需安装 `python3-gi gir1.2-atspi-2.0 libatk-adaptor`（`at-spi2-core` 自带）。
-- 子命令（输出单行 JSON）：
-  - `snapshot`：从无障碍树取 Recents 标题列表（uuid 为标题 SHA1 生成的稳定 `a11y-…` 本地 ID），并复用 `claude-web-api.py local` 的 `desktop / services / quota` 本地状态；
-  - `messages [--uuid ID] [--title 标题] [--wait 8]`：等待当前窗口标题匹配后提取消息（user 文本 / assistant Markdown：段落、`###` 标题、`-`/`1.` 列表、引用、代码块、表格）；只读当前 `:99` 正在显示的会话。
-- 旧 `claude-web-api.py` 的 `snapshot` / `messages` 接口不再被工作台调用，仅保留 `local` 供会话侧栏显示桌面/服务/免费额度状态（无网络请求）。`desktop`：探测 `claude-desktop` 进程、`DISPLAY=:99` 的 window（`xdotool search --class com.anthropic.Claude`）与主窗口标题（`<会话名> — Claude`）；`services`：`systemctl is-active claude-vnc / claude-clip-sse / mihomo`；`quota`：扫描 `Local Storage/leveldb`（含压缩后的 `.ldb`）里的 `message_limit_modal` 记录，算出免费额度受限截止时间。
-
-### 2. 模拟人点击切换（常驻服务 `x99-control.py` + `x99_human_core.py`）
-
-- WSL systemd 常驻 `claude-x99-control.service`，监听 `127.0.0.1:18767`，Windows 工作台与 `agent-bridge.js` 优先通过 HTTP 调用（fallback 才 `wsl.exe` 调一次性脚本）：
-  - `POST /select {"title","index","uuid"}`：定位并激活 `:99` 主窗口（主窗口 id 缓存复用），先 `Escape` 关弹层；前 5 条 Recents 用**拟人鼠标**点击（Fitts 速度下限 + Sigma-Lognormal 速度曲线 + 单侧贝塞尔弧线 + 速度相关手抖 + 距离/目标宽度自适应校正 + 悬停/按压驻留），轮询窗口标题（35ms）确认；未命中/不在前 5 条则 `Ctrl+K` → 同套拟人键盘输入标题 → `Return` → 等标题匹配；返回 `click` / `search` 或明确失败。
-  - `POST /new`：激活主窗口 → `Escape` → `Ctrl+N` → 等标题变化。
-  - `POST /type {"text","baseDelay","autoSend","clickInput"}`：先拟人移动点击输入框，再按段落/代码块选择敲入或剪贴板粘贴；敲入采用对数正态 IKI（均值随 slow/natural/fast 档位）、高频双字母加速、同手/异手、Shift/符号、停顿、偶发邻键自纠；XTEST 直接注入，避免每字符起 `xdotool` 子进程。
-  - `GET /health` / `GET /status`：守护进程健康与当前窗口状态。
-- 旧 CLI `x99-session.py status|new|select` 保留，内部复用 `x99_human_core.py`；`x99-human-type.js` 仅作 daemon 不可用回退。
-
-### 3. 右侧工作台交互（`public/index.html`）
-
-- 右侧拆为 `.session-sidebar`（默认 218px，可点 ☰ 折叠并记忆到 localStorage；与聊天区之间有 5px 拖拽手柄 `#sessionResizer`，可左右拖动调宽 140–480px，双击恢复默认宽度）和 `.conv-wrap`：
-  - 会话侧栏：顶部在线状态（● 在线 / 离线 / 桌面未运行）、`＋ 新对话窗口`、搜索过滤、会话列表（`#序号 · 相对时间 · uuid 前 8 位`，当前真实窗口带橙点，当前查看项高亮）；底部账号、免费额度截止时间（ET）、桌面/VNC/代理状态、上次同步时间。
-  - 会话窗口标题栏：当前会话名、`N 条消息 · 更新于… · 已与 :99 真实窗口同步`、`↻ 刷新`（强制重新拉历史）、`🌐 译中文`（逐条翻译当前会话所有英文回复）。
-  - 消息区：历史消息直接映射到本工作台的消息组件——user 右侧暖色气泡，assistant 用现有 `parseMarkdownToBlocks` 还原成暖白 Markdown 排版；每条英文回复带 `🌐 译中文` 按钮（走现有 `translateBlocks` 翻译引擎，缓存中/英两份可切换 `↩ 看英文原文`；翻译请求失败会显示重试）。新消息仍通过现有 `/api/send` + 剪贴板 SSE 实时追加。
-  - 点击侧栏条目：`POST /api/sessions/select`（UI 传 `fast:true`）→ 命中本地缓存时**纯内存毫秒级返回**并立刻渲染历史（不等待任何 WSL/窗口操作），同时在后台串行合并执行 `:99` 真实窗口点击（完成/失败通过 SSE `session_switch_result` 通知；发送消息前会自动等待切换完成；切换期间 `/api/sessions` 的 activeUuid 保持为目标会话避免轮询回跳）；首次无缓存会话才同步点击并从 AT-SPI 读取（约 1.8s）；之后按需在后台用 `x99-a11y.py messages` 对齐真实窗口内容；内容有变化时 SSE `session_history_updated` 只推送**增量**（通常 `op:"append"` 仅新增最新回复；局部变更 `op:"replace"` 只带差异尾部；翻译更新 `op:"update"` 只带对应消息），前端增量追加节点，不再整份重发/重绘；每 7 秒轮询 `/api/sessions?local=1` 同步在线状态并刷新 :99 真实侧栏快照（Claude 中删除/新增会话会同步到右侧列表；删除正在查看的会话会自动退回新对话/当前真实会话）；如果用户在 VNC 里直接点了真实 Claude 侧栏，标题变化后右侧会自动跟随切换到对应会话。
-  - 历史缓存：读取走内存 Map（切换会话零磁盘等待），持久化走 Node 22 内置 SQLite 的 `session-cache.db`（WAL 模式，按 uuid 单行 upsert，已加入 `.gitignore`；若运行环境无 `node:sqlite` 自动回退 `session-cache.json`），服务重启后自动载入内存；中文翻译按 `sha256(rawEn)` 同步持久化在 `message_translations` 表，翻译过或自动复制过的助手回复以后直接读库返回中文，不再调用翻译模型；刷新采用「整份替换 + 按索引/角色 + 归一化文本合并」，保留已有中文翻译与用户中文原文，不会重复追加消息；手动点 `↻ 刷新` 会 `?refresh=1` 强制从 AT-SPI 重读并把新回复写回缓存。通过镜像发送消息时，自动复制到的回复会先走 SSE 实时追加并立即写入缓存，约 0.9s 后再做一次 AT-SPI canonical 同步。
-  - SSE 自动同步、流式显示与自动翻译：发送后主路径由 WSL `x99-a11y.py watch` 监听 AT-SPI 事件，生成过程中持续输出 `partial` 事件（约每 0.3–0.5 秒一次），服务端通过 SSE `session_history_updated` 的 `op:"stream"` 只推当前正在生成的最后一条助手消息，右侧原地更新并显示“Claude 正在输出…”，不改动已翻译的历史消息；回复稳定约 1.2 秒后输出最终 `changed` 事件，服务端以 `op:"replace"` 收尾并触发自动翻译。事件漏报/监听异常时每 7 秒轮询兜底（前端本地轮询也会软触发 `/api/sessions/{uuid}/messages`）。SSE `session_history_updated` 先推英文原文，随后 `scheduleAutoTranslateMessages()` 在后台调用 `translateBlocks()` + `saveTranslationBlocks()`，通过 `delta:true, op:"update"` 原地替换为中文并写入 `message_translations` 表，同时修复了 SSE 更新时 DOM 替换失效的问题，无需刷新即可看到中文；打开/切换任意会话（包括首次加载和旧缓存）都会自动补译尚未翻译的助手回复，且最新回复优先翻译；已翻译消息继续命中 SQLite 缓存，不会重复调用翻译模型。
-  - 会话标题、删除同步与地区保真：侧栏和会话窗口标题自动显示中文译文（`conversations[].nameZh`，优先 LLM、失败回退 MT；原文保留在 `name` 并显示在鼠标悬浮提示中），译文按标题哈希（`title-v3:`）持久化到 SQLite `session_title_translations` 表，翻译完成后通过 SSE `session_titles_updated` 原地刷新；`/api/sessions?local=1` 会刷新真实 `:99` 侧栏快照，Claude 中删除或新增会话会同步到右侧列表，删除当前正在查看的会话时自动清空并切回新对话/当前活跃会话。中文→英文发问改写和标题翻译都带国家/地区保真守卫：原文没有明确写国家时，输出不得出现任何国家/地区/国籍（`国内` → `domestic`，绝不译成 `China/Chinese`；标题原文没有 China 就不出现“中国”）；LLM 结果违规会换供应商/用严格提示词重试，仍违规则回退机翻，最后宁可保留原文也不补国家。聊天区输入框上方内置“回到底部”悬浮按钮：在底部时新消息自动跟随，中途上滑则锁定当前阅读位置不跳，有新回复时按钮变橙色提示，点击平滑回到底部恢复跟随。
-  - 发送消息/自动复制：`pushConversationMessage()` 统一写入 `history.json`、SSE `message` 并追加到当前会话缓存；`/api/x99-new-chat` 与消息输入框的「新对话」按钮改为调用 `x99-session.py new` 并清空右侧为新对话视图。
-  - 互斥功能选择：输入方式、回复获取方式、监听模式全部改为单选（`/api/reply-mode`、`/api/watch-mode` 持久化或即时生效），不再提供可同时勾选的「自动复制 + 静默读屏 + OCR整理」按钮组；切换回复方式时会自动终止旧的自动复制进程，`/api/send` 仅在 `replyMode=auto-copy` 时启动后台自动复制。
-  - :99 全局操作锁：所有与真实 `:99` 交互的接口（`/api/send`、`/api/ocr-read`、`/api/x99-new-chat`、`/api/paste-to-x99`、`/api/x99-zoom`、`/api/auto-copy-now`、`/api/vnc-restart`，以及后台会话切窗）共用同一把串行锁；新请求最多排队等待 **3 秒**，超时返回 HTTP `423`（`code:X99_BUSY`）。前端同一时间只允许一个 :99 动作，执行期间禁用发送/新对话/读取回复/粘入/缩放按钮和会话切换，结束后才恢复可点。
-
-### 4. HTTP 接口
-
-| 方法 | 路径 | 作用 |
-|---|---|---|
-| GET | `/api/sessions?refresh=1` | 在线状态 + 桌面/服务/额度 + 会话列表（含标题中文 `nameZh`）+ 当前会话（服务端缓存 2.5s；`?local=1` 刷新真实侧栏快照并同步删除/新增会话） |
-| GET | `/api/sessions/:uuid/messages?refresh=1` | 某会话完整历史消息（assistant 附 `blocks/rawEn`；缓存 4s） |
-| POST | `/api/sessions/select` | `{uuid|query, withMessages?:true, fast?:true}`：`fast:true` 且命中缓存时毫秒级返回历史、后台切换 `:99` 窗口；否则同步切换并返回会话（默认附带历史消息） |
-| POST | `/api/translate-blocks` | `{text}`：Markdown 解析 + 现有翻译链 → 返回带 `zh*` 的 blocks |
-| POST | `/api/x99-new-chat` | 真实 `:99` 窗口 `Ctrl+N`，并把右侧切到新对话视图 |
-
-### 5. CLI（`claude-us`）与状态查看
-
-- `claude-us --status`：在线、账号、桌面 `:99`、当前会话、VNC/SSE/代理服务、免费额度、会话数。
-- `claude-us --list-sessions`：列出 `* 当前` 会话（序号、uuid 前 8 位、标题、更新时间），支持 `--json`。
-- `claude-us --select <标题子串|uuid 前缀|#序号|数字>`：仅切换真实 Claude 窗口后退出。
-- `claude-us -s/--session <...> "问题"`：把 `session` 传给 `/api/agent/ask`，服务端在拟人输入之前先 `selectSessionByQuery`（与 `-n` 冲突会报错）；OpenAI `/v1/chat/completions` 同样支持 `session` 字段。
-- 实测（本机真机）：右侧点击 `U.S. domestic news briefing` → 真实 `:99` 鼠标点击切换成功、右侧显示 2 条消息；点击 `C++20 routing solver V1 optimization` 切回成功（4 条消息）；`Ctrl+K` 搜索路径在强制 `--index 9` 时兜底成功；翻译按钮将 `I'll pull the latest U.S. domestic headlines first…` 译成 `我会先调出最新的美国国内头条新闻，然后根据我找到的内容写简报。` 并可切回原文；`claude-us --list-sessions` 与 `--select 5` 均正常。
-
-### 6. 自动化回归测试
-
-以后改完 WSL 拟人控制核心或常驻服务，直接运行：
-
-```powershell
-tests\run-x99-tests.bat
-```
-
-或在 WSL 内手动运行前，先把 `tests` 与 `wsl-scripts` 传入 WSL；推荐直接在 Windows 下运行上面的 `tests\run-x99-tests.bat`（它会自动打包经 stdin 送入 WSL 临时目录执行）。
-
-或单独运行模拟 SSE 流式分片 UI 回归测试（需程序后端正在运行）：
-
-```powershell
-tests\run-ui-tests.bat
-```
-
-测试位于 `tests/test_x99_human.py`（纯标准库 `unittest`，不操作真实 `:99` 窗口、不发送消息），约 0.6 秒跑完，覆盖：
-
-- Sigma-Lognormal 进度曲线与 Fitts 时长下限/单调性；
-- 对数正态打字 + 邻键误触、同键双击、相邻字母颠倒三种自纠路径，最终文本必须逐字一致；
-- 虚拟时钟下 400 次鼠标轨迹仿真，内部验收评分必须 ≥95（落点准确率、曲率、Fitts 相关性、小目标长距离校正率、采样节拍、瞬时速度与大跳变检查）；
-- 常驻服务回归：`/health` 不再泄漏 `ACTION_LOCK`，health 后连续 `/select`、`/type` 正常，执行期间 `busy` 状态准确，core 抛异常也能释放锁。
-
-`tests/test-sse-streaming.mjs`（无头 Chrome + 模拟 SSE，不发送消息、不操作 `:99`）覆盖：
-
-- `op:"stream"` 第一片 partial 实时出现“Claude 正在输出…”状态；
-- 第二片 partial 原地更新同一气泡、不产生重复消息；
-- 最终 `op:"replace"` 清除流式状态并显示英文终稿；
-- 中文翻译 `op:"update"` 原地替换，全角括号链接自动规范为可点击链接；
-- 追加用户消息时保持“上面中文原文、下面英文翻译（`.sub-en`）”。
+- **`AGENT对接手册.md`**：旧版桌面桥的 `claude-us` CLI、OpenAI 兼容 `/v1`、REST 与标准 MCP Server 完整用法（`18765`）。
+- **`MCP-Chrome-WSL接入.md`**：`chrome-devtools-mcp` 接入 WSL 美区 Chrome 9333 的配置、点名方式与排障。
+- **`WSL备份与克隆为第二台独立机.md`**：导出/还原 WSL 镜像、生成本机新身份（hostname / machine-id / keyring / Chrome profile）与 `.wslconfig` 提醒。
+- **`config.example.json`**：翻译渠道、LLM 供应商、OCR、旧版 UI 状态完整模板。
+- **`docs/plans/2026-12-26-v2.0-react-kettu-workbench.md`**：v2.0 架构探索与落地设计记录（历史计划文档，当前行为以本 README 为准）。
+- **WSL 侧脚本**：`wsl-scripts/` 保存 `start-claude-vnc.sh`、`x99-control.py`、`x99-clip-watch.py`、`x99-grab-chat.py` 等，`/api/env-init` 经 stdin 部署到 WSL `/usr/local/bin/`。

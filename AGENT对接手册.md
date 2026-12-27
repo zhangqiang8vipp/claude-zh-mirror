@@ -1,8 +1,8 @@
-# Claude ZH Windows Agent 对接手册（`claude-us` / OpenAI Bridge / MCP）
+# Claude ZH 桌面通道 Agent 对接手册（`claude-us` / OpenAI Bridge / MCP）
 
-本手册面向需要在 **Windows 宿主机**内调用纯美区独立虚拟屏 `:99` 中运行的官方 **Claude Desktop** 的开发者、终端脚本与各类本地 AI Agent（如 Claude Code、Codex CLI、Cursor、Antigravity 等）。
-
-通过本套桥接能力，Windows 侧调用方无需自己操控鼠标或污染 Windows 剪贴板，只需**一次同步阻塞调用**即可把问题送入美区 Claude Desktop，并在 Claude 回复完毕后**自动把完整 Markdown 原样拿回**。
+> **定位说明（v2.0.0）**：本手册描述的是 **桌面 Claude 通道 / 旧版兼容层** 的接口，由旧版桌面桥 `server.js` 提供（`http://127.0.0.1:18765`）。Claude ZH v2.0 的默认工作台是 **CLI 通道**（`http://127.0.0.1:18780`，官方 SDK → WSL Claude Code CLI）；旧版桥只在你开启桌面通道、访问桌面兼容动作，或用 `app\ClaudeZH.exe --legacy` 时按需拉起。
+>
+> 本手册面向需要在 **Windows 宿主机** 调用纯美区独立虚拟屏 `:99` 中运行的官方 **Claude Desktop** 的开发者、终端脚本与各类本地 AI Agent（Claude Code、Codex CLI、Cursor、Antigravity 等）。通过桌面桥，调用方无需自己操控鼠标或污染 Windows 剪贴板，只需一次同步阻塞调用，即可把问题送入 `:99` 的 Claude Desktop，并在回复结束后自动把完整 Markdown 原样拿回。
 
 ---
 
@@ -22,23 +22,24 @@ Windows 调用方（CLI / HTTP / MCP）
       - 中英/代码混排：保留代码块、行内代码、URL、路径、英文句段，仅将中文短语与含中文整句送往翻译并在原位拼接
    │
    ▼  3. （可选）新开对话 + 拟人送入 :99 输入框
-      - 若传了 `-n` / `newChat: true` / `claude-desktop-us-new`，先对 :99 调用常驻服务 `/new`（Ctrl+N）
-      - 优先调用 WSL 常驻拟人控制服务 `x99-control.py`（Fitts + Sigma-Lognormal 鼠标轨迹、对数正态击键与自纠）送入英文并回车；daemon 不可用时自动回退旧脚本
+      - 若传了 -n / newChat: true / claude-desktop-us-new，先对 :99 调用常驻服务 /new（Ctrl+N）
+      - 优先调用 WSL 拟人控制服务 x99-control.py（Fitts + Sigma-Lognormal 鼠标轨迹、对数正态击键与自纠）送入英文并回车；daemon 不可用时自动回退旧脚本
    │
    ▼  4. 等待流式输出结束并点击官方 Copy 图标
-      - 后台启动 WSL 内 `x99-auto-copy.py wait`
+      - 后台启动 WSL 内 x99-auto-copy.py wait
       - 持续监测 :99 画面，待 Claude 生成彻底静止后自动移动鼠标点击该条回复底部的官方 Copy 按钮
    │
    ▼  5. 双通道秒级捕获回复并回传给调用方
-      - 主通道：`x99-clip-watch.py`（XFixes 事件驱动，零轮询）通过 SSE 实时唤醒 `consumeX99ReplyIfWaiting`
-      - 兜底通道：`x99-auto-copy.py wait` 退出后 220ms 再读一次 `GET /clipboard` 与第 1 步基线比对
-      - 捕获到新文本后按参数决定原样返回英文 Markdown（默认）或按块译回中文（`--zh`），直接写入调用方 stdout / HTTP JSON 响应
+      - 主通道：x99-clip-watch.py（XFixes 事件驱动，零轮询）通过 SSE 实时唤醒 consumeX99ReplyIfWaiting
+      - 兜底通道：x99-auto-copy.py wait 退出后 220ms 再读一次 GET /clipboard 与第 1 步基线比对
+      - 捕获到新文本后按参数决定原样返回英文 Markdown（默认）或按块译回中文（--zh），写入调用方 stdout / HTTP JSON 响应
 ```
 
 ### 核心保障机制
-- **防并发撞车**：多个脚本或 Agent 并发请求时，`enqueueExclusive` 会自动按先后顺序排队执行，并在返回字段中给出 `queueWaitMs`。
-- **防宿主机剪贴板串扰**：整个提问、复制、回传均在 `:99` 虚拟屏 X11 内存剪贴板中完成，不影响你正在 Windows 上 Ctrl+C / Ctrl+V 工作。
-- **默认零回译省流**：AI Agent 本身可直接理解高质量英文输出，因此默认原样返回 Claude 的英文 Markdown，避免额外回译损耗与格式失真。
+
+- **防并发撞车**：多个脚本或 Agent 并发请求时，`enqueueExclusive` 自动按先后顺序排队执行，并在返回字段中给出 `queueWaitMs`。
+- **防宿主机剪贴板串扰**：整个提问、复制、回传都在 `:99` 虚拟屏 X11 内存剪贴板中完成，不影响 Windows 前台 Ctrl+C / Ctrl+V。
+- **默认零回译省流**：AI Agent 通常可直接理解英文输出，因此默认原样返回 Claude 的英文 Markdown，避免额外回译损耗与格式失真。
 
 ---
 
@@ -108,14 +109,14 @@ $res.elapsedMs         # 本次端到端总耗时（毫秒）
 > - `--dry-run`：仅预览局部翻译结果与省流统计，不发送
 > - `--reset`：仅在 `:99` 新开对话并退出
 > - `--llm`：对中文描述优先使用大模型池润色（默认优先省流拼接/免费机翻）
-> - `--timeout <sec>`：超时秒数（默认 `180`，合法范围限制对应服务端 `15~300` 秒）
+> - `--timeout <sec>`：超时秒数（默认 `180`，合法范围对应服务端 `15~300` 秒）
 > - `-v, --verbose`：在 `stderr` 打印耗时与省流遥测，不污染 `stdout`
 
 ---
 
-### 3. 给其他 AI Agent（Claude Code / Codex / Cursor / Antigravity）的调用提示词
+### 3. 给其他 AI Agent 的调用提示词
 
-你可以直接把下面一段规则贴进其他项目仓库的 `AGENTS.md` 或你的 Agent 全局提示词中：
+可以直接把下面一段贴进其他项目仓库的 `AGENTS.md` 或 Agent 全局提示词：
 
 ```markdown
 当需要借助美区独立环境中的 Claude Desktop 进行代码审计、疑难排查或架构二次复核时，直接调用 Windows CLI `claude-us`：
@@ -124,11 +125,13 @@ $res.elapsedMs         # 本次端到端总耗时（毫秒）
 - 命令同步执行并直接在 stdout 返回 Claude 的完整回复文本（加 `--json` 可拿回结构化结果）。
 ```
 
+> 该链路依赖桌面通道 / 旧版桥 `18765`。如果只使用 v2 CLI 通道，直接使用 `http://127.0.0.1:18780` 的 v2 API 或界面即可，不必调用 `claude-us`。
+
 ---
 
 ### 4. OpenAI 兼容 HTTP 接口（`http://127.0.0.1:18765/v1`）
 
-任何支持自定义 OpenAI Base URL 的客户端、脚本或 Agent 框架都可以零改动接入：
+旧版桥启动后，任何支持自定义 OpenAI Base URL 的客户端、脚本或 Agent 框架都可以接入：
 
 - **Base URL**：`http://127.0.0.1:18765/v1`
 - **模型列表（`GET /v1/models`）**：
@@ -202,9 +205,11 @@ console.log(data.choices[0].message.content);
 | `/api/watch-mode` | `POST` | `mode`：`wsl-only` / `all` / `off`（互斥单选） | `{ "ok": true, "autoWatch": true/false, "wslOnly": true/false }` |
 | `/api/translate-blocks` | `POST` | `text`（Markdown 原文） | `{ "ok": true, "blocks": [...] }`（含 `zhLead/zhBody`） |
 
-> :99 全局操作锁：涉及真实 `:99` 交互的接口同一时间只允许一个执行；并发请求最多等待 3 秒，超时返回 HTTP `423` 和 `{"ok":false,"code":"X99_BUSY","error":"..."}`。
+> `:99` 全局操作锁：涉及真实 `:99` 交互的接口同一时间只允许一个执行；并发请求最多等待 3 秒，超时返回 HTTP `423` 和 `{"ok":false,"code":"X99_BUSY","error":"..."}`。
 
-> 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口，不再额外请求 claude.ai API；`x99-a11y.py watch` 通过 AT-SPI 事件触发新回复检测（生成中输出 `partial` 事件供右侧实时流式显示，稳定约 1.2 秒后输出最终 `changed`，7 秒轮询兜底）。`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字。`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式），命中缓存时 `fast:true` 毫秒级返回；SSE 同步到的新英文助手回复会先流式推送（`delta:true, op:"stream"`, `index`, `message`），最终稿通过 `op:"append"/"replace"` 增量推送并自动翻译，翻译完成通过 `delta:true, op:"update"` 原地替换中文；打开会话时也会自动补译尚未翻译的助手回复，最新回复优先。会话标题同样自动翻译并持久化到 `session_title_translations` 表，翻译完成通过 SSE `session_titles_updated` 推送 `{uuid, name, nameZh}`；CLI/脚本请继续用原文 `name` 或 `uuid` 选择会话。中文→英文改写与标题翻译带国家/地区保真守卫：原文未明确写国家时，`promptEn`/标题译文不会擅自出现任何国家名（如“国内”只译 `domestic`，不会变成 `China/中国`）；违规结果会被拒绝并换路重试，实在无法保真时宁可保留原文。
+> 会话列表/历史由 WSL 内 `x99-a11y.py` 通过 AT-SPI 读取真实 `:99` 窗口（v2 默认关闭 AT-SPI 自动直读，需在界面按需开启），不额外请求 claude.ai API；`x99-a11y.py watch` 通过 AT-SPI 事件触发新回复检测（生成中输出 `partial` 事件，稳定约 1.2 秒后输出最终 `changed`，7 秒轮询兜底）。`conversations[].uuid` 为标题生成的本地 `a11y-…` 稳定 ID，`select`/`session` 可直接传该 ID、标题、`#序号` 或数字；`account` 通常为 `null`。会话历史与中文翻译会持久化到 SQLite（`session-cache.db`，WAL 模式，位于工作台根目录），命中缓存时 `fast:true` 毫秒级返回；SSE 同步到的新英文助手回复会先流式推送（`delta:true, op:"stream"`, `index`, `message`），最终稿通过 `op:"append"/"replace"` 增量推送并自动翻译，翻译完成通过 `delta:true, op:"update"` 原地替换中文；打开会话时也会自动补译尚未翻译的助手回复，最新回复优先。会话标题同样自动翻译并持久化到 `session_title_translations` 表，翻译完成通过 SSE `session_titles_updated` 推送 `{uuid, name, nameZh}`；CLI/脚本请继续用原文 `name` 或 `uuid` 选择会话。中文→英文改写与标题翻译带国家/地区保真守卫：原文未明确写国家时，`promptEn`/标题译文不会擅自出现任何国家名（如“国内”只译 `domestic`，不会变成 `China/中国`）；违规结果会被拒绝并换路重试，实在无法保真时宁可保留原文。
+
+> **v2 兼容动作入口**：桌面通道/兼容动作在 v2 主服务 `http://127.0.0.1:18780` 上以 `/api/desktop/action/<name>`（GET/POST）暴露（例如 `env-check`、`device-reset`、`open-wsl-chrome`、`x99-activate` 等），由 v2 按需代理到旧版桥；仅 `env-check` / `open-wsl-chrome` / `close-wsl-chrome` 走核心代理，不唤醒 WSL 桌面自动化单元。下文的 `18765` 直连接口适用于 `--legacy` 或桌面通道已经拉起旧版桥的情况。
 
 ---
 
@@ -223,26 +228,31 @@ console.log(data.choices[0].message.content);
 }
 ```
 
-> 工作台内部已全部按相对路径定位，整个目录可任意搬迁；`<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。搬迁步骤、`D:\dev\tools\bin\claude-us.cmd` 包装器同步与桌面壳重建命令见 [README.md](./README.md) 第八节。
+> 工作台内部按自身所在目录定位资源，整个目录可任意搬迁；`<工作台根目录>` 换成实际目录即可，当前为 `D:\ai\mirror-ui`。搬迁步骤、`D:\dev\tools\bin\claude-us.cmd` 包装器同步与桌面壳重建命令见 [README.md](./README.md)「四、5 工作台整体搬迁与桌面壳重建」。
 
 暴露的 3 个标准 MCP 工具：
+
 1. `ask_us_claude`：向美区 `:99` Claude Desktop 提问并等待拿回结果。参数：`prompt`（必填）、`files`（可选本地文件路径数组）、`session`（可以前先切到标题子串 / uuid 前缀 / `#序号` 对应的真实会话，与 `new_chat` 互斥）、`new_chat`（兼容 `newChat`）、`return_zh`（兼容 `returnZh`）、`prefer_free_mt`（默认 `true`，兼容 `preferFreeMt`）、`timeout_ms`（15000–300000，默认 180000，兼容 `timeoutMs`）。
 2. `new_us_claude_chat`：在 `:99` 开启一条全新的 Claude 对话。
 3. `preview_us_english_prompt`：仅预览规则级局部翻译拼接结果与省流比例（不发送到 `:99`）；支持 `prompt` 与 `prefer_free_mt`（兼容 `preferFreeMt`）。
+
 > CLI（`--zh`）、MCP（`return_zh`）与 OpenAI 兼容接口（`return_zh: true`）已统一保留 Markdown 表格输出（含中文表头/单元格与管道符转义）。
 
 ---
 
 ## 四、常见问题排查
 
-1. **首次调用时桌面客户端没打开怎么办？**
-   - 直接运行 `claude-us` 会自动检测 `http://127.0.0.1:18765/api/vnc-ready`；若服务端尚未运行，CLI 会自动后台拉起 `server.js` 并等待就绪，无需手动提前双击图标。
+1. **首次调用时桌面桥 / 桌面客户端没打开怎么办？**
+   - `claude-us` CLI 会先检测 `http://127.0.0.1:18765/api/vnc-ready`；若旧版桥尚未运行，会自动后台拉起 `server.js` 并等待就绪。
+   - 在 Claude ZH v2 中，开启「桌面 Claude」通道时 v2 会自动按需拉起旧版桥和 WSL 桌面三件套；纯 CLI 通道不需要调用本手册的桌面桥接口。
 2. **提问长代码审计时等待时间超过 3 分钟触发超时？**
-   - 通过 `--timeout 300`（最长支持 `300` 秒）延长等待；或在本地使用 `--dry-run` 确认输入长度和拼接结果后再送入。
+   - 通过 `--timeout 300`（最长支持 `300` 秒）延长等待；或先用 `--dry-run` 确认输入长度和拼接结果后再送入。
 3. **如何判断是排队等太久还是 Claude 生成慢？**
-   - 调用 CLI 时加 `-v`（或 `--json`）查看 `queue=<N>ms elapsed=<M>ms`：`queueWaitMs` 是前面并发请求占用串行锁的等待时间，`elapsedMs - queueWaitMs` 则是本次请求在美区 `:99` 实际输入、生成、复制并拿回的耗时。
-4. **如何检查整套 WSL / `:99` / XFixes / 翻译渠道 / CDP 桥健康度？**
-   - 执行 `Invoke-RestMethod http://127.0.0.1:18765/api/env-check`，确认核心体检 `ok: true` 且 `passed === total`（核心固定 `8 / 8`）；返回值的 `optional` 数组另列按需服务：桌面自动化（:99 VNC / 剪贴板 SSE / 控制 daemon）、WSL Chrome 9333 调试桥、WSL Chrome 浏览器指纹与 WebRTC（语言/时区/0 中文字体/无公网泄漏/`WebGL=D3D12 NVIDIA ...`/`语音>0`/WebGPU 状态展示，默认不可用、不要求可用）。这些按需项关闭时为 `state: "off"`，不算体检异常；需要 9333 时在 v2「环境 → 按需服务」点「开 9333」（或调用 `/api/open-wsl-chrome`），普通模式与调试模式共用 `/home/claude/.config/chrome-cdp` 资料目录，结束后可用「关闭 Chrome / 9333」释放资源。
+   - 调用 CLI 时加 `-v`（或 `--json`）查看 `queue=<N>ms elapsed=<M>ms`：`queueWaitMs` 是前面并发请求占用串行锁的等待时间，`elapsedMs - queueWaitMs` 是本次请求在 `:99` 实际输入、生成、复制并拿回的耗时。
+4. **如何检查 WSL / `:99` / XFixes / 翻译渠道 / CDP 桥健康度？**
+   - v2 入口：`GET http://127.0.0.1:18780/api/desktop/action/env-check`（核心体检固定 `8 / 8`；`optional` 另列按需服务：桌面自动化三件套、WSL Chrome 9333 调试桥、WSL Chrome 浏览器指纹与 WebRTC，未开启时 `state: "off"`，不算异常）。
+   - 旧版直连：`GET http://127.0.0.1:18765/api/env-check`（仅 `--legacy` 或桌面桥已运行时）。
+   - 需要 9333 时在 v2「环境 → 按需服务 → 美区浏览器」点击「9333 / 测纯净度」，或调用 `POST http://127.0.0.1:18780/api/desktop/action/open-wsl-chrome`；普通模式与调试模式共用 `/home/claude/.config/chrome-cdp` 资料目录，结束后可用「关闭」释放资源。
 5. **Windows 本机工具 / MCP 如何连接 WSL 美区 Chrome 的 CDP？**
-   - 在镜像 UI 的体检弹窗中点击「🔧 开 9333」（或「🔍 测纯净度」），`server.js` 会自动拉起 WSL 美区 Chrome（`--remote-debugging-port=9333`）并在需要时补齐 9333 的同端口转发：NAT 模式用 WSL 内 `socat <WSL_IP>:9333 → 127.0.0.1:9333` 加 Windows `127.0.0.1:9333 → <WSL_IP>:9333` portproxy；mirrored 模式直接共享回环。若 Windows 本机 Chrome 占用 9333，WSL Chrome 会自动避让到 19333，入口仍是 `http://127.0.0.1:9333`。随后本机直接访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。
+   - 在 v2「环境 → 按需服务 → 美区浏览器」点击「9333」或「测纯净度」，`server.js` 会自动拉起 WSL 美区 Chrome（`--remote-debugging-port=9333`）并在需要时补齐 9333 的同端口转发：NAT 模式用 WSL 内 `socat <WSL_IP>:9333 → 127.0.0.1:9333` 加 Windows `127.0.0.1:9333 → <WSL_IP>:9333` portproxy；若 Windows 本机 Chrome 占用 9333，WSL Chrome 会自动避让到 19333，入口仍是 `http://127.0.0.1:9333`。随后本机访问 `http://127.0.0.1:9333/json/version` 或 `ws://127.0.0.1:9333/...` 即可。
    - 现成的 `chrome-devtools-mcp`（server 名 `chrome-wsl-9333`）配置、AI 点名方式、速度与排障详见：[**MCP-Chrome-WSL接入.md**](./MCP-Chrome-WSL接入.md)。

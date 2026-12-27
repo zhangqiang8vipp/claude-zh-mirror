@@ -27,9 +27,10 @@ import { WslGitService } from './git.mjs'
 import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 import { createDesktopBridge } from './desktop-bridge.mjs'
+import { getWslDistroStatus, startWslDistro, stopWslDistro } from './wsl-control.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.2'
+const V2_VERSION = '2.0.3'
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -281,8 +282,8 @@ export async function createWorkbenchServer({
     return promise
   }
 
-  async function probeHealth({ force = false } = {}) {
-    const claude = await bridgeImpl.probe({ force })
+  async function probeHealth({ force = false, claudeOverride = null } = {}) {
+    const claude = claudeOverride || (await bridgeImpl.probe({ force }))
     const translation = await translatorImpl.describe()
     return {
       ok: true,
@@ -1438,6 +1439,43 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/health' && method === 'GET') {
       return sendJson(res, 200, await probeHealth({ force: url.searchParams.get('force') === '1' }))
+    }
+    if (pathname === '/api/wsl/status' && method === 'GET') {
+      const distro = settings.distro || DEFAULT_DISTRO
+      const status = await getWslDistroStatus(distro)
+      return sendJson(res, 200, { ok: true, ...status })
+    }
+    if (pathname === '/api/wsl/control' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' ? 'start' : body.action === 'stop' ? 'stop' : ''
+      if (!action) return sendJson(res, 400, { ok: false, error: 'action must be start or stop' })
+      const distro = settings.distro || DEFAULT_DISTRO
+      if (action === 'stop') {
+        if (activeTurns.size > 0) {
+          return sendJson(res, 409, { ok: false, error: '当前有正在执行的 CLI 任务，请先停止后再关闭 WSL。' })
+        }
+        // Tear down legacy server.js + clip-watch.exe + WSL keepalive first so the distro stays stopped.
+        desktopImpl.stop?.({ stopDesktop: false })
+        const status = await stopWslDistro(distro)
+        // Do not call bridgeImpl.probe({ force: true }) after stopping: running `wsl.exe ... --version` would immediately wake the VM back up.
+        const stoppedClaude = status.running
+          ? await bridgeImpl.probe({ force: true })
+          : {
+              available: false,
+              version: null,
+              error: 'WSL 已停止',
+              distro,
+              claudeBin: settings.claudeBin,
+            }
+        if (!status.running && bridgeImpl && 'probeCache' in bridgeImpl) {
+          bridgeImpl.probeCache = { at: Date.now(), value: stoppedClaude }
+        }
+        const health = await probeHealth({ claudeOverride: stoppedClaude }).catch(() => null)
+        return sendJson(res, 200, { ok: !status.running, action, status, health })
+      }
+      const status = await startWslDistro(distro)
+      const health = await probeHealth({ force: true }).catch(() => null)
+      return sendJson(res, 200, { ok: status.running, action, status, health })
     }
 
     // ---------- Desktop channel (legacy Claude Desktop automation on :99) ----------

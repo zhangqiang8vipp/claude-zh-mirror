@@ -135,6 +135,17 @@ sealed class ScreenWindowForm : Form
         try { _webView.CoreWebView2.PostWebMessageAsJson(json); } catch { }
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        WindowThemeChrome.ApplyWindowChrome(
+            this,
+            dark: true,
+            customCaption: Color.FromArgb(18, 16, 14),
+            customBorder: Color.FromArgb(46, 40, 34),
+            customText: Color.FromArgb(238, 230, 218));
+    }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (_onTryHandleHotkey?.Invoke(keyData) == true) return true;

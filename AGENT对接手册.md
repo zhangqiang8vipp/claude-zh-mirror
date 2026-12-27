@@ -1,6 +1,6 @@
 # Claude ZH 桌面通道 Agent 对接手册（`claude-us` / OpenAI Bridge / MCP）
 
-> **定位说明（v2.0.2）**：本手册描述的是 **桌面 Claude 通道 / 旧版兼容层** 的接口，由旧版桌面桥 `server.js` 提供（`http://127.0.0.1:18765`）。Claude ZH v2.0 的默认工作台是 **CLI 通道**（`http://127.0.0.1:18780`，官方 SDK → WSL Claude Code CLI）；旧版桥只在你开启桌面通道、访问桌面兼容动作，或用 `app\ClaudeZH.exe --legacy` 时按需拉起。
+> **定位说明（v2.0.3）**：本手册描述的是 **桌面 Claude 通道 / 旧版兼容层** 的接口，由旧版桌面桥 `server.js` 提供（`http://127.0.0.1:18765`）。Claude ZH v2.0 的默认工作台是 **CLI 通道**（`http://127.0.0.1:18780`，官方 SDK → WSL Claude Code CLI）；旧版桥只在你开启桌面通道、访问桌面兼容动作，或用 `app\ClaudeZH.exe --legacy` 时按需拉起。
 >
 > 本手册面向需要在 **Windows 宿主机** 调用纯美区独立虚拟屏 `:99` 中运行的官方 **Claude Desktop** 的开发者、终端脚本与各类本地 AI Agent（Claude Code、Codex CLI、Cursor、Antigravity 等）。通过桌面桥，调用方无需自己操控鼠标或污染 Windows 剪贴板，只需一次同步阻塞调用，即可把问题送入 `:99` 的 Claude Desktop，并在回复结束后自动把完整 Markdown 原样拿回。
 

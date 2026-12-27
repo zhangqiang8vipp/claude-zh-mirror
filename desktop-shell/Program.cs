@@ -114,7 +114,10 @@ class MainForm : Form
     private readonly string _iconPath;
     private readonly WebView2 _webView;
     private readonly NotifyIcon _tray;
-    private ToolStripMenuItem? _quickComposerMenuItem;
+    private readonly Icon? _appIcon;
+    private TrayMenuForm? _trayMenu;
+    private bool _isDark;
+    private bool _lastBackendOnline;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     private readonly System.Windows.Forms.Timer _saveTimer;
     private readonly System.Windows.Forms.Timer _watchdogTimer;
@@ -152,51 +155,35 @@ class MainForm : Form
         _configPath = Path.Combine(_rootDir, "config.json");
         _iconPath = Path.Combine(_rootDir, "claude-zh.ico");
 
+        _isDark = WindowThemeChrome.ResolveInitialDarkTheme(_rootDir);
+        var palette = WindowThemeChrome.GetPalette(_isDark);
+
         Text = "Claude ZH";
-        BackColor = Color.FromArgb(250, 249, 245);
+        BackColor = palette.Caption;
         MinimumSize = new Size(460, 460);
         StartPosition = FormStartPosition.Manual;
         KeyPreview = true;
 
-        Icon? appIcon = File.Exists(_iconPath) ? new Icon(_iconPath) : null;
-        if (appIcon != null) Icon = appIcon;
+        _appIcon = File.Exists(_iconPath) ? new Icon(_iconPath) : null;
+        if (_appIcon != null) Icon = _appIcon;
 
         RestoreGeometryFromConfig();
 
-        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(250, 249, 245) };
+        _webView = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = palette.Caption };
         Controls.Add(_webView);
 
-        // System Tray Icon
-        var menu = new ContextMenuStrip();
-        menu.Items.Add(_useV2 ? "打开 Claude ZH 2.0 工作台" : "打开 Claude ZH", null, (_, _) => ShowAndActivate());
-        if (_useV2)
-        {
-            menu.Items.Add("打开 :99 画面独立窗口", null, (_, _) => OpenScreenWindow());
-            _quickComposerMenuItem = new ToolStripMenuItem($"呼出桌面快捷输入框 ({_quickHotkeySpec})", null, (_, _) => DispatchQuickComposer());
-            menu.Items.Add(_quickComposerMenuItem);
-            menu.Items.Add("切回旧版工作台（v1.9.16 兼容）", null, (_, _) => _ = OpenLegacyWorkbenchAsync());
-        }
-        menu.Items.Add("打开 XINGYU View（:99 交互窗口）", null, (_, _) => OpenXingyuViewer());
-        menu.Items.Add(new ToolStripSeparator());
-        if (_useV2)
-        {
-            menu.Items.Add("隐藏窗口（保留本地服务）", null, (_, _) => { SaveGeometryToConfig(); Hide(); });
-            menu.Items.Add("彻底关闭 Claude ZH 2.0", null, async (_, _) => await ShutdownAndExit(false));
-        }
-        else
-        {
-            menu.Items.Add("仅关镜像服务（保留 VNC / WSL）", null, async (_, _) => await ShutdownAndExit(false));
-            menu.Items.Add("全部彻底关闭（含停止 WSL）", null, async (_, _) => await ShutdownAndExit(true));
-        }
-
+        // System Tray Icon (uses custom themed TrayMenuForm on right-click instead of default gray ContextMenuStrip)
         _tray = new NotifyIcon
         {
-            Icon = appIcon ?? SystemIcons.Application,
+            Icon = _appIcon ?? SystemIcons.Application,
             Text = "Claude ZH（双击打开 / Alt+Shift+Q 呼出）",
             Visible = true,
-            ContextMenuStrip = menu
         };
         _tray.DoubleClick += (_, _) => ShowAndActivate();
+        _tray.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right) ShowTrayMenu();
+        };
 
         _saveTimer = new System.Windows.Forms.Timer { Interval = 450 };
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); SaveGeometryToConfig(); };
@@ -239,9 +226,77 @@ class MainForm : Form
             _screenWindow = null;
             try { _viewer?.DisposeViewer(); } catch { }
             _viewer = null;
+            try { _trayMenu?.Close(); } catch { }
+            _trayMenu = null;
             _tray.Visible = false;
             _tray.Dispose();
         };
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        WindowThemeChrome.ApplyWindowChrome(this, _isDark);
+    }
+
+    private void ApplyThemeToShell(bool dark)
+    {
+        if (_isDark == dark && _webView.DefaultBackgroundColor == WindowThemeChrome.GetPalette(dark).Caption)
+            return;
+        _isDark = dark;
+        var palette = WindowThemeChrome.GetPalette(dark);
+        WindowThemeChrome.ApplyWindowChrome(this, dark);
+        try { _webView.DefaultBackgroundColor = palette.Caption; } catch { }
+    }
+
+    private void ShowTrayMenu()
+    {
+        try
+        {
+            if (_trayMenu != null && !_trayMenu.IsDisposed)
+            {
+                _trayMenu.Close();
+                _trayMenu = null;
+            }
+
+            var items = new System.Collections.Generic.List<TrayMenuEntry>
+            {
+                new(_useV2 ? "打开主工作台" : "打开 Claude ZH", Hint: "双击", Icon: TrayIconKind.Home, OnClick: ShowAndActivate),
+            };
+            if (_useV2)
+            {
+                items.Add(new(":99 画面独立窗口", Icon: TrayIconKind.Screen, OnClick: OpenScreenWindow));
+                items.Add(new("桌面快捷输入框", Hint: _quickHotkeySpec, HintAsBadge: true, Icon: TrayIconKind.Composer, OnClick: DispatchQuickComposer));
+                items.Add(new("XINGYU View（:99 交互）", Icon: TrayIconKind.Viewer, OnClick: OpenXingyuViewer));
+                items.Add(new("切回旧版工作台", Hint: "v1.9.16", Icon: TrayIconKind.Legacy, OnClick: () => _ = OpenLegacyWorkbenchAsync()));
+                items.Add(TrayMenuEntry.Separator);
+                items.Add(new("隐藏窗口（保留服务）", Icon: TrayIconKind.Hide, OnClick: () => { SaveGeometryToConfig(); Hide(); }));
+                items.Add(new("彻底关闭 Claude ZH", Icon: TrayIconKind.Power, IsDanger: true, OnClick: () => _ = ShutdownAndExit(false)));
+            }
+            else
+            {
+                items.Add(new("XINGYU View（:99 交互）", Icon: TrayIconKind.Viewer, OnClick: OpenXingyuViewer));
+                items.Add(TrayMenuEntry.Separator);
+                items.Add(new("仅关镜像服务（保留 WSL）", Icon: TrayIconKind.Hide, OnClick: () => _ = ShutdownAndExit(false)));
+                items.Add(new("全部彻底关闭（含停止 WSL）", Icon: TrayIconKind.Power, IsDanger: true, OnClick: () => _ = ShutdownAndExit(true)));
+            }
+
+            string statusText = _lastBackendOnline
+                ? (_useV2 ? "本地工作台在线 · 18780" : "旧版桌面桥在线 · 18765")
+                : "正在连接本地服务…";
+
+            _trayMenu = new TrayMenuForm(
+                items,
+                _isDark,
+                _appIcon,
+                "Claude ZH",
+                statusText,
+                _lastBackendOnline,
+                action => BeginInvoke(action));
+            _trayMenu.FormClosed += (_, _) => _trayMenu = null;
+            _trayMenu.ShowAtCursor();
+        }
+        catch { }
     }
 
     private static string ResolveRootDir()
@@ -412,9 +467,13 @@ class MainForm : Form
     {
         if (_useV2)
         {
-            if (await PingAsync($"http://127.0.0.1:{_appPort}/api/ping")) return;
+            if (await PingAsync($"http://127.0.0.1:{_appPort}/api/ping"))
+            {
+                _lastBackendOnline = true;
+                return;
+            }
             StartNodeHidden(Path.Combine(_rootDir, "v2", "server", "index.mjs"), _rootDir);
-            await PingAsync($"http://127.0.0.1:{_appPort}/api/ping", attempts: 40, delayMs: 200);
+            _lastBackendOnline = await PingAsync($"http://127.0.0.1:{_appPort}/api/ping", attempts: 40, delayMs: 200);
             return;
         }
         await EnsureLegacyBackendAsync();
@@ -422,7 +481,11 @@ class MainForm : Form
 
     private async Task EnsureLegacyBackendAsync()
     {
-        if (await PingAsync("http://127.0.0.1:18765/api/vnc-ready")) return;
+        if (await PingAsync("http://127.0.0.1:18765/api/vnc-ready"))
+        {
+            _lastBackendOnline = true;
+            return;
+        }
 
         // Legacy v1.9.16 path: WSL systemd services + local Node.js server.
         try
@@ -437,7 +500,7 @@ class MainForm : Form
         catch { }
 
         StartNodeHidden(Path.Combine(_rootDir, "server.js"), _rootDir);
-        await PingAsync("http://127.0.0.1:18765/api/vnc-ready", attempts: 40, delayMs: 200);
+        _lastBackendOnline = await PingAsync("http://127.0.0.1:18765/api/vnc-ready", attempts: 40, delayMs: 200);
     }
 
     private async Task OpenLegacyWorkbenchAsync()
@@ -535,6 +598,11 @@ class MainForm : Form
                     bool rec = msg?["active"]?.GetValue<bool>() ?? false;
                     BeginInvoke(new Action(() => SetHotkeyRecording(rec)));
                 }
+                else if (type == "theme-changed")
+                {
+                    bool dark = string.Equals(msg?["theme"]?.GetValue<string>(), "dark", StringComparison.OrdinalIgnoreCase);
+                    BeginInvoke(new Action(() => ApplyThemeToShell(dark)));
+                }
             }
             catch { }
         };
@@ -631,10 +699,6 @@ class MainForm : Form
         _quickHotkeyVk = vk;
         _quickHotkeyWinForms = wfKeys;
 
-        if (_quickComposerMenuItem != null)
-        {
-            _quickComposerMenuItem.Text = $"呼出桌面快捷输入框 ({_quickHotkeySpec})";
-        }
         if (persist)
         {
             try

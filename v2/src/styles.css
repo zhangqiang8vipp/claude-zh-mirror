@@ -8522,6 +8522,10 @@ body.is-resizing-panels iframe {
   align-items: center;
   gap: 9px;
 }
+.runtime-switch-divider {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
 .runtime-switch-copy {
   display: flex;
   flex-direction: column;

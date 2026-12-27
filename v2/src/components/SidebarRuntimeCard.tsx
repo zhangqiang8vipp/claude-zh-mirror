@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Bug, Globe, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { api } from '../lib/api'
 import { closeWslChromeWindow, openWslChromeWindow, setDesktopServices } from '../lib/desktop'
 import { cn } from '../lib/utils'
 import { useDesktop, DESKTOP_ENABLED_KEY } from '../store/useDesktop'
@@ -8,12 +9,12 @@ import { useWorkbench } from '../store/useWorkbench'
 import { readBoolPref, writeBoolPref } from '../lib/ui-prefs'
 import { Tooltip } from './ui/Tooltip'
 
-type RuntimeAction = 'power' | 'normal' | 'cdp' | 'checks' | 'close' | null
+type RuntimeAction = 'wsl' | 'power' | 'normal' | 'cdp' | 'checks' | 'close' | null
 let desktopAutoStartAttempted = false
 
 /**
  * Always-visible runtime controls for both CLI and desktop channels:
- * on-demand desktop automation switch, US Chrome launchers, and CLI health.
+ * WSL distro power switch, on-demand desktop automation switch, US Chrome launchers, and CLI health.
  */
 export function SidebarRuntimeCard() {
   const bridge = useDesktop((state) => state.bridge)
@@ -21,13 +22,27 @@ export function SidebarRuntimeCard() {
   const health = useWorkbench((state) => state.health)
   const live = bridge.ready && (bridge.vncOk || bridge.sseOk || bridge.controlOk)
   const [powered, setPowered] = useState(live)
+  const [wslRunning, setWslRunning] = useState<boolean | null>(null)
+  const [wslDistro, setWslDistro] = useState('claude')
   const [busy, setBusy] = useState<RuntimeAction>(null)
 
+  const refreshWslStatus = useCallback(async () => {
+    try {
+      const data = await api.wslStatus()
+      setWslDistro(data.distro || 'claude')
+      setWslRunning(Boolean(data.running))
+      return data
+    } catch {
+      return null
+    }
+  }, [])
+
   useEffect(() => {
-    if (busy !== 'power') setPowered(live)
+    if (busy !== 'power' && busy !== 'wsl') setPowered(live)
   }, [live, busy])
 
   useEffect(() => {
+    void refreshWslStatus()
     void (async () => {
       const status = await refreshBridgeStatus()
       const isLive = status.ready && (status.vncOk || status.sseOk || status.controlOk)
@@ -53,6 +68,7 @@ export function SidebarRuntimeCard() {
             vncNonce: Date.now(),
           }))
           setPowered(Boolean(nextStatus?.vncOk || nextStatus?.sseOk || nextStatus?.controlOk))
+          void refreshWslStatus()
         } catch {
           await refreshBridgeStatus()
         } finally {
@@ -62,11 +78,54 @@ export function SidebarRuntimeCard() {
         desktopAutoStartAttempted = true
       }
     })()
-    const timer = window.setInterval(() => {
+    const bridgeTimer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') void refreshBridgeStatus()
     }, 6000)
-    return () => window.clearInterval(timer)
-  }, [refreshBridgeStatus])
+    const wslTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refreshWslStatus()
+    }, 8000)
+    return () => {
+      window.clearInterval(bridgeTimer)
+      window.clearInterval(wslTimer)
+    }
+  }, [refreshBridgeStatus, refreshWslStatus])
+
+  async function toggleWsl() {
+    if (busy) return
+    const targetOn = !wslRunning
+    if (!targetOn) {
+      const confirmed = window.confirm(
+        `确定关闭 WSL「${wslDistro}」吗？\n这将释放 WSL 内存，并同步关闭桌面版 :99 与当前终端（不影响 docker-desktop 等其他发行版）。`,
+      )
+      if (!confirmed) return
+    }
+    setBusy('wsl')
+    try {
+      const res = await api.wslControl(targetOn ? 'start' : 'stop')
+      setWslDistro(res.status.distro || wslDistro)
+      setWslRunning(Boolean(res.status.running))
+      if (res.health) {
+        useWorkbench.setState({ health: res.health })
+      } else if (targetOn) {
+        void useWorkbench.getState().refreshHealth(true)
+      }
+      if (!targetOn) {
+        useDesktop.setState((state) => ({
+          bridge: { ...state.bridge, ready: false, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
+          online: false,
+        }))
+        setPowered(false)
+        toast.success(`WSL ${res.status.distro} 已停止，内存已释放`)
+      } else {
+        toast.success(`WSL ${res.status.distro} 已启动`)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : targetOn ? '启动 WSL 失败' : '停止 WSL 失败')
+      void refreshWslStatus()
+    } finally {
+      setBusy(null)
+    }
+  }
 
   async function togglePower() {
     if (busy) return
@@ -93,10 +152,11 @@ export function SidebarRuntimeCard() {
         }))
         setPowered(Boolean(status?.vncOk || status?.sseOk || status?.controlOk))
         writeBoolPref(DESKTOP_ENABLED_KEY, true)
+        void refreshWslStatus()
         toast.success('桌面服务已启动')
       } else {
         useDesktop.setState((state) => ({
-          bridge: { ...state.bridge, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
+          bridge: { ...state.bridge, ready: false, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
           online: false,
         }))
         setPowered(false)
@@ -117,6 +177,7 @@ export function SidebarRuntimeCard() {
     try {
       const mode = action === 'normal' ? 'normal' : 'cdp'
       const data = await openWslChromeWindow({ mode, openChecks: action === 'checks' })
+      void refreshWslStatus()
       if (action === 'checks') toast.success('已用 WSL 美区浏览器打开 4 大纯净度检测站')
       else if (action === 'cdp') toast.success(`已启动 WSL 美区浏览器（${data.chromePort || 9333} 调试）`)
       else toast.success('已启动 WSL 美区浏览器')
@@ -142,10 +203,49 @@ export function SidebarRuntimeCard() {
 
   const claudeAvailable = health?.claude.available
   const translationAvailable = health?.translation.available
+  const wslDotClass =
+    busy === 'wsl'
+      ? 'is-warn'
+      : wslRunning === true
+        ? 'is-ok'
+        : wslRunning === false
+          ? 'is-down'
+          : 'is-warn'
+  const wslSubText =
+    busy === 'wsl'
+      ? wslRunning
+        ? '停止中…'
+        : '启动中…'
+      : wslRunning === true
+        ? '运行中'
+        : wslRunning === false
+          ? '已停止'
+          : '检测中…'
 
   return (
     <div className="runtime-card runtime-card-sidebar">
       <div className="runtime-switch-row">
+        <span className={cn('runtime-dot', wslDotClass)} />
+        <div className="runtime-switch-copy">
+          <span className="runtime-label">WSL {wslDistro}</span>
+          <span className="runtime-sub">{wslSubText}</span>
+        </div>
+        <Tooltip content={wslRunning ? `停止 WSL「${wslDistro}」释放内存（不影响其他发行版）` : `启动 WSL「${wslDistro}」`}>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(wslRunning)}
+            aria-label={`开关 WSL ${wslDistro}`}
+            className={cn('toggle-track', wslRunning && 'is-on')}
+            disabled={busy !== null}
+            onClick={() => void toggleWsl()}
+          >
+            <span className="toggle-thumb" />
+          </button>
+        </Tooltip>
+      </div>
+
+      <div className="runtime-switch-row runtime-switch-divider">
         <span className={cn('runtime-dot', busy === 'power' ? 'is-warn' : powered && bridge.ready ? 'is-ok' : powered ? 'is-warn' : 'is-down')} />
         <div className="runtime-switch-copy">
           <span className="runtime-label">桌面版</span>

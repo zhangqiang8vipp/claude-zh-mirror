@@ -117,6 +117,12 @@ export function applyTheme(theme: 'system' | 'light' | 'dark') {
   } catch {
     // ignore
   }
+  try {
+    const wv = (window as unknown as { chrome?: { webview?: { postMessage?: (msg: unknown) => void } } }).chrome?.webview
+    wv?.postMessage?.({ type: 'theme-changed', theme: dark ? 'dark' : 'light' })
+  } catch {
+    // ignore outside WebView2
+  }
 }
 
 export interface ThemeTransitionOrigin {

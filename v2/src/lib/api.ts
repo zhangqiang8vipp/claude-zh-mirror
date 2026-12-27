@@ -372,6 +372,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  wslStatus: () =>
+    request<{ ok: boolean; distro: string; exists: boolean; isDefault: boolean; running: boolean; state: string; version: number | null }>(
+      '/api/wsl/status',
+    ),
+  wslControl: (action: 'start' | 'stop') =>
+    request<{
+      ok: boolean
+      action: 'start' | 'stop'
+      status: { distro: string; exists: boolean; isDefault: boolean; running: boolean; state: string; version: number | null }
+      health: Health | null
+    }>('/api/wsl/control', {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
   shutdown: () => request<{ ok: boolean }>('/api/shutdown', { method: 'POST' }),
 }
 

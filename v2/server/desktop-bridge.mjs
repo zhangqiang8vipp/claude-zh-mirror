@@ -60,6 +60,7 @@ export function createDesktopBridge({
   let ensurePromise = null
   let legacyChild = null
   let orphanShutdownPromise = null
+  let nativeMode = false
 
   async function pingLegacy(timeoutMs = 1800) {
     const controller = new AbortController()
@@ -123,6 +124,7 @@ export function createDesktopBridge({
   }
 
   function startWslServices() {
+    nativeMode = false
     if (process.platform !== 'win32') return
     try {
       // Starting claude-vnc is a no-op when already active, so an open Claude Desktop window stays intact.
@@ -220,6 +222,222 @@ export function createDesktopBridge({
     return { ...status, ok: true, action }
   }
 
+  function runWslAsUser(script, timeoutMs = 10_000, user = 'claude') {
+    return new Promise((resolve) => {
+      if (process.platform !== 'win32') {
+        resolve({ ok: false, stdout: '', stderr: 'unsupported platform' })
+        return
+      }
+      let settled = false
+      let stdout = ''
+      let stderr = ''
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+      let child
+      try {
+        child = spawnImpl(
+          'wsl.exe',
+          ['-d', wslDistro, '-u', user, '--', 'sh', '-s'],
+          { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env } },
+        )
+        // Pipe the script over stdin so wsl.exe never mangles quotes or $(...) substitutions.
+        child?.stdin?.end?.(`${script}\n`)
+      } catch (error) {
+        finish({ ok: false, stdout: '', stderr: error?.message || 'spawn failed' })
+        return
+      }
+      const timer = setTimeout(() => {
+        try { child?.kill?.() } catch { /* ignore */ }
+        finish({ ok: false, stdout, stderr: stderr || 'wsl command timeout' })
+      }, timeoutMs)
+      child?.stdout?.on?.('data', (chunk) => { stdout += String(chunk) })
+      child?.stderr?.on?.('data', (chunk) => { stderr += String(chunk) })
+      child?.on?.('error', (error) => finish({ ok: false, stdout, stderr: error?.message || 'spawn error' }))
+      child?.on?.('close', (code) => finish({ ok: code === 0, stdout, stderr }))
+    })
+  }
+
+  async function getWslgViewerStatus() {
+    const script = [
+      'SHARED=inactive',
+      'if pgrep -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" >/dev/null 2>&1; then SHARED=active; fi',
+      'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)',
+      'NATIVE=inactive',
+      'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
+      '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
+      '  case "$cmd" in *"--type="*) continue ;; esac',
+      '  disp=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DISPLAY=" | head -n 1 || true)',
+      '  if [ "$disp" = "DISPLAY=:0" ]; then NATIVE=active; break; fi',
+      '  if [ -z "$disp" ] && [ "$VNC_SVC" != "active" ]; then',
+      '    case "$cmd" in *"--disable-gpu"*) ;; *) NATIVE=active; break ;; esac',
+      '  fi',
+      'done',
+      'echo "$SHARED $NATIVE"',
+    ].join('\n')
+    const res = await runWslAsUser(script, 6000)
+    if (!res.ok) {
+      return { ok: false, active: false, nativeActive: nativeMode }
+    }
+    const last = res.stdout.trim().split(/\r?\n/).pop() || ''
+    const [shared = 'inactive', native = 'inactive'] = last.split(/\s+/)
+    const isNative = native === 'active'
+    nativeMode = isNative
+    return { ok: true, active: shared === 'active', nativeActive: isNative }
+  }
+
+  async function controlWslgNative(action) {
+    if (!['start', 'stop'].includes(action)) {
+      return { ok: false, error: 'action must be start or stop' }
+    }
+    if (action === 'stop') {
+      const stopScript = [
+        'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)',
+        'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
+        '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
+        '  case "$cmd" in *"--type="*) continue ;; esac',
+        '  disp=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DISPLAY=" | head -n 1 || true)',
+        '  if [ "$disp" = "DISPLAY=:0" ]; then kill "$p" 2>/dev/null || true; continue; fi',
+        '  if [ -z "$disp" ] && [ "$VNC_SVC" != "active" ]; then',
+        '    case "$cmd" in *"--disable-gpu"*) ;; *) kill "$p" 2>/dev/null || true ;; esac',
+        '  fi',
+        'done',
+      ].join('\n')
+      await runWslAsUser(stopScript, 6000)
+      nativeMode = false
+      await sleep(800)
+      const status = await getWslgViewerStatus()
+      return { ...status, ok: !status.nativeActive, action }
+    }
+
+    const existing = await getWslgViewerStatus()
+    if (existing.nativeActive) return { ok: true, ...existing, alreadyRunning: true, action }
+
+    // Release :99 Xvnc, noVNC, bridges, and SingletonLock before launching the pure native WSLg :0 instance.
+    nativeMode = true
+    await runWslAsUser('pkill -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 5000)
+    await runWslSystemctl(['stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc', 'claude-vnc'], 20_000)
+    await runWslAsUser(
+      'for i in $(seq 1 20); do pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" >/dev/null 2>&1 || exit 0; sleep 0.25; done; pkill -9 -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null || true',
+      8000,
+    )
+
+    // Launch native WSLg Claude Desktop silently via setsid inside WSL so no Windows console window pops up,
+    // resetting the :99-only GNOME accessibility toggle while passing NO extra CLI automation/X11 flags.
+    const launchScript = [
+      'export DISPLAY=:0',
+      'export WAYLAND_DISPLAY=wayland-0',
+      'export XDG_RUNTIME_DIR=/run/user/1000',
+      'export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"',
+      'gsettings set org.gnome.desktop.interface toolkit-accessibility false 2>/dev/null || true',
+      'setsid -f /usr/local/bin/claude-desktop </dev/null >/tmp/claude-desktop-wslg.log 2>&1',
+    ].join('\n')
+    const launchRes = await runWslAsUser(launchScript, 8000)
+    if (!launchRes.ok) {
+      nativeMode = false
+      return {
+        ok: false,
+        active: false,
+        nativeActive: false,
+        error: (launchRes.stderr || launchRes.stdout || '启动原生 WSLg Claude 失败').trim().slice(0, 240),
+      }
+    }
+
+    let status = { ok: true, active: false, nativeActive: false }
+    for (let i = 0; i < 10; i += 1) {
+      await sleep(450)
+      status = await getWslgViewerStatus()
+      if (status.nativeActive) break
+    }
+    if (!status.nativeActive) {
+      nativeMode = false
+      return { ...status, ok: false, error: '原生 WSLg Claude 启动后未检测到存活进程' }
+    }
+    nativeMode = true
+    return { ...status, ok: true, action }
+  }
+
+  async function controlWslgViewer(action) {
+    if (!['start', 'stop'].includes(action)) {
+      return { ok: false, error: 'action must be start or stop' }
+    }
+    if (action === 'stop') {
+      await runWslAsUser('pkill -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 6000)
+      await sleep(250)
+      const status = await getWslgViewerStatus()
+      return { ...status, ok: !status.active, action }
+    }
+    const existing = await getWslgViewerStatus()
+    if (existing.nativeActive) {
+      return { ...existing, ok: false, error: '当前正在运行原生 WSLg :0，请先切换回 :99 / noVNC 再开启共享窗口' }
+    }
+    if (existing.active) return { ok: true, ...existing, alreadyRunning: true, action }
+
+    // Ensure :99 Xvnc is running without touching claude-novnc or interrupting an already-open Claude Desktop window.
+    await runWslSystemctl(['start', 'claude-vnc'], 20_000)
+    const readyWait = await runWslAsUser(
+      'for i in $(seq 1 20); do ss -tln 2>/dev/null | grep -q ":5999[[:space:]]" && exit 0; sleep 0.3; done; exit 1',
+      10_000,
+    )
+    if (!readyWait.ok) {
+      return { ok: false, active: false, error: 'WSL :99 VNC 端口 (5999) 未就绪' }
+    }
+    // Launch xtigervncviewer silently via setsid inside WSL so no Windows console window pops up.
+    const viewerScript = [
+      'export DISPLAY=:0',
+      'export WAYLAND_DISPLAY=wayland-0',
+      'export XDG_RUNTIME_DIR=/run/user/1000',
+      'setsid -f /usr/bin/xtigervncviewer -Shared -SecurityTypes None -RemoteResize=0 -FullColor 127.0.0.1:5999 </dev/null >/tmp/wslg-vnc-viewer.log 2>&1',
+    ].join('\n')
+    const launchRes = await runWslAsUser(viewerScript, 8000)
+    if (!launchRes.ok) {
+      return {
+        ok: false,
+        active: false,
+        error: (launchRes.stderr || launchRes.stdout || 'WSLg xtigervncviewer 启动失败').trim().slice(0, 240),
+      }
+    }
+    await sleep(900)
+    const status = await getWslgViewerStatus()
+    if (!status.active) {
+      return { ok: false, active: false, error: 'WSLg xtigervncviewer 启动后立即退出' }
+    }
+    return { ...status, ok: true, action }
+  }
+
+  function openWslTerminal() {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: '仅支持在 Windows 上打开 WSL 终端' }
+    }
+    const launchFallback = () => {
+      try {
+        const fb = spawnImpl('cmd.exe', ['/c', 'start', '', 'wsl.exe', '-d', wslDistro, '-u', 'claude', '--cd', '/home/claude'], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        })
+        fb.on?.('error', () => {})
+        fb.unref?.()
+      } catch { /* ignore */ }
+    }
+    try {
+      const child = spawnImpl('wt.exe', ['wsl.exe', '-d', wslDistro, '-u', 'claude', '--cd', '/home/claude'], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      })
+      child.on?.('error', launchFallback)
+      child.unref?.()
+      return { ok: true, distro: wslDistro, terminal: 'windows-terminal' }
+    } catch {
+      launchFallback()
+      return { ok: true, distro: wslDistro, terminal: 'wsl-console' }
+    }
+  }
+
   function shutdownOrphanLegacy() {
     if (orphanShutdownPromise) return orphanShutdownPromise
     const controller = new AbortController()
@@ -302,6 +520,14 @@ export function createDesktopBridge({
     const current = await pingLegacy()
     if (current.ready && current.vncOk && current.sseOk && current.controlOk) {
       return { ...current, attempted: false }
+    }
+    // Never auto-start :99 claude-vnc while the user is running pure native WSLg :0 Claude Desktop.
+    if (nativeMode) {
+      return { ...current, attempted: false, skipped: 'native-active' }
+    }
+    const wslg = await getWslgViewerStatus()
+    if (!wslg.ok || wslg.nativeActive) {
+      return { ...current, attempted: false, skipped: wslg.nativeActive ? 'native-active' : 'wslg-unknown' }
     }
     startWslServices()
     if (!current.ready) startLegacyProcess()
@@ -464,6 +690,10 @@ export function createDesktopBridge({
     stopWslServices,
     getWindowStatus,
     controlWindow,
+    getWslgViewerStatus,
+    controlWslgViewer,
+    controlWslgNative,
+    openWslTerminal,
     stop,
   }
 }

@@ -2032,6 +2032,40 @@ export async function createWorkbenchServer({
       }
       return sendJson(res, 200, result)
     }
+    if (pathname === '/api/desktop/wslg-viewer' && method === 'GET') {
+      const status = await desktopImpl.getWslgViewerStatus?.()
+      return sendJson(res, 200, status || { ok: false, active: false })
+    }
+    if (pathname === '/api/desktop/wslg-viewer' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' || body.action === 'stop' ? body.action : ''
+      if (!action) return sendJson(res, 400, { ok: false, error: 'action must be start or stop' })
+      const result = await desktopImpl.controlWslgViewer?.(action)
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, active: false, error: result?.error || '操作 WSLg 窗口失败' })
+      }
+      return sendJson(res, 200, result)
+    }
+    if (pathname === '/api/desktop/wslg-native' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' || body.action === 'stop' ? body.action : ''
+      if (!action) return sendJson(res, 400, { ok: false, error: 'action must be start or stop' })
+      if (action === 'start') {
+        desktopImpl.stop?.({ stopDesktop: false })
+      }
+      const result = await desktopImpl.controlWslgNative?.(action)
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, nativeActive: false, error: result?.error || '操作原生 WSLg 窗口失败' })
+      }
+      return sendJson(res, 200, result)
+    }
+    if (pathname === '/api/desktop/wsl-terminal' && method === 'POST') {
+      const result = desktopImpl.openWslTerminal?.()
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, error: result?.error || '打开 WSL 终端失败' })
+      }
+      return sendJson(res, 200, result)
+    }
     if (pathname === '/api/desktop/services' && method === 'POST') {
       const body = await readJsonBody(req)
       const action = body.action === 'start' ? 'start' : 'stop'
@@ -2053,6 +2087,13 @@ export async function createWorkbenchServer({
         desktopImpl.stop?.({ stopDesktop: false })
         status = { ...status, ready: false }
       } else {
+        if (body.source === 'auto') {
+          const wslg = await desktopImpl.getWslgViewerStatus?.()
+          if (!wslg?.ok || wslg.nativeActive) {
+            const current = await desktopImpl.pingLegacy()
+            return sendJson(res, 200, { ok: false, skipped: wslg?.nativeActive ? 'native-active' : 'wslg-unknown', action, status: current })
+          }
+        }
         // Kick off WSL unit startup in parallel with the Windows legacy bridge so toggles settle quickly.
         desktopImpl.startWslServices?.()
         await desktopImpl.ensureCore?.()

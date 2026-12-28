@@ -91,6 +91,14 @@ export interface DesktopAiTopic {
   error?: string
 }
 
+export interface DesktopLiveOcrLineRect {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  patch?: string
+}
+
 export interface DesktopLiveOcrItem {
   id?: string
   text: string
@@ -99,6 +107,16 @@ export interface DesktopLiveOcrItem {
   y0: number
   x1: number
   y1: number
+  lineCount?: number
+  lineHeight?: number
+  hasBullet?: boolean
+  isBody?: boolean
+  isHeading?: boolean
+  layoutLabel?: string
+  colRightEdge?: number
+  lineRects?: DesktopLiveOcrLineRect[]
+  bg?: string
+  fg?: string
 }
 
 export interface DesktopLiveOcrState {
@@ -370,19 +388,60 @@ export async function closeWslChromeWindow() {
   return data
 }
 
-export async function setDesktopServices(action: 'start' | 'stop') {
+export async function setDesktopServices(action: 'start' | 'stop', options?: { source?: 'user' | 'auto' }) {
   const data = await desktopRequest<{
     ok?: boolean
     action?: string
+    skipped?: string
     error?: string
     status?: { ready?: boolean; vncOk?: boolean; sseOk?: boolean; controlOk?: boolean }
   }>(
     '/api/desktop/services',
-    { method: 'POST', body: JSON.stringify({ action }) },
+    { method: 'POST', body: JSON.stringify({ action, ...(options?.source ? { source: options.source } : {}) }) },
     action === 'start' ? 25_000 : 12_000,
   )
   if (!data || data.ok === false) {
     throw new Error(data?.error || (action === 'stop' ? '关闭 noVNC 与桥接超时' : '启动 noVNC 与桥接超时'))
+  }
+  return data
+}
+
+export async function getWslgViewerStatus() {
+  return desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean }>('/api/desktop/wslg-viewer', { method: 'GET' }, 8_000)
+}
+
+export async function setWslgViewer(action: 'start' | 'stop') {
+  const data = await desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean; alreadyRunning?: boolean; error?: string }>(
+    '/api/desktop/wslg-viewer',
+    { method: 'POST', body: JSON.stringify({ action }) },
+    25_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || (action === 'stop' ? '关闭 WSLg 窗口失败' : '打开 WSLg 窗口失败'))
+  }
+  return data
+}
+
+export async function setWslgNative(action: 'start' | 'stop') {
+  const data = await desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean; alreadyRunning?: boolean; error?: string }>(
+    '/api/desktop/wslg-native',
+    { method: 'POST', body: JSON.stringify({ action }) },
+    35_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || (action === 'stop' ? '关闭原生 WSLg 窗口失败' : '启动原生 WSLg 窗口失败'))
+  }
+  return data
+}
+
+export async function openWslTerminalWindow() {
+  const data = await desktopRequest<{ ok?: boolean; distro?: string; terminal?: string; error?: string }>(
+    '/api/desktop/wsl-terminal',
+    { method: 'POST', body: '{}' },
+    10_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || '打开 WSL 终端失败')
   }
   return data
 }

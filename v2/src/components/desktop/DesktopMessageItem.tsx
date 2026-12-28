@@ -133,9 +133,15 @@ export const DesktopMessageItem = memo(function DesktopMessageItem({
   const hasEn = Boolean(String(message.rawEn || message.enText || '').trim())
   const translationPending = showZh && !message.streaming && !hasZh && Boolean(message.rawEn) && !messageTranslationReady(message)
 
+  const desktopPhase = message.streaming ? 'generating' : 'idle'
+
   return (
     <div className="message-row message-row-assistant desktop-message-row">
-      <div className="assistant-avatar desktop-assistant-avatar">
+      <div
+        className={cn('assistant-avatar desktop-assistant-avatar', `is-${desktopPhase}`)}
+        data-phase={desktopPhase}
+        title={message.streaming ? '正在输出回复' : undefined}
+      >
         <ClaudeBrandIcon size={14} />
       </div>
       <div className="assistant-body">

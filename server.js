@@ -110,6 +110,9 @@ function runWinOcrBoxes(pngPath) {
 
 function normalizeLiveOcrText(text) {
   let t = String(text || "");
+  // Strip blinking text caret artifacts glued onto input placeholders (e.g. "+ |Reply", "|Reply").
+  t = t.replace(/^([+＋]\s*)?[|¦│]+\s*/, "$1");
+  t = t.replace(/\s*[|¦│]+\s*$/, "");
   // 修正 Windows OCR 的常见识别偏差，避免把 "How can I help you today?" 翻坏
   t = t.replace(/([a-z])O([a-z])/g, "$1o$2");
   t = t.replace(/\bOW\b/g, "How");
@@ -216,7 +219,7 @@ function runRapidLiveOcr(pngPath, timeoutMs) {
       rapidPending.delete(id);
       reject(new Error("RapidOCR 识别超时"));
       if (rapidPending.size === 0) stopRapidWorker("timeout");
-    }, timeoutMs || 15000);
+    }, timeoutMs || 25000);
     rapidPending.set(id, { resolve, reject, timer });
     try {
       child.stdin.write(JSON.stringify({ id, path: pngPath }) + "\n");
@@ -228,26 +231,248 @@ function runRapidLiveOcr(pngPath, timeoutMs) {
   });
 }
 
+function stripTrailingCitationPill(text) {
+  // Claude Desktop renders inline citation badges (e.g. "transformers. goldmansachs",
+  // "any sector. thunderbird.asu.edu") flush after sentence-ending punctuation.
+  let out = String(text || "").trim();
+  while (true) {
+    const next = out.replace(/([.?!]["”')\]]?\s+)[a-z][a-z0-9.-]{3,32}$/, "$1").trimEnd();
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function extractListMarkerAnchors(rawItems) {
+  const anchors = [];
+  for (const it of rawItems || []) {
+    const t = String(it.text || "").trim();
+    if (!/^(?:\d{1,2}[.)]|[•\-*])$/.test(t)) continue;
+    const x0 = Math.max(0, Math.min(1600, Number(it.x0) || 0));
+    const y0 = Math.max(0, Math.min(900, Number(it.y0) || 0));
+    const y1 = Math.max(0, Math.min(900, Number(it.y1) || 0));
+    anchors.push({ x0, y0, y1, midY: (y0 + y1) / 2 });
+  }
+  return anchors;
+}
+
+function lineHasListMarkerAnchor(line, anchors) {
+  if (!anchors || !anchors.length) return false;
+  const midY = (line.y0 + line.y1) / 2;
+  return anchors.some((a) => Math.abs(a.midY - midY) <= 10 && line.x0 >= a.x0 - 4 && line.x0 - a.x0 <= 48);
+}
+
 function filterLiveOcrItems(rawItems) {
   const out = [];
   for (const it of rawItems || []) {
     let text = normalizeLiveOcrText(String(it.text || "").replace(/\s+/g, " ").trim());
+    text = stripTrailingCitationPill(text);
     if (text.length < 2) continue;
     const latin = (text.match(/[A-Za-z]/g) || []).length;
     const cjk = (text.match(/[\u4e00-\u9fff]/g) || []).length;
     if (latin < 2 || latin < cjk * 1.2) continue; // 已中文 / 纯图标残字不覆盖
     if (/^[\W\d_]+$/.test(text)) continue;
-    if (/^\d+\s+(second|minute|hour|day|week|month|year)s?\s+ago\b/i.test(text)) continue;
-    if (/\b\d+\s*(minutes?|min|hours?|hrs?)\s*ago\b/i.test(text)) continue;
-    if (/\b(hoursago|minutesago|secondsago)\b/i.test(text)) continue;
+    // Drop detached relative-time tail/head fragments if OCR splits them; full timestamps translate in 0ms via glossary.
+    if (/^(?:s?\s*ago|min(?:utes?)?|hrs?|hours?|secs?|seconds?)$/i.test(text)) continue;
+    // Skip environment/host slug pills (e.g. "ubuntu-dev") and bare domain citation pills (e.g. "thunderbird.asu.edu").
+    if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(text) && text === text.toLowerCase()) continue;
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(text) && text === text.toLowerCase()) continue;
     const x0 = Math.max(0, Math.min(1600, Number(it.x0) || 0));
     const y0 = Math.max(0, Math.min(900, Number(it.y0) || 0));
     const x1 = Math.max(0, Math.min(1600, Number(it.x1) || 0));
     const y1 = Math.max(0, Math.min(900, Number(it.y1) || 0));
     if (x1 - x0 < 14 || y1 - y0 < 7) continue;
-    out.push({ text, x0, y0, x1, y1 });
+    const bg = typeof it.bg === "string" && /^#[0-9a-f]{6}$/i.test(it.bg) ? it.bg : "";
+    const fg = typeof it.fg === "string" && /^#[0-9a-f]{6}$/i.test(it.fg) ? it.fg : "";
+    if (it.skip === true) continue;
+    const layoutId = Number.isInteger(it.layoutId) ? it.layoutId : -1;
+    const layoutLabel = typeof it.layoutLabel === "string" ? it.layoutLabel : "";
+    const patch = typeof it.patch === "string" && it.patch.startsWith("data:image/png;base64,") ? it.patch : "";
+    out.push({
+      text,
+      x0,
+      y0,
+      x1,
+      y1,
+      bg,
+      fg,
+      hasBullet: Boolean(it.hasBullet),
+      layoutId,
+      layoutLabel,
+      isHeading: Boolean(it.isHeading),
+      ...(patch ? { patch } : {}),
+    });
   }
   return out;
+}
+
+function joinParagraphLines(lines) {
+  let acc = "";
+  for (const line of lines) {
+    const t = String(line.text || "").trim();
+    if (!t) continue;
+    if (!acc) acc = t;
+    else if (/[A-Za-z]-$/.test(acc) && /^[a-z]/.test(t)) acc = acc + t;
+    else acc = acc + " " + t;
+  }
+  return acc;
+}
+
+function groupLiveOcrParagraphs(items, listAnchors = [], frameW = 1600) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const singles = [];
+  const bodyLines = [];
+  for (const it of items) {
+    const isChrome = it.x0 < 260 || it.y0 < 48 || it.y0 > 740;
+    if (isChrome) {
+      singles.push({
+        ...it,
+        lineCount: 1,
+        lineHeight: Math.max(8, it.y1 - it.y0),
+        isBody: false,
+        lineRects: [{ x0: it.x0, y0: it.y0, x1: it.x1, y1: it.y1, ...(it.patch ? { patch: it.patch } : {}) }],
+      });
+    } else {
+      bodyLines.push(it);
+    }
+  }
+  bodyLines.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+  const bodyRightEdge = bodyLines.reduce((m, it) => Math.max(m, it.x1), 0);
+
+  const groups = [];
+  for (const curr of bodyLines) {
+    const currH = Math.max(8, curr.y1 - curr.y0);
+    const currMidY = (curr.y0 + curr.y1) / 2;
+    const isBullet = Boolean(curr.hasBullet) || lineHasListMarkerAnchor(curr, listAnchors);
+    const isListStart = /^\s*(?:\d+[.)]|[•\-*])\s+/.test(curr.text) || isBullet;
+    const grp = groups[groups.length - 1];
+    if (grp) {
+      const prev = grp.lines[grp.lines.length - 1];
+      const prevMidY = (prev.y0 + prev.y1) / 2;
+      const avgH = grp.sumH / grp.lines.length;
+      const pitch = currMidY - prevMidY;
+      const leftDelta = Math.abs(curr.x0 - grp.baseX0);
+      const isHangingCont = grp.isList && curr.x0 >= grp.baseX0 - 6 && curr.x0 <= grp.baseX0 + 48;
+      const sameHeight = Math.abs(currH - avgH) <= Math.max(7, avgH * 0.45);
+      // Compare center-to-center line pitch (measured: 0.90-1.05x intra-paragraph vs 1.45-2.00x breaks) to ignore box-padding jitter.
+      const tightPitch = pitch >= avgH * 0.55 && pitch <= avgH * 1.24;
+      const prevEndedParagraph =
+        /[.?!]["”')\]]?$/.test(prev.text) &&
+        bodyRightEdge - prev.x1 >= 65 &&
+        prev.x1 - prev.x0 < (bodyRightEdge - grp.baseX0) * 0.88;
+      const sameColumn = prev.x1 - curr.x0 > -40;
+      const isAligned = Math.abs(curr.x0 - grp.baseX0) <= 22;
+      // Never merge across distinct PP-DocLayoutV3 semantic regions or between headings and body text.
+      const layoutConflict = grp.layoutId >= 0 && curr.layoutId >= 0 && grp.layoutId !== curr.layoutId;
+      const headingConflict = Boolean(grp.isHeading) !== Boolean(curr.isHeading);
+      if (
+        !layoutConflict &&
+        !headingConflict &&
+        !isListStart &&
+        !prevEndedParagraph &&
+        sameHeight &&
+        tightPitch &&
+        sameColumn &&
+        (isAligned || isHangingCont)
+      ) {
+        grp.lines.push(curr);
+        grp.sumH += currH;
+        grp.x0 = Math.min(grp.x0, curr.x0);
+        grp.y0 = Math.min(grp.y0, curr.y0);
+        grp.x1 = Math.max(grp.x1, curr.x1);
+        grp.y1 = Math.max(grp.y1, curr.y1);
+        if (!grp.isList && leftDelta <= 10) grp.baseX0 = Math.min(grp.baseX0, curr.x0);
+        continue;
+      }
+    }
+    groups.push({
+      lines: [curr],
+      baseX0: curr.x0,
+      isList: isListStart,
+      isBullet,
+      layoutId: Number.isInteger(curr.layoutId) ? curr.layoutId : -1,
+      layoutLabel: curr.layoutLabel || "",
+      isHeading: Boolean(curr.isHeading),
+      sumH: currH,
+      x0: curr.x0,
+      y0: curr.y0,
+      x1: curr.x1,
+      y1: curr.y1,
+      bg: curr.bg || "",
+      fg: curr.fg || "",
+    });
+  }
+
+  // Determine dominant prose left edge and background color so user bubbles/cards stay locked to their own box
+  // while prose paragraphs share one crisp, ruler-straight column matching WeChat Translate.
+  const nonListGroups = groups.filter((g) => !g.isList && !/^\s*(?:\d+[.)]|[•\-*])\s+/.test(joinParagraphLines(g.lines)));
+  const rawLefts = nonListGroups.map((g) => g.x0).sort((a, b) => a - b);
+  const colLeftMedian = rawLefts.length >= 2 ? rawLefts[Math.floor(rawLefts.length / 2)] : null;
+  const bgCounts = new Map();
+  for (const g of groups) {
+    const key = (g.bg || "").toLowerCase();
+    if (key) bgCounts.set(key, (bgCounts.get(key) || 0) + g.lines.length);
+  }
+  let bodyBg = "";
+  let bodyBgCount = 0;
+  for (const [k, cnt] of bgCounts) {
+    if (cnt > bodyBgCount) {
+      bodyBg = k;
+      bodyBgCount = cnt;
+    }
+  }
+  const isGroupBubble = (g) => {
+    const bgKey = (g.bg || "").toLowerCase();
+    const diffBg = Boolean(bodyBg && bgKey && bgKey !== bodyBg);
+    const rightIndented = colLeftMedian !== null && g.x0 >= colLeftMedian + 100;
+    return diffBg || rightIndented;
+  };
+  const proseRightEdge = groups
+    .filter((g) => !isGroupBubble(g))
+    .reduce((m, g) => Math.max(m, g.x1), 0);
+
+  const merged = groups.map((g) => {
+    const bubble = isGroupBubble(g);
+    const blockedRight = groups.some(
+      (other) => other !== g && other.x0 > g.x1 - 8 && Math.min(other.y1, g.y1) - Math.max(other.y0, g.y0) > 2,
+    );
+    // Lock prose paragraphs strictly to the English column width and lock user bubbles strictly to their own bubble width.
+    // Never expand past proseRightEdge (overrunning the English column breaks line-count balance and vertical rhythm).
+    const maxSafeRight = Math.max(g.x1, frameW - 24);
+    const colRightEdge = bubble
+      ? Math.round(g.x1)
+      : !blockedRight && proseRightEdge > g.x1
+        ? Math.min(maxSafeRight, Math.round(proseRightEdge))
+        : Math.round(g.x1);
+    const snappedX0 =
+      !bubble && !g.isBullet && colLeftMedian !== null && !/^\s*(?:\d+[.)]|[•\-*])\s+/.test(joinParagraphLines(g.lines)) && Math.abs(g.x0 - colLeftMedian) <= 10
+        ? colLeftMedian
+        : g.x0;
+    return {
+      text: joinParagraphLines(g.lines),
+      x0: snappedX0,
+      y0: g.y0,
+      x1: g.x1,
+      y1: g.y1,
+      lineCount: g.lines.length,
+      lineHeight: Math.round((g.sumH / g.lines.length) * 10) / 10,
+      hasBullet: g.isBullet,
+      isBody: true,
+      isHeading: g.isHeading,
+      layoutLabel: g.layoutLabel || "",
+      colRightEdge,
+      lineRects: g.lines.map((l) => ({
+        x0: l.x0,
+        y0: l.y0,
+        x1: l.x1,
+        y1: l.y1,
+        ...(l.patch ? { patch: l.patch } : {}),
+      })),
+      bg: g.bg || "",
+      fg: g.fg || "",
+    };
+  });
+  return singles.concat(merged).sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
 }
 
 const liveOcrTranslating = new Set();
@@ -330,6 +555,27 @@ function lookupUiGlossary(text) {
     const effort = modelMatch[2] ? UI_EFFORT_ZH[modelMatch[2].toLowerCase()] || modelMatch[2] : "";
     return effort ? `${modelMatch[1]} ${effort}` : modelMatch[1];
   }
+  // Translate relative timestamps in 0ms so "Just now" -> "2 minutes ago" updates seamlessly without leftover glyphs.
+  const relMatch = clean.match(/^(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|months?|years?|yrs?|y)\s+ago$/i);
+  if (relMatch) {
+    const unitRaw = relMatch[2].toLowerCase();
+    const unitZh = unitRaw.startsWith("s")
+      ? "秒"
+      : unitRaw.startsWith("mi") || unitRaw === "m"
+        ? "分钟"
+        : unitRaw.startsWith("h")
+          ? "小时"
+          : unitRaw.startsWith("d")
+            ? "天"
+            : unitRaw.startsWith("w")
+              ? "周"
+              : unitRaw.startsWith("mo")
+                ? "个月"
+                : "年";
+    return `${relMatch[1]} ${unitZh}前`;
+  }
+  if (/^just\s+now$/i.test(clean)) return "刚刚";
+  if (/^[+＋]\s*reply$/i.test(clean)) return "+ 回复";
   // Keep account tier badges like "West Gaoke · Pro" verbatim (never turn "Pro" into "亲").
   if (/^[^\n·]{1,40}\s*[·•]\s*(Pro|Max|Team|Enterprise|Free)$/i.test(clean)) return clean;
   if (/^(Pro|Max|Team|Enterprise|Free|Beta)$/i.test(clean)) return clean;
@@ -526,6 +772,16 @@ function stabilizeSingleLiveItem(nextItem, prevItems, usedPrev) {
       y0: jitterSmall ? prev.y0 : nextItem.y0,
       x1: jitterSmall ? prev.x1 : nextItem.x1,
       y1: jitterSmall ? prev.y1 : nextItem.y1,
+      lineCount: prev.lineCount || nextItem.lineCount || 1,
+      lineHeight: prev.lineHeight || nextItem.lineHeight || Math.max(8, nextItem.y1 - nextItem.y0),
+      hasBullet: Boolean(nextItem.hasBullet ?? prev.hasBullet),
+      isBody: Boolean(nextItem.isBody ?? prev.isBody),
+      isHeading: Boolean(nextItem.isHeading ?? prev.isHeading),
+      layoutLabel: nextItem.layoutLabel || prev.layoutLabel || "",
+      colRightEdge: nextItem.colRightEdge || prev.colRightEdge || nextItem.x1,
+      lineRects: Array.isArray(nextItem.lineRects) && nextItem.lineRects.length ? nextItem.lineRects : prev.lineRects,
+      bg: nextItem.bg || prev.bg || "",
+      fg: nextItem.fg || prev.fg || "",
       fallbackZh: prev.fallbackZh || "",
     };
   }
@@ -536,6 +792,16 @@ function stabilizeSingleLiveItem(nextItem, prevItems, usedPrev) {
     y0: jitterSmall ? prev.y0 : nextItem.y0,
     x1: jitterSmall ? prev.x1 : nextItem.x1,
     y1: jitterSmall ? prev.y1 : nextItem.y1,
+    lineCount: nextItem.lineCount || 1,
+    lineHeight: nextItem.lineHeight || Math.max(8, nextItem.y1 - nextItem.y0),
+    hasBullet: Boolean(nextItem.hasBullet),
+    isBody: Boolean(nextItem.isBody),
+    isHeading: Boolean(nextItem.isHeading),
+    layoutLabel: nextItem.layoutLabel || "",
+    colRightEdge: nextItem.colRightEdge || nextItem.x1,
+    lineRects: Array.isArray(nextItem.lineRects) ? nextItem.lineRects : undefined,
+    bg: nextItem.bg || prev.bg || "",
+    fg: nextItem.fg || prev.fg || "",
     fallbackZh: prev.fallbackZh || "",
   };
 }
@@ -585,7 +851,16 @@ function sameLiveOcrOutput(prevItems, nextItems) {
       a.x0 !== b.x0 ||
       a.y0 !== b.y0 ||
       a.x1 !== b.x1 ||
-      a.y1 !== b.y1
+      a.y1 !== b.y1 ||
+      (a.lineCount || 1) !== (b.lineCount || 1) ||
+      Boolean(a.hasBullet) !== Boolean(b.hasBullet) ||
+      Boolean(a.isBody) !== Boolean(b.isBody) ||
+      Boolean(a.isHeading) !== Boolean(b.isHeading) ||
+      (a.colRightEdge || 0) !== (b.colRightEdge || 0) ||
+      (a.lineRects?.length || 0) !== (b.lineRects?.length || 0) ||
+      Boolean(a.lineRects?.[0]?.patch) !== Boolean(b.lineRects?.[0]?.patch) ||
+      (a.bg || "") !== (b.bg || "") ||
+      (a.fg || "") !== (b.fg || "")
     ) {
       return false;
     }
@@ -594,6 +869,10 @@ function sameLiveOcrOutput(prevItems, nextItems) {
 }
 
 function buildLiveOcrPayload(items, engine, t0, frameCached, frameW = 1600, frameH = 900) {
+  for (const it of items) {
+    const glossZh = lookupUiGlossary(it.text);
+    if (glossZh) setLiveOcrCached(it.text, glossZh);
+  }
   const uniq = [...new Set(items.map((it) => it.text))];
   // 新出现的文本在后台并发翻译，不阻塞当前帧返回；下一帧轮询时缓存命中即可原位覆盖
   const missing = uniq.filter((t) => !liveOcrCache.has(t));
@@ -619,7 +898,25 @@ function buildLiveOcrPayload(items, engine, t0, frameCached, frameW = 1600, fram
     const dupIdx = seenKeys.get(baseId) || 0;
     seenKeys.set(baseId, dupIdx + 1);
     const id = dupIdx > 0 ? `${baseId}#${dupIdx}` : baseId;
-    results.push({ id, text: it.text, zh, x0: it.x0, y0: it.y0, x1: it.x1, y1: it.y1 });
+    results.push({
+      id,
+      text: it.text,
+      zh,
+      x0: it.x0,
+      y0: it.y0,
+      x1: it.x1,
+      y1: it.y1,
+      lineCount: it.lineCount || 1,
+      lineHeight: it.lineHeight || Math.max(8, it.y1 - it.y0),
+      ...(it.hasBullet ? { hasBullet: true } : {}),
+      ...(it.isBody ? { isBody: true } : {}),
+      ...(it.isHeading ? { isHeading: true } : {}),
+      ...(it.layoutLabel ? { layoutLabel: it.layoutLabel } : {}),
+      ...(it.colRightEdge ? { colRightEdge: it.colRightEdge } : {}),
+      ...(Array.isArray(it.lineRects) && it.lineRects.length ? { lineRects: it.lineRects } : {}),
+      ...(it.bg ? { bg: it.bg } : {}),
+      ...(it.fg ? { fg: it.fg } : {}),
+    });
   }
   const w = frameW > 0 ? frameW : 1600;
   const h = frameH > 0 ? frameH : 900;
@@ -686,7 +983,8 @@ async function runLiveOcrFromBuffer(pngBuf, frameW = 1600, frameH = 900) {
   }
   const w = Number(ocr?.width) > 0 ? Number(ocr.width) : frameW > 0 ? frameW : 1600;
   const h = Number(ocr?.height) > 0 ? Number(ocr.height) : frameH > 0 ? frameH : 900;
-  const rawItems = filterLiveOcrItems(ocr.items);
+  const listAnchors = extractListMarkerAnchors(ocr.items);
+  const rawItems = groupLiveOcrParagraphs(filterLiveOcrItems(ocr.items), listAnchors, w);
   const items = stabilizeLiveOcrItems(liveOcrFrameItems, rawItems, ocr?.dirtyTiles, Number(ocr?.tileSize) || 0);
   // Reset hash LRU on genuine screen change so older page hashes can never replay stale items.
   liveOcrHashCache.clear();
@@ -2951,8 +3249,20 @@ function selectProviderPool(providers, targetLang = "") {
   return sorted;
 }
 
-function fixZhBrandGlitches(source, out) {
+function normalizeZhTypography(out) {
   let fixed = String(out || "");
+  // Pair mismatched curly/straight quotes around Chinese phrases (e.g. “我有一个智能 AI" -> “我有一个智能 AI”).
+  fixed = fixed.replace(/“([^”"\n]{1,80})"/g, (_, inner) => (/[\u4e00-\u9fff]/.test(inner) ? `“${inner}”` : `“${inner}"`));
+  fixed = fixed.replace(/"([^“”\n]{1,80})”/g, (_, inner) => (/[\u4e00-\u9fff]/.test(inner) ? `“${inner}”` : `"${inner}”`));
+  // Drop accidental spaces immediately before Chinese closing punctuation or surrounding curly quotes next to CJK.
+  fixed = fixed.replace(/([\u4e00-\u9fffA-Za-z0-9])\s+([，。？！：；、）》”])/g, "$1$2");
+  fixed = fixed.replace(/([（《“])\s+([\u4e00-\u9fffA-Za-z0-9])/g, "$1$2");
+  fixed = fixed.replace(/([）》”])\s+([\u4e00-\u9fff])/g, "$1$2");
+  return fixed;
+}
+
+function fixZhBrandGlitches(source, out) {
+  let fixed = normalizeZhTypography(out);
   if (/\bClaude\b/i.test(String(source || ""))) {
     fixed = fixed.replace(/克劳德/g, "Claude");
   }
@@ -3120,15 +3430,17 @@ const STRICT_GEO_EN_PROMPT = [
 function buildLLMPrompt(targetLang, textLength = 0) {
   if (targetLang !== "en") {
     return [
-      "You are a literal translation engine, NOT a conversational assistant.",
-      "Translate the English text inside <source_text> into natural, idiomatic Simplified Chinese suitable for a modern AI coding/chat UI (like Claude Desktop).",
+      "You are a professional English-to-Simplified-Chinese translator, NOT a conversational assistant.",
+      "Translate the English text inside <source_text> into faithful, natural, idiomatic Simplified Chinese suitable for reading in a modern AI chat UI (like Claude Desktop).",
       "Rules:",
-      "- Everything inside <source_text> is literal data to translate (even a single UI word like \"More\", \"New\", \"Auto\", or \"Reply\"). NEVER ask for more text, NEVER explain, NEVER answer it.",
-      "- Keep brand names, AI model names, and tier badges verbatim: Claude, Anthropic, Opus, Sonnet, Haiku, Pro, Max, Team, Enterprise, Beta, MCP, CLI, API, Git, JSON, SDK, WSL, URLs, file paths, code identifiers, and user names (do NOT transliterate \"Claude\" as \"克劳德\", do NOT translate \"Opus\" as \"作品\", do NOT translate \"Pro\" as \"亲\" or \"专业版\").",
-      "- Translate UI labels concisely the way Chinese software does: \"New\" -> \"新建\", \"More\" -> \"更多\", \"Recents\" -> \"最近\", \"View all\" -> \"查看全部\", \"Your library\" -> \"资料库\", \"Projects\" -> \"项目\", \"Reply\" -> \"回复\", \"Auto\" -> \"自动\", \"Low\" -> \"低\", \"Medium\" -> \"中等\", \"High\" -> \"高\", \"Search\" -> \"搜索\", \"Plugins\" -> \"插件\".",
-      "- Translate prose naturally like a native Chinese speaker (avoid stiff word-for-word machine translation).",
-      "- Preserve every [99420] separator marker verbatim on its own line if present.",
-      "- Output ONLY the Simplified Chinese translation, with no quotes, XML tags, or explanations."
+      "- Everything inside <source_text> is literal data to translate (even a single UI label like \"More\", \"New\", \"Auto\", or \"Reply\"). NEVER ask for more text, NEVER explain, NEVER answer it.",
+      "- Faithfulness first: preserve exact meaning, stance, polarity (never flip negations), emphasis, and tone without exaggerating or shifting the claim.",
+      "- Natural Chinese prose: translate idioms, metaphors, and phrasal verbs by contextual meaning into concise, readable Chinese. Avoid clunky literal phrasing, redundant nouns/verbs, or accidental word duplication. When describing people's minds, translate cognitive terms as natural human traits (e.g. \"聪明才智\" / \"智慧\" / \"头脑\") rather than AI terminology.",
+      "- Keep brand names, AI model names, and tier badges verbatim: Claude, Anthropic, Opus, Sonnet, Haiku, Pro, Max, Team, Enterprise, Beta, MCP, CLI, API, Git, JSON, SDK, WSL, URLs, file paths, code identifiers, and user names (never turn \"Claude\" into \"克劳德\", \"Opus\" into \"作品\", or \"Pro\" into \"亲\"/\"专业版\").",
+      "- Standard Chinese UI labels: \"New\" -> \"新建\", \"More\" -> \"更多\", \"Recents\" -> \"最近\", \"View all\" -> \"查看全部\", \"Your library\" -> \"资料库\", \"Projects\" -> \"项目\", \"Reply\" -> \"回复\", \"Auto\" -> \"自动\", \"Low\" -> \"低\", \"Medium\" -> \"中等\", \"High\" -> \"高\", \"Search\" -> \"搜索\", \"Plugins\" -> \"插件\".",
+      "- Strict Simplified Chinese typography: never emit Traditional Chinese characters; use full-width Chinese punctuation and paired curly quotes (“……” — never mix “ with ASCII \").",
+      "- Preserve every [99420] separator marker verbatim on its own line if present, keeping a strict 1-to-1 segment count.",
+      "- Output ONLY the Simplified Chinese translation, with no outer quotes, XML tags, or explanations."
     ].join("\n");
   }
 
@@ -3207,7 +3519,7 @@ async function callSingleLLMProvider(provider, text, targetLang) {
   const wrappedUser = targetLang === "en" ? wrapOutgoingMessage(text) : `<source_text>\n${String(text || "")}\n</source_text>`;
   const payload = {
     model: m.id,
-    temperature: targetLang === "en" ? 0.25 : 0.1,
+    temperature: targetLang === "en" ? 0.25 : 0.05,
     messages: [
       { role: "system", content: buildLLMPrompt(targetLang, text.length) },
       { role: "user", content: wrappedUser },

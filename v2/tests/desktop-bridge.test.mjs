@@ -19,6 +19,23 @@ test('desktop bridge starts legacy server and WSL services on demand', async () 
   const spawnImpl = (command, args, options) => {
     spawnCalls.push({ command, args, options })
     if (args.some((arg) => String(arg).endsWith('server.js'))) legacyStarted = true
+    if (command === 'wsl.exe' && args.includes('sh')) {
+      const stdoutHandlers = []
+      const closeHandlers = []
+      queueMicrotask(() => {
+        for (const cb of stdoutHandlers) cb('inactive inactive\n')
+        for (const cb of closeHandlers) cb(0)
+      })
+      return {
+        killed: false,
+        stdin: { end() {} },
+        stdout: { on: (ev, cb) => { if (ev === 'data') stdoutHandlers.push(cb) } },
+        stderr: { on() {} },
+        on: (ev, cb) => { if (ev === 'close') closeHandlers.push(cb) },
+        kill() {},
+        unref() {},
+      }
+    }
     return { killed: false, on() {}, unref() {} }
   }
   const bridge = createDesktopBridge({
@@ -58,6 +75,23 @@ test('desktop bridge stop tears down legacy bridge and noVNC/bridge units while 
     if (args.some((arg) => String(arg).endsWith('server.js'))) {
       legacyStarted = true
       return { killed: false, on() {}, unref() {}, kill() { legacyKilled = true; this.killed = true } }
+    }
+    if (command === 'wsl.exe' && args.includes('sh')) {
+      const stdoutHandlers = []
+      const closeHandlers = []
+      queueMicrotask(() => {
+        for (const cb of stdoutHandlers) cb('inactive inactive\n')
+        for (const cb of closeHandlers) cb(0)
+      })
+      return {
+        killed: false,
+        stdin: { end() {} },
+        stdout: { on: (ev, cb) => { if (ev === 'data') stdoutHandlers.push(cb) } },
+        stderr: { on() {} },
+        on: (ev, cb) => { if (ev === 'close') closeHandlers.push(cb) },
+        kill() {},
+        unref() {},
+      }
     }
     return { killed: false, on() {}, unref() {} }
   }
@@ -327,4 +361,66 @@ test('desktop bridge respawns legacy server if previous handle exited with kille
   const second = await bridge.ensureCore()
   assert.equal(second.ready, true)
   assert.equal(spawns, 2)
+})
+
+test('desktop bridge launches WSLg native and shared viewer silently via setsid without extra flags', async () => {
+  if (process.platform !== 'win32') return
+  const calls = []
+  let nativeStarted = false
+  let viewerStarted = false
+  const spawnImpl = (command, args, options) => {
+    const record = { command, args, options, script: '' }
+    calls.push(record)
+    const stdoutHandlers = []
+    const closeHandlers = []
+    return {
+      killed: false,
+      stdin: {
+        end(data = '') {
+          record.script = String(data)
+          if (record.script.includes('setsid -f /usr/local/bin/claude-desktop')) nativeStarted = true
+          if (record.script.includes('setsid -f /usr/bin/xtigervncviewer')) viewerStarted = true
+          queueMicrotask(() => {
+            if (record.script.includes('echo "$SHARED $NATIVE"')) {
+              const out = `${viewerStarted ? 'active' : 'inactive'} ${nativeStarted ? 'active' : 'inactive'}\n`
+              for (const cb of stdoutHandlers) cb(out)
+            }
+            for (const cb of closeHandlers) cb(0)
+          })
+        },
+      },
+      stdout: { on: (ev, cb) => { if (ev === 'data') stdoutHandlers.push(cb) } },
+      stderr: { on() {} },
+      on: (ev, cb) => {
+        if (ev === 'close') {
+          closeHandlers.push(cb)
+          if (!args.includes('sh')) queueMicrotask(() => cb(0))
+        }
+      },
+      kill() {},
+      unref() {},
+    }
+  }
+  const bridge = createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, spawnImpl, log: { warn() {} } })
+  const viewerRes = await bridge.controlWslgViewer('start')
+  assert.equal(viewerRes.ok, true)
+  assert.equal(viewerRes.active, true)
+  const viewerLaunch = calls.find((c) => c.script.includes('setsid -f /usr/bin/xtigervncviewer'))
+  assert.ok(viewerLaunch)
+  assert.equal(viewerLaunch.options.windowsHide, true)
+  assert.notEqual(viewerLaunch.options.detached, true)
+  assert.match(viewerLaunch.script, />\/tmp\/wslg-vnc-viewer\.log 2>&1/)
+
+  const nativeRes = await bridge.controlWslgNative('start')
+  assert.equal(nativeRes.ok, true)
+  assert.equal(nativeRes.nativeActive, true)
+  const nativeLaunch = calls.find((c) => c.script.includes('setsid -f /usr/local/bin/claude-desktop'))
+  assert.ok(nativeLaunch)
+  assert.equal(nativeLaunch.options.windowsHide, true)
+  assert.notEqual(nativeLaunch.options.detached, true)
+  assert.match(nativeLaunch.script, /toolkit-accessibility false/)
+  assert.match(nativeLaunch.script, />\/tmp\/claude-desktop-wslg\.log 2>&1/)
+  assert.equal(nativeLaunch.script.includes('--disable-gpu'), false)
+  assert.equal(nativeLaunch.script.includes('--force-renderer-accessibility'), false)
+  assert.equal(nativeLaunch.script.includes('--ozone-platform=x11'), false)
 })

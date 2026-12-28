@@ -205,6 +205,40 @@ function VncFrame({
   )
 }
 
+function estimateVisualTextUnits(text: string): number {
+  let units = 0
+  for (const ch of text) {
+    if (/[\u2e80-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/.test(ch)) units += 1.0
+    else if (/[A-ZMW]/.test(ch)) units += 0.62
+    else if (ch === ' ') units += 0.34
+    else units += 0.52
+  }
+  return units
+}
+
+function fitParagraphTypography(
+  text: string,
+  baseFontPx: number,
+  availW: number,
+  availH: number,
+): { fontPx: number; lineHeight: number } {
+  const units = estimateVisualTextUnits(text)
+  const usableW = Math.max(40, availW - 4)
+  const minFontPx = Math.max(10.5, baseFontPx * 0.86)
+  let fontPx = baseFontPx
+  const estLines = (fs: number) => Math.max(1, Math.ceil((units * fs) / usableW))
+
+  // Shrink slightly only when Chinese would visibly exceed the English paragraph height.
+  while (fontPx > minFontPx && estLines(fontPx) * fontPx * 1.32 > availH + 4) {
+    fontPx = Math.max(minFontPx, fontPx - 0.35)
+  }
+  const lines = estLines(fontPx)
+  // Keep line-height within a tight band so sibling paragraphs share one uniform vertical rhythm with airy inter-paragraph gaps.
+  const idealLh = availH > 0 ? availH / (lines * fontPx) : 1.36
+  const lineHeight = Math.max(1.30, Math.min(1.40, Math.round(idealLh * 100) / 100))
+  return { fontPx: Math.round(fontPx * 100) / 100, lineHeight }
+}
+
 function DesktopLiveOcrOverlay({
   stageWidth,
   stageHeight,
@@ -253,43 +287,129 @@ function DesktopLiveOcrOverlay({
         style={{ left, top, width: fittedW, height: fittedH }}
       >
         {(() => {
+          // Compute a unified body line height from the median of main-content boxes so OCR padding jitter
+          // never makes sibling list items ("1.", "2.", "3.", "4.") render in mismatched font sizes.
+          const bodyHeights = liveOcr.items
+            .filter((it) => it.isBody !== false && it.x0 >= 260 && it.y0 >= 48 && it.y0 <= 740)
+            .map((it) =>
+              it.lineHeight && it.lineHeight > 0
+                ? it.lineHeight
+                : Math.max(8, it.y1 - it.y0) / Math.max(1, it.lineCount || 1),
+            )
+            .sort((a, b) => a - b)
+          const medianBodyH = bodyHeights.length
+            ? bodyHeights[Math.floor(bodyHeights.length / 2)]
+            : 0
           const fallbackKeys = new Map<string, number>()
-          return liveOcr.items.map((item) => {
+          const prepared = liveOcr.items.map((item) => {
             const baseKey = item.id || `${Math.round(item.x0 / 8)}:${Math.round(item.y0 / 6)}:${item.text}`
             const dup = fallbackKeys.get(baseKey) || 0
             fallbackKeys.set(baseKey, dup + 1)
             const key = dup > 0 ? `${baseKey}#${dup}` : baseKey
             const boxW = Math.max(12, item.x1 - item.x0)
             const boxH = Math.max(8, item.y1 - item.y0)
-            const fontPx = Math.max(9, Math.min(20, boxH * scale * 0.8))
-            return (
-              <div
-                key={key}
-                className="desktop-live-ocr-item"
-                style={{
-                  left: `${(item.x0 / frameW) * 100}%`,
-                  top: `${(item.y0 / frameH) * 100}%`,
-                  minWidth: `${(boxW / frameW) * 100}%`,
-                  maxWidth: '96%',
-                  height: `${Math.max(1.4, (boxH / frameH) * 100)}%`,
-                  fontSize: `${fontPx}px`,
-                }}
-              >
-                <span>{item.zh}</span>
-              </div>
-            )
+            const isParagraph = (item.lineCount || 1) > 1
+            const rawLineH =
+              item.lineHeight && item.lineHeight > 0 ? item.lineHeight : boxH / Math.max(1, item.lineCount || 1)
+            const isBodyBox = item.isBody !== false && item.x0 >= 260 && item.y0 >= 48 && item.y0 <= 740
+            const unifiedLineH =
+              isBodyBox && medianBodyH > 0 && rawLineH >= medianBodyH * 0.72 && rawLineH <= medianBodyH * 1.32
+                ? medianBodyH
+                : rawLineH
+            const isTopBar = item.y0 < 48
+            const fontPx = isBodyBox
+              ? Math.max(10, Math.min(17.5, unifiedLineH * scale * 0.66))
+              : isTopBar
+                ? Math.max(11.5, Math.min(14.5, rawLineH * scale * 0.68))
+                : Math.max(10.5, Math.min(14.2, rawLineH * scale * 0.63))
+            const masks =
+              item.lineRects && item.lineRects.length
+                ? item.lineRects
+                : [{ x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1 }]
+            return { item, key, boxW, boxH, isParagraph, isBodyBox, fontPx, masks }
           })
+          return (
+            <>
+              {prepared.map(({ item, key, masks }) =>
+                masks.map((rect, idx) => {
+                  const mx0 = Math.max(0, rect.x0 - 4)
+                  const my0 = Math.max(0, rect.y0 - 2.5)
+                  const mx1 = Math.min(frameW, rect.x1 + 5)
+                  const my1 = Math.min(frameH, rect.y1 + 4.5)
+                  const rectStyle: CSSProperties = {
+                    left: `${(mx0 / frameW) * 100}%`,
+                    top: `${(my0 / frameH) * 100}%`,
+                    width: `${Math.max(0.8, ((mx1 - mx0) / frameW) * 100)}%`,
+                    height: `${Math.max(1.2, ((my1 - my0) / frameH) * 100)}%`,
+                    backgroundColor: rect.patch ? undefined : item.bg || undefined,
+                  }
+                  if (rect.patch) {
+                    return (
+                      <img
+                        key={`mask:${key}:${idx}`}
+                        className="desktop-live-ocr-mask desktop-live-ocr-patch"
+                        style={rectStyle}
+                        src={rect.patch}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                      />
+                    )
+                  }
+                  return <div key={`mask:${key}:${idx}`} className="desktop-live-ocr-mask" style={rectStyle} />
+                }),
+              )}
+              {prepared.map(({ item, key, boxW, boxH, isParagraph, fontPx }) => {
+                const targetW = isParagraph
+                  ? Math.max(boxW, (item.colRightEdge || item.x1) - item.x0)
+                  : 0
+                const fitted = isParagraph
+                  ? fitParagraphTypography(item.zh, fontPx, targetW * scale, boxH * scale)
+                  : null
+                return (
+                  <div
+                    key={key}
+                    className={cn(
+                      'desktop-live-ocr-item',
+                      isParagraph && 'is-paragraph',
+                      item.isHeading && 'is-heading',
+                    )}
+                    style={{
+                      left: `${(item.x0 / frameW) * 100}%`,
+                      top: `${(item.y0 / frameH) * 100}%`,
+                      width: isParagraph ? `${Math.min(96, (targetW / frameW) * 100)}%` : undefined,
+                      minWidth: isParagraph ? undefined : `${(boxW / frameW) * 100}%`,
+                      maxWidth: '96%',
+                      height: isParagraph ? undefined : `${Math.max(1.4, (boxH / frameH) * 100)}%`,
+                      minHeight: isParagraph ? `${Math.max(2, (boxH / frameH) * 100)}%` : undefined,
+                      fontSize: `${item.isHeading ? Math.min(20, fontPx * 1.04) : fitted ? fitted.fontPx : fontPx}px`,
+                      lineHeight: fitted ? fitted.lineHeight : undefined,
+                      backgroundColor: 'transparent',
+                      color: item.fg || undefined,
+                    }}
+                  >
+                    <span style={fitted ? { lineHeight: fitted.lineHeight } : undefined}>{item.zh}</span>
+                  </div>
+                )
+              })}
+            </>
+          )
         })()}
       </div>
-      <div className="desktop-live-ocr-badge">
-        <span className="runtime-dot is-ok" />
-        <span>
-          {liveOcr.error
-            ? `实时译屏异常：${liveOcr.error.slice(0, 36)}`
-            : `实时译屏 · ${liveOcr.engine || 'PP-OCRv6'}${liveOcr.elapsedMs ? ` · ${liveOcr.elapsedMs}ms` : ''}${liveOcr.pending > 0 ? ` · 翻译中 ${liveOcr.pending}` : ''}`}
-        </span>
-      </div>
     </div>
+  )
+}
+
+function DesktopLiveOcrStatusPill() {
+  const liveOcr = useDesktop((state) => state.liveOcr)
+  const label = liveOcr.error
+    ? `译屏异常：${liveOcr.error.slice(0, 28)}`
+    : `${liveOcr.engine || 'PP-OCRv6'}${liveOcr.elapsedMs ? ` · ${liveOcr.elapsedMs}ms` : ''}${liveOcr.pending > 0 ? ` · 翻译中 ${liveOcr.pending}` : ''}`
+  return (
+    <span className={cn('desktop-live-ocr-pill', liveOcr.error && 'is-error')} title={liveOcr.error || '实时译屏引擎状态'}>
+      <span className={cn('runtime-dot', liveOcr.error ? 'is-warn' : 'is-ok')} />
+      <span>{label}</span>
+    </span>
   )
 }
 
@@ -536,6 +656,7 @@ export function DesktopScreenPaneView({
                     : `1600×900 · 1:1（${Math.round(stageSize.width)}/1600，向左拖分隔线放大）`
                 : '准备中…'}
           </span>
+          {liveOcrActive && <DesktopLiveOcrStatusPill />}
         </div>
         <DesktopScreenActions
           mode={standalone ? 'standalone' : 'inline'}
@@ -699,6 +820,7 @@ export function ExpandedScreenOverlay({ translateMenu }: { translateMenu?: React
           <span className="desktop-screen-note">
             {box.width && box.height ? `${box.width}×${box.height}${box.width === 1600 && box.height === 900 ? ' · 1:1' : ' · 自适应'}` : '1600×900'}
           </span>
+          {liveOcrActive && <DesktopLiveOcrStatusPill />}
         </div>
         <DesktopScreenActions
           mode="expanded"

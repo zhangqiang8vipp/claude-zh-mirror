@@ -1498,7 +1498,16 @@ export const useDesktop = create<DesktopState>((set, get) => {
               a.x0 === b.x0 &&
               a.y0 === b.y0 &&
               a.x1 === b.x1 &&
-              a.y1 === b.y1
+              a.y1 === b.y1 &&
+              (a.lineCount || 1) === (b.lineCount || 1) &&
+              Boolean(a.hasBullet) === Boolean(b.hasBullet) &&
+              Boolean(a.isBody) === Boolean(b.isBody) &&
+              Boolean(a.isHeading) === Boolean(b.isHeading) &&
+              (a.colRightEdge || 0) === (b.colRightEdge || 0) &&
+              (a.lineRects?.length || 0) === (b.lineRects?.length || 0) &&
+              Boolean(a.lineRects?.[0]?.patch) === Boolean(b.lineRects?.[0]?.patch) &&
+              (a.bg || '') === (b.bg || '') &&
+              (a.fg || '') === (b.fg || '')
             )
           })
         if (

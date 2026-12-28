@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Bug, Globe, ShieldCheck, X } from 'lucide-react'
+import { Bug, Globe, ShieldCheck, TerminalSquare, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '../lib/api'
-import { closeWslChromeWindow, openWslChromeWindow, setDesktopServices } from '../lib/desktop'
+import {
+  closeWslChromeWindow,
+  getWslgViewerStatus,
+  openWslChromeWindow,
+  openWslTerminalWindow,
+  setDesktopServices,
+  setWslgNative,
+  setWslgViewer,
+} from '../lib/desktop'
 import { cn } from '../lib/utils'
 import { useDesktop, DESKTOP_ENABLED_KEY } from '../store/useDesktop'
 import { useWorkbench } from '../store/useWorkbench'
@@ -11,7 +19,7 @@ import { confirmAction } from './ui/ConfirmDialog'
 import { Switch } from './ui/Switch'
 import { Tooltip } from './ui/Tooltip'
 
-type RuntimeAction = 'wsl' | 'power' | 'normal' | 'cdp' | 'checks' | 'close' | null
+type RuntimeAction = 'wsl' | 'power' | 'wslg' | 'wslg-native' | 'term' | 'normal' | 'cdp' | 'checks' | 'close' | null
 let desktopAutoStartAttempted = false
 
 /**
@@ -26,7 +34,20 @@ export function SidebarRuntimeCard() {
   const [powered, setPowered] = useState(live)
   const [wslRunning, setWslRunning] = useState<boolean | null>(null)
   const [wslDistro, setWslDistro] = useState('claude')
+  const [wslgActive, setWslgActive] = useState<boolean>(false)
+  const [wslgNativeActive, setWslgNativeActive] = useState<boolean>(false)
   const [busy, setBusy] = useState<RuntimeAction>(null)
+
+  const refreshWslgStatus = useCallback(async () => {
+    try {
+      const data = await getWslgViewerStatus()
+      setWslgActive(Boolean(data?.active))
+      setWslgNativeActive(Boolean(data?.nativeActive))
+      return data
+    } catch {
+      return null
+    }
+  }, [])
 
   const refreshWslStatus = useCallback(async () => {
     try {
@@ -46,13 +67,14 @@ export function SidebarRuntimeCard() {
   useEffect(() => {
     void refreshWslStatus()
     void (async () => {
-      const status = await refreshBridgeStatus()
+      const [status, wslg] = await Promise.all([refreshBridgeStatus(), refreshWslgStatus()])
       const isLive = status.ready && (status.vncOk || status.sseOk || status.controlOk)
-      if (!desktopAutoStartAttempted && !isLive && readBoolPref(DESKTOP_ENABLED_KEY, false)) {
+      const wslgKnownNonNative = Boolean(wslg?.ok && !wslg.nativeActive)
+      if (!desktopAutoStartAttempted && !isLive && wslgKnownNonNative && readBoolPref(DESKTOP_ENABLED_KEY, false)) {
         desktopAutoStartAttempted = true
         setBusy('power')
         try {
-          const data = await setDesktopServices('start')
+          const data = await setDesktopServices('start', { source: 'auto' })
           const nextStatus = data.status
           const ready = Boolean(nextStatus?.ready)
           useDesktop.setState((state) => ({
@@ -90,6 +112,7 @@ export function SidebarRuntimeCard() {
       lastFocusRefresh = now
       void refreshBridgeStatus()
       void refreshWslStatus()
+      void refreshWslgStatus()
     }
     const bridgeTimer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
@@ -106,7 +129,10 @@ export function SidebarRuntimeCard() {
       if (!healthy) void refreshBridgeStatus()
     }, 8_000)
     const wslTimer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void refreshWslStatus()
+      if (document.visibilityState !== 'hidden') {
+        void refreshWslStatus()
+        void refreshWslgStatus()
+      }
     }, 30_000)
     window.addEventListener('focus', onFocusOrVisible)
     document.addEventListener('visibilitychange', onFocusOrVisible)
@@ -117,7 +143,7 @@ export function SidebarRuntimeCard() {
       window.removeEventListener('focus', onFocusOrVisible)
       document.removeEventListener('visibilitychange', onFocusOrVisible)
     }
-  }, [refreshBridgeStatus, refreshWslStatus])
+  }, [refreshBridgeStatus, refreshWslStatus, refreshWslgStatus])
 
   async function toggleWsl() {
     if (busy) return
@@ -156,6 +182,8 @@ export function SidebarRuntimeCard() {
           online: false,
         }))
         setPowered(false)
+        setWslgActive(false)
+        setWslgNativeActive(false)
         toast.success(`WSL ${res.status.distro} 已停止，内存已释放`)
       } else {
         toast.success(`WSL ${res.status.distro} 已启动`)
@@ -170,7 +198,7 @@ export function SidebarRuntimeCard() {
 
   async function togglePower() {
     if (busy) return
-    const next = !powered
+    const next = wslgNativeActive ? true : !powered
     setBusy('power')
     try {
       const data = await setDesktopServices(next ? 'start' : 'stop')
@@ -192,6 +220,7 @@ export function SidebarRuntimeCard() {
           vncNonce: Date.now(),
         }))
         setPowered(Boolean(status?.vncOk || status?.sseOk || status?.controlOk))
+        setWslgNativeActive(false)
         writeBoolPref(DESKTOP_ENABLED_KEY, true)
         void refreshWslStatus()
         toast.success('noVNC 与桌面桥接已连接')
@@ -208,6 +237,88 @@ export function SidebarRuntimeCard() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '切换 noVNC 与桥接失败')
       await refreshBridgeStatus()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function toggleWslg() {
+    if (busy) return
+    const next = !wslgActive
+    setBusy('wslg')
+    try {
+      const res = await setWslgViewer(next ? 'start' : 'stop')
+      setWslgActive(Boolean(res.active))
+      if (next) {
+        void refreshWslStatus()
+        toast.success('已在 WSLg 打开同一 :99 画面（可与 noVNC 并开交互）')
+      } else {
+        toast.success('已关闭 WSLg 画面窗口（noVNC 与 Claude Desktop 保持运行）')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '切换 WSLg 窗口失败')
+      void refreshWslgStatus()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function toggleWslgNative() {
+    if (busy) return
+    const next = !wslgNativeActive
+    if (next) {
+      const confirmed = await confirmAction({
+        tone: 'warning',
+        icon: 'power',
+        title: '切换到原生 WSLg :0 窗口？',
+        target: 'DISPLAY=:0 · 原生启动（无自动化参数）',
+        targetMono: true,
+        description: '仅保留一个 Claude Desktop 实例：会停止 :99 与 noVNC 桥接并释放 SingletonLock，再用原生 WSLg 窗口重新拉起。',
+        impacts: [
+          { text: '切过去期间实时译屏、:99 无感打字与 AT-SPI 暂停', tone: 'warn' },
+          { text: '无 --disable-gpu / 无 --force-renderer-accessibility', tone: 'safe' },
+          { text: '随时再点「noVNC 画面」开关即可无缝切回 :99', tone: 'safe' },
+        ],
+        confirmLabel: '切到原生 :0',
+        cancelLabel: '继续共享 :99',
+      })
+      if (!confirmed) return
+    }
+    setBusy('wslg-native')
+    try {
+      const res = await setWslgNative(next ? 'start' : 'stop')
+      setWslgActive(Boolean(res.active))
+      setWslgNativeActive(Boolean(res.nativeActive))
+      if (next) {
+        useDesktop.getState().clearLiveOcr()
+        useDesktop.setState((state) => ({
+          bridge: { ...state.bridge, ready: false, vncOk: false, sseOk: false, controlOk: false, starting: false, checked: true },
+          online: false,
+        }))
+        setPowered(false)
+        writeBoolPref(DESKTOP_ENABLED_KEY, false)
+        void refreshWslStatus()
+        toast.success('已切换到原生 WSLg :0 Claude Desktop（无自动化参数）')
+      } else {
+        toast.success('已关闭原生 WSLg Claude Desktop 窗口')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '切换原生 WSLg 窗口失败')
+      void refreshWslgStatus()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function launchTerminal() {
+    if (busy) return
+    setBusy('term')
+    try {
+      await openWslTerminalWindow()
+      void refreshWslStatus()
+      toast.success(`已打开 WSL「${wslDistro}」终端窗口`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '打开 WSL 终端失败')
     } finally {
       setBusy(null)
     }
@@ -288,17 +399,73 @@ export function SidebarRuntimeCard() {
         <span className={cn('runtime-dot', busy === 'power' ? 'is-warn' : powered && bridge.ready ? 'is-ok' : powered ? 'is-warn' : 'is-down')} />
         <div className="runtime-switch-copy">
           <span className="runtime-label">noVNC 画面</span>
-          <span className="runtime-sub">{busy === 'power' ? '处理中…' : powered ? '已连接' : '已关闭'}</span>
+          <span className="runtime-sub">{busy === 'power' ? '处理中…' : wslgNativeActive ? '原生 :0 独占中' : powered ? '已连接' : '已关闭'}</span>
         </div>
-        <Tooltip content={powered ? '关闭 noVNC、剪贴板与控制桥（不关闭 Claude Desktop 窗口）' : '连接 noVNC 画面与桌面桥接'}>
+        <Tooltip content={wslgNativeActive ? '停掉原生 :0 并切回 :99 + noVNC（含实时译屏与后台控制）' : powered ? '关闭 noVNC、剪贴板与控制桥（不关闭 Claude Desktop 窗口）' : '连接 noVNC 画面与桌面桥接'}>
           <span className="inline-flex shrink-0">
             <Switch
-              checked={powered}
+              checked={powered && !wslgNativeActive}
               aria-label="开关桌面版 noVNC"
               disabled={busy !== null}
               onCheckedChange={() => void togglePower()}
             />
           </span>
+        </Tooltip>
+      </div>
+
+      <div className="runtime-switch-row runtime-switch-divider">
+        <span className={cn('runtime-dot', busy === 'wslg' || busy === 'wslg-native' ? 'is-warn' : wslgNativeActive || wslgActive ? 'is-ok' : 'is-down')} />
+        <div className="runtime-switch-copy">
+          <span className="runtime-label">WSLg 窗口</span>
+          <span className="runtime-sub">
+            {busy === 'wslg' || busy === 'wslg-native'
+              ? '处理中…'
+              : wslgNativeActive
+                ? '原生 :0 运行中'
+                : wslgActive
+                  ? '共享 :99 已打开'
+                  : '已关闭'}
+          </span>
+        </div>
+        <div className="runtime-wslg-actions">
+          <Tooltip content={wslgNativeActive ? '关闭原生 WSLg :0 Claude Desktop 窗口' : '不共用 :99：停掉 :99 自动化并用原生 WSLg :0 重启 Claude Desktop'}>
+            <button
+              type="button"
+              className={cn('runtime-mini-btn', wslgNativeActive && 'is-active')}
+              disabled={busy !== null}
+              onClick={() => void toggleWslgNative()}
+            >
+              {busy === 'wslg-native' ? '…' : wslgNativeActive ? '关 :0' : '原生'}
+            </button>
+          </Tooltip>
+          <Tooltip content={wslgNativeActive ? '当前在原生 :0 模式，打开 noVNC 后可恢复 :99 共享' : wslgActive ? '关闭 :99 共享窗口（不影响 noVNC 与 Claude Desktop）' : '共享 :99：在 WSLg 打开同一画面（与 noVNC 并开、全交互）'}>
+            <span className="inline-flex shrink-0">
+              <Switch
+                checked={wslgActive}
+                aria-label="开关 WSLg 画面窗口"
+                disabled={busy !== null || wslgNativeActive}
+                onCheckedChange={() => void toggleWslg()}
+              />
+            </span>
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="runtime-switch-row runtime-switch-divider">
+        <TerminalSquare size={13} className="runtime-row-icon" />
+        <div className="runtime-switch-copy">
+          <span className="runtime-label">WSL 终端</span>
+          <span className="runtime-sub">{wslDistro} · 独立窗口</span>
+        </div>
+        <Tooltip content={`用 Windows Terminal 打开 WSL「${wslDistro}」终端（/home/claude）`}>
+          <button
+            type="button"
+            className="runtime-mini-btn"
+            disabled={busy !== null}
+            onClick={() => void launchTerminal()}
+          >
+            {busy === 'term' ? '…' : '打开'}
+          </button>
         </Tooltip>
       </div>
 

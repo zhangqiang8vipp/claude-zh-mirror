@@ -247,9 +247,57 @@ function AssistantMessageView({
     return null
   })()
 
+  const hasPendingPrompt =
+    streaming &&
+    Boolean(
+      message.permissions?.some((p) => p.status === 'pending') ||
+        message.elicitations?.some((e) => e.status === 'pending') ||
+        message.userDialogs?.some((d) => d.status === 'pending'),
+    )
+  const hasRunningTool = streaming && tools.some((tool) => tool.status === 'running')
+  const isCompactingNow = (() => {
+    if (!streaming || hasRunningTool || rawText) return false
+    const statusEvents = (message.telemetry || []).filter((ev) => ev.type === 'sdk.status')
+    if (!statusEvents.length) return false
+    const last = statusEvents[statusEvents.length - 1]
+    return !last.compactError && last.status === 'compacting'
+  })()
+  const assistantPhase =
+    message.status === 'error'
+      ? 'error'
+      : message.status === 'cancelled'
+        ? 'cancelled'
+        : hasPendingPrompt
+          ? 'waiting'
+          : isCompactingNow
+            ? 'compacting'
+            : hasRunningTool
+              ? 'tool'
+              : streaming && rawText
+                ? 'generating'
+                : streaming
+                  ? 'thinking'
+                  : 'idle'
+  const assistantPhaseTitle =
+    assistantPhase === 'waiting'
+      ? '等待你的确认'
+      : assistantPhase === 'compacting'
+        ? '正在压缩上下文'
+        : assistantPhase === 'tool'
+          ? '正在执行工具'
+          : assistantPhase === 'generating'
+            ? '正在生成回复'
+            : assistantPhase === 'thinking'
+              ? '正在思考'
+              : assistantPhase === 'cancelled'
+                ? '已停止'
+                : assistantPhase === 'error'
+                  ? '执行出错'
+                  : undefined
+
   return (
     <div className="message-row message-row-assistant group">
-      <div className="assistant-avatar">
+      <div className={cn('assistant-avatar', `is-${assistantPhase}`)} data-phase={assistantPhase} title={assistantPhaseTitle}>
         <ClaudeBrandIcon size={18} />
       </div>
       <div className="assistant-body">
@@ -319,15 +367,19 @@ function AssistantMessageView({
               {streaming && (
                 <StreamingStatus
                   label={
-                    tools.some((tool) => tool.status === 'running')
-                      ? '正在执行工具…'
-                      : message.translationStatus === 'translating'
-                        ? '正在生成并同步翻译…'
-                        : rawText
-                          ? '正在生成…'
-                          : message.thinkingTokens
-                            ? `正在思考… (~${message.thinkingTokens} tokens)`
-                            : '正在思考…'
+                    assistantPhase === 'waiting'
+                      ? '等待你的确认…'
+                      : assistantPhase === 'compacting'
+                        ? '正在压缩上下文…'
+                        : assistantPhase === 'tool'
+                          ? '正在执行工具…'
+                          : message.translationStatus === 'translating'
+                            ? '正在生成并同步翻译…'
+                            : rawText
+                              ? '正在生成…'
+                              : message.thinkingTokens
+                                ? `正在思考… (~${message.thinkingTokens} tokens)`
+                                : '正在思考…'
                   }
                 />
               )}

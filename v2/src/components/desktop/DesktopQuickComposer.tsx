@@ -269,6 +269,23 @@ export function DesktopQuickComposer({
         event.preventDefault()
         event.stopPropagation()
         closeComposer(true)
+        return
+      }
+      // Single-hand Tab toggle for send <-> clipboard (never touches Shift/IME; ignored while composing).
+      if (
+        event.key === 'Tab' &&
+        targetNative &&
+        !busy &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        !event.isComposing
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        setQuickComposerAction(quickComposerAction === 'send' ? 'clipboard' : 'send')
+        textareaRef.current?.focus()
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -277,11 +294,12 @@ export function DesktopQuickComposer({
 
   if (!open && !standalone) return null
 
-  async function submit() {
+  async function submit(overrideAction?: 'send' | 'clipboard') {
     const text = draft.trim()
     if (!text || disabled) return
+    const effectiveClipboard = overrideAction ? overrideAction === 'clipboard' : isClipboardAction
     if (targetNative) {
-      if (isClipboardAction) {
+      if (effectiveClipboard) {
         const ok = await sendNativeMessage(text, { action: 'clipboard', silent: standalone })
         if (ok) {
           if (standalone) {
@@ -372,32 +390,34 @@ export function DesktopQuickComposer({
                 : '输入你想对桌面 Claude 说的话…'
 
   const actionSegmented = targetNative ? (
-    <div className="quick-action-segmented" role="group" aria-label="发送方式">
-      <button
-        type="button"
-        className={cn(quickComposerAction === 'send' && 'is-active')}
-        aria-pressed={quickComposerAction === 'send'}
-        disabled={busy}
-        onClick={() => {
-          setQuickComposerAction('send')
-          textareaRef.current?.focus()
-        }}
-      >
-        直接发送
-      </button>
-      <button
-        type="button"
-        className={cn(quickComposerAction === 'clipboard' && 'is-active')}
-        aria-pressed={quickComposerAction === 'clipboard'}
-        disabled={busy}
-        onClick={() => {
-          setQuickComposerAction('clipboard')
-          textareaRef.current?.focus()
-        }}
-      >
-        复制英文
-      </button>
-    </div>
+    <Tooltip content="Tab 单手切换发送/复制 · Ctrl+Enter 仅本次反用">
+      <div className="quick-action-segmented" role="group" aria-label="发送方式">
+        <button
+          type="button"
+          className={cn(quickComposerAction === 'send' && 'is-active')}
+          aria-pressed={quickComposerAction === 'send'}
+          disabled={busy}
+          onClick={() => {
+            setQuickComposerAction('send')
+            textareaRef.current?.focus()
+          }}
+        >
+          直接发送
+        </button>
+        <button
+          type="button"
+          className={cn(quickComposerAction === 'clipboard' && 'is-active')}
+          aria-pressed={quickComposerAction === 'clipboard'}
+          disabled={busy}
+          onClick={() => {
+            setQuickComposerAction('clipboard')
+            textareaRef.current?.focus()
+          }}
+        >
+          复制英文
+        </button>
+      </div>
+    </Tooltip>
   ) : null
 
   const submitTooltip = busy
@@ -405,11 +425,11 @@ export function DesktopQuickComposer({
     : copiedFlash
       ? '已复制到剪贴板'
       : isClipboardAction
-        ? '翻译并复制英文 (Enter)'
+        ? '翻译并复制英文 (Enter · Tab 切换 · Ctrl+Enter 仅本次发送)'
         : isBrowserTarget
-          ? `翻译并输入到 WSLg 浏览器 (Enter) · ${speedLabel}节奏`
+          ? `翻译并输入到 WSLg 浏览器 (Enter · Tab 切换 · Ctrl+Enter 仅本次复制) · ${speedLabel}节奏`
           : targetNative
-            ? `翻译并输入到 WSLg 原生 Claude (Enter) · ${speedLabel}节奏`
+            ? `翻译并输入到 WSLg 原生 Claude (Enter · Tab 切换 · Ctrl+Enter 仅本次复制) · ${speedLabel}节奏`
             : sendMode === 'clipboard'
               ? '改写并复制美式英文 (Enter)'
               : `翻译并输入到 :99 (Enter) · ${speedLabel}节奏`
@@ -538,7 +558,11 @@ export function DesktopQuickComposer({
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault()
-            void submit()
+            if (targetNative && (event.ctrlKey || event.metaKey)) {
+              void submit(quickComposerAction === 'send' ? 'clipboard' : 'send')
+            } else {
+              void submit()
+            }
           }
         }}
         aria-label={headingText}

@@ -42,7 +42,7 @@ import {
 } from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.7'
+const V2_VERSION = '2.0.8'
 // Restrict browser fetches, frames, images, fonts, and sockets to loopback origins only so nothing leaks off Windows.
 const LOOPBACK_CSP = [
   "default-src 'self' data: blob:",

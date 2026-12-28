@@ -24,6 +24,20 @@
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/zhangqiang8vipp/claude-zh-mirror" />
     <Property Id="ARPNOREPAIR" Value="yes" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <!-- 记住用户自选安装目录，确保 MajorUpgrade 与卸载都能准确定位自定义路径（HKCU KeyPath 场景必须） -->
+    <Property Id="SAVED_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="RememberInstallFolder"
+                      Root="HKCU"
+                      Key="Software\ClaudeZH"
+                      Name="InstallDir"
+                      Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER"
+                 Value="[SAVED_INSTALLFOLDER]"
+                 Before="CostFinalize"
+                 Sequence="both"
+                 Condition="NOT INSTALLFOLDER AND SAVED_INSTALLFOLDER" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="安装完成后立即启动 Claude ZH" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
@@ -88,6 +102,9 @@
     <Component Id="InstallDirRegistryComp"
                Directory="INSTALLFOLDER"
                Guid="C92B4F16-7E3A-4D58-B209-4A6D8E1F3C03">
+      <RemoveFolder Id="RemoveProgramsDir"
+                    Directory="ProgramsDir"
+                    On="uninstall" />
       <RemoveFolder Id="RemoveInstallFolder"
                     Directory="INSTALLFOLDER"
                     On="uninstall" />
@@ -101,7 +118,7 @@
 
     <!-- 仅打包程序与运行时文件，绝不覆盖或删除用户的 config.json / v2-data / webview2-data / session-cache.db -->
     <Feature Id="ProductFeature" Title="Claude ZH" Level="1">
-      <Files Directory="INSTALLFOLDER" Include="$(var.StageDir)\**" />
+      <ComponentGroupRef Id="HarvestedFiles" />
       <ComponentRef Id="StartMenuShortcutComp" />
       <ComponentRef Id="DesktopShortcutComp" />
       <ComponentRef Id="InstallDirRegistryComp" />

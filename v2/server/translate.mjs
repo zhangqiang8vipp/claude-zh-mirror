@@ -49,6 +49,13 @@ export class TranslationError extends Error {
   }
 }
 
+function isRealApiKey(value) {
+  const key = typeof value === 'string' ? value.trim() : ''
+  if (!key) return false
+  if (/^(?:YOUR_[A-Z0-9_]+|CHANGE_ME|REPLACE_ME|TODO|PLACEHOLDER|EXAMPLE(?:_KEY)?)$/i.test(key)) return false
+  return true
+}
+
 export class Translator {
   constructor({
     configPath = path.join(ROOT_DIR, 'config.json'),
@@ -95,7 +102,7 @@ export class Translator {
       name: provider.name || 'provider',
       baseUrl: provider.baseUrl || '',
       models: Array.isArray(provider.models) ? provider.models.map((model) => model.id).filter(Boolean) : [],
-      configured: Boolean(provider.baseUrl && provider.apiKey),
+      configured: Boolean(provider.baseUrl && isRealApiKey(provider.apiKey)),
     }))
   }
 
@@ -168,7 +175,7 @@ export class Translator {
   async _runTranslate(direction, text, signal) {
     const config = await this.readConfig()
     const providers = Array.isArray(config?.llmProviders) ? config.llmProviders : []
-    const configured = providers.filter((provider) => provider?.baseUrl && provider?.apiKey)
+    const configured = providers.filter((provider) => provider?.baseUrl && isRealApiKey(provider?.apiKey))
     const currentTime = this.now()
     const healthy = []
     const cooling = []

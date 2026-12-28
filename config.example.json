@@ -4,7 +4,7 @@
     {
       "name": "groq",
       "baseUrl": "https://api.groq.com/openai/v1",
-      "apiKey": "YOUR_GROQ_API_KEY",
+      "apiKey": "",
       "models": [
         { "id": "qwen/qwen3.8-27b", "reasoningEffort": "none" },
         { "id": "openai/gpt-oss-120b", "reasoningEffort": "low" }
@@ -13,7 +13,7 @@
     {
       "name": "codearts",
       "baseUrl": "http://127.0.0.1:3425/v1",
-      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "apiKey": "",
       "models": [
         { "id": "codearts/glm-5.3-flash", "reasoningEffort": "none" },
         { "id": "codearts/deepseek-v4.1-flash-1017", "reasoningEffort": "none" }
@@ -22,7 +22,7 @@
     {
       "name": "opencode-zen-free",
       "baseUrl": "http://127.0.0.1:3425/v1",
-      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "apiKey": "",
       "models": [
         { "id": "opencode-zen-free/deepseek-v4.1-flash-free", "reasoningEffort": "none" },
         { "id": "opencode-zen-free/hy4-flash-free", "reasoningEffort": "none" }
@@ -31,7 +31,7 @@
     {
       "name": "marvis",
       "baseUrl": "http://127.0.0.1:3425/v1",
-      "apiKey": "YOUR_LOCAL_GATEWAY_KEY",
+      "apiKey": "",
       "models": [
         { "id": "marvis/deepseek-v4-1-flash-261017", "reasoningEffort": "none" },
         { "id": "marvis/hy3", "reasoningEffort": "none" }

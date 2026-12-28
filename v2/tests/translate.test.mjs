@@ -345,3 +345,29 @@ test('incremental translator flushPending translates trailing prose without losi
   )
   assert.deepEqual(calls, ['Para one.', 'Para two before tool.', 'Para four.'])
 })
+
+test('translator ignores placeholder API keys like YOUR_* from example configs', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'claude-zh-placeholder-'))
+  const configPath = path.join(dir, 'config.json')
+  await fsp.writeFile(configPath, JSON.stringify({
+    llmProviders: [
+      { name: 'groq', baseUrl: 'https://api.groq.com/openai/v1', apiKey: 'YOUR_GROQ_API_KEY', models: [{ id: 'm1' }] },
+      { name: 'local', baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'YOUR_LOCAL_GATEWAY_KEY', models: [{ id: 'm2' }] },
+      { name: 'todo', baseUrl: 'https://example.invalid/v1', apiKey: 'CHANGE_ME', models: [{ id: 'm3' }] },
+    ],
+  }))
+  let fetchCalls = 0
+  const translator = new Translator({
+    configPath,
+    fetchImpl: async () => {
+      fetchCalls += 1
+      throw new Error('should not be called')
+    },
+    log: { warn() {} },
+  })
+  const desc = await translator.describe()
+  assert.equal(desc.available, false)
+  assert.equal(desc.providers.every((p) => p.configured === false), true)
+  await assert.rejects(() => translator.outgoing('你好'), (err) => err instanceof TranslationError)
+  assert.equal(fetchCalls, 0)
+})

@@ -545,8 +545,15 @@ class MainForm : Form
         catch { }
     }
 
-    private static string? ResolveNodeExecutable()
+    private static string? ResolveNodeExecutable(string? rootDir = null)
     {
+        // Prefer bundled Node.js runtime shipped with the MSI / full package so the app works without system Node.
+        if (!string.IsNullOrWhiteSpace(rootDir))
+        {
+            string bundledNode = Path.Combine(rootDir, "runtime", "node.exe");
+            if (File.Exists(bundledNode)) return bundledNode;
+        }
+
         // Prefer real node.exe binaries over shim wrappers so we avoid extra conhost/mise processes.
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
@@ -707,7 +714,7 @@ class MainForm : Form
                 _lastBackendOnline = true;
                 return;
             }
-            string? nodeExe = ResolveNodeExecutable();
+            string? nodeExe = ResolveNodeExecutable(_rootDir);
             if (nodeExe == null)
             {
                 _lastBackendOnline = false;
@@ -775,7 +782,7 @@ class MainForm : Form
         }
         catch { }
 
-        string? nodeExe = ResolveNodeExecutable();
+        string? nodeExe = ResolveNodeExecutable(_rootDir);
         if (nodeExe == null)
         {
             _lastBackendOnline = false;

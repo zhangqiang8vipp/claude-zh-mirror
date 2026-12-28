@@ -1,0 +1,128 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Claude ZH"
+           Manufacturer="Claude ZH"
+           Version="$(var.AppVersion)"
+           UpgradeCode="E39ED3EC-75A7-4E0D-8C5B-EEEC3FDE22D4"
+           Scope="perUser"
+           Language="2052"
+           Codepage="936"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="Claude ZH 中文工作台（零依赖自包含安装包）"
+                        Manufacturer="Claude ZH"
+                        Keywords="Claude,WSL2,WSLg,Installer" />
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="系统中已安装更高版本的 Claude ZH，请先卸载后再安装此版本。" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.StageDir)\claude-zh.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/zhangqiang8vipp/claude-zh-mirror" />
+    <Property Id="ARPNOREPAIR" Value="yes" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="安装完成后立即启动 Claude ZH" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+
+    <!-- 关闭正在运行的 Claude ZH 主进程，避免升级或卸载时文件被占用 -->
+    <util:CloseApplication Id="CloseRunningClaudeZH"
+                           Target="ClaudeZH.exe"
+                           CloseMessage="yes"
+                           RebootPrompt="no"
+                           Timeout="5"
+                           Description="正在关闭正在运行的 Claude ZH…" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="ClaudeZH" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Claude ZH" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Component Id="StartMenuShortcutComp"
+               Directory="ApplicationProgramsFolder"
+               Guid="8E41A9C2-5B3D-4F18-9A67-3C8E2F4B1D01">
+      <Shortcut Id="StartMenuShortcut"
+                Name="Claude ZH"
+                Description="Claude ZH 中文工作台"
+                Target="[INSTALLFOLDER]app\ClaudeZH.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon.ico" />
+      <RemoveFolder Id="RemoveAppProgramsFolder"
+                    Directory="ApplicationProgramsFolder"
+                    On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\ClaudeZH"
+                     Name="StartMenuShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcutComp"
+               Directory="DesktopFolder"
+               Guid="A17C5E84-2D90-4B6F-8E31-7F4A9C2D6E02">
+      <Shortcut Id="DesktopShortcut"
+                Name="Claude ZH"
+                Description="Claude ZH 中文工作台"
+                Target="[INSTALLFOLDER]app\ClaudeZH.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon.ico" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\ClaudeZH"
+                     Name="DesktopShortcut"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <Component Id="InstallDirRegistryComp"
+               Directory="INSTALLFOLDER"
+               Guid="C92B4F16-7E3A-4D58-B209-4A6D8E1F3C03">
+      <RemoveFolder Id="RemoveInstallFolder"
+                    Directory="INSTALLFOLDER"
+                    On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\ClaudeZH"
+                     Name="InstallDir"
+                     Type="string"
+                     Value="[INSTALLFOLDER]"
+                     KeyPath="yes" />
+    </Component>
+
+    <!-- 仅打包程序与运行时文件，绝不覆盖或删除用户的 config.json / v2-data / webview2-data / session-cache.db -->
+    <Feature Id="ProductFeature" Title="Claude ZH" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(var.StageDir)\**" />
+      <ComponentRef Id="StartMenuShortcutComp" />
+      <ComponentRef Id="DesktopShortcutComp" />
+      <ComponentRef Id="InstallDirRegistryComp" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_InstallDir" />
+
+    <CustomAction Id="LaunchClaudeZH"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]app\ClaudeZH.exe&quot;"
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+
+    <UI>
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchClaudeZH"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

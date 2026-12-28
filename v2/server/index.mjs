@@ -42,7 +42,7 @@ import {
 } from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.6'
+const V2_VERSION = '2.0.7'
 // Restrict browser fetches, frames, images, fonts, and sockets to loopback origins only so nothing leaks off Windows.
 const LOOPBACK_CSP = [
   "default-src 'self' data: blob:",
@@ -3357,7 +3357,21 @@ export async function createWorkbenchServer({
   }
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+function canonicalEntryPath(p) {
+  const resolved = path.resolve(p)
+  let real = resolved
+  try {
+    real = fs.realpathSync(resolved)
+  } catch {
+    // Keep resolved path when realpath is unavailable
+  }
+  return process.platform === 'win32' ? real.toLowerCase() : real
+}
+
+// Resolve symlinks/junctions and drive-letter casing so direct launches under redirected AppData still start.
+const isMain =
+  Boolean(process.argv[1]) &&
+  canonicalEntryPath(process.argv[1]) === canonicalEntryPath(fileURLToPath(import.meta.url))
 if (isMain) {
   const app = await createWorkbenchServer()
   await app.start()

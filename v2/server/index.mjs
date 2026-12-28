@@ -2066,6 +2066,36 @@ export async function createWorkbenchServer({
       }
       return sendJson(res, 200, result)
     }
+    if (pathname === '/api/desktop/gps' && method === 'GET') {
+      const result = await desktopImpl.getGpsStatus?.()
+      if (!result) return sendJson(res, 502, { ok: false, active: false, error: 'GPS status unavailable' })
+      return sendJson(res, result.ok === false ? 502 : 200, result)
+    }
+    if (pathname === '/api/desktop/gps' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const action = body.action === 'start' || body.action === 'stop' ? body.action : ''
+      if (!action) return sendJson(res, 400, { ok: false, error: 'action must be start or stop' })
+      const result = await desktopImpl.controlGps?.(action)
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, active: false, error: result?.error || '切换 GPS 模拟失败' })
+      }
+      return sendJson(res, 200, result)
+    }
+    if (pathname === '/api/desktop/gps/config' && method === 'POST') {
+      const body = await readJsonBody(req)
+      const result = await desktopImpl.saveGpsConfig?.(body)
+      if (!result || result.ok === false) {
+        return sendJson(res, 400, { ok: false, error: result?.error || '保存 GPS 配置失败' })
+      }
+      return sendJson(res, 200, result)
+    }
+    if (pathname === '/api/desktop/gps/detect-ip' && method === 'POST') {
+      const result = await desktopImpl.detectGpsFromIp?.()
+      if (!result || result.ok === false) {
+        return sendJson(res, 502, { ok: false, error: result?.error || '按出口 IP 查询失败' })
+      }
+      return sendJson(res, 200, result)
+    }
     if (pathname === '/api/desktop/services' && method === 'POST') {
       const body = await readJsonBody(req)
       const action = body.action === 'start' ? 'start' : 'stop'
@@ -2142,6 +2172,18 @@ export async function createWorkbenchServer({
     }
     if (pathname === '/api/desktop/send' && method === 'POST') {
       const body = await readJsonBody(req)
+      if (body?.mode === 'wsl-type' || body?.target === 'wslg') {
+        const result = await desktopImpl.coreProxy('/api/send', {
+          method: 'POST',
+          body: {
+            ...body,
+            mode: body?.mode === 'clipboard' ? 'clipboard' : 'wsl-type',
+            autoCopy: false,
+          },
+          timeoutMs: 180_000,
+        })
+        return sendJson(res, result.status, result.data)
+      }
       const result = await desktopImpl.proxy('/api/send', { method: 'POST', body, timeoutMs: 180_000 })
       return sendJson(res, result.status, result.data)
     }

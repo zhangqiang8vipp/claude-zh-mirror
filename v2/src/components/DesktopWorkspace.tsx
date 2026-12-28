@@ -548,6 +548,7 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
     const onMessage = (event: { data: unknown }) => {
       const payload = event.data as {
         type?: string
+        source?: string
         screenPoppedOut?: boolean
         topmost?: boolean
         hotkey?: string
@@ -559,9 +560,19 @@ export function DesktopRuntimeBridge({ forceActive = false }: { forceActive?: bo
       } else if (payload.type === 'screen-topmost' && typeof payload.topmost === 'boolean') {
         setScreenTopmost(payload.topmost)
       } else if (payload.type === 'quick-composer-toggle') {
-        if (document.body.dataset.hotkeyRecording !== '1') toggleQuickComposer()
+        if (document.body.dataset.hotkeyRecording !== '1') {
+          const fromNative = payload.source === 'wslg-native'
+          useDesktop.getState().setQuickComposerSource(fromNative ? 'wslg-native' : 'default')
+          if (fromNative) useDesktop.getState().setWslgNativeActive(true)
+          toggleQuickComposer()
+        }
       } else if (payload.type === 'quick-composer-open') {
-        if (document.body.dataset.hotkeyRecording !== '1') setQuickComposerOpen(true)
+        if (document.body.dataset.hotkeyRecording !== '1') {
+          const fromNative = payload.source === 'wslg-native'
+          useDesktop.getState().setQuickComposerSource(fromNative ? 'wslg-native' : 'default')
+          if (fromNative) useDesktop.getState().setWslgNativeActive(true)
+          setQuickComposerOpen(true)
+        }
       } else if (payload.type === 'quick-hotkey-status' && typeof payload.hotkey === 'string') {
         setQuickComposerHotkeyStatus(
           payload.hotkey,

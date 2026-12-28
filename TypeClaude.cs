@@ -9,15 +9,24 @@ class TypeClaude
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] static extern short VkKeyScan(char ch);
     [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    const uint GA_ROOT = 2;
 
     const int SW_RESTORE = 9;
     const uint INPUT_KEYBOARD = 1;
@@ -47,30 +56,85 @@ class TypeClaude
     [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 
+    static string StripWslgDistroSuffix(string title)
+    {
+        string trimmed = (title ?? "").Trim();
+        int idx = trimmed.LastIndexOf(" (", StringComparison.Ordinal);
+        if (idx > 0 && trimmed.EndsWith(")", StringComparison.Ordinal))
+        {
+            return trimmed.Substring(0, idx).Trim();
+        }
+        return trimmed;
+    }
+
+    static bool IsWslgClaudeWindow(IntPtr hWnd)
+    {
+        var cls = new StringBuilder(128);
+        GetClassName(hWnd, cls, cls.Capacity);
+        if (!string.Equals(cls.ToString(), "RAIL_WINDOW", StringComparison.OrdinalIgnoreCase)) return false;
+
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        if (pid == 0) return false;
+        try
+        {
+            string proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+            if (!string.Equals(proc, "msrdc", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        catch { return false; }
+
+        var sb = new StringBuilder(256);
+        GetWindowText(hWnd, sb, sb.Capacity);
+        string raw = sb.ToString();
+        if (string.IsNullOrEmpty(raw)) return false;
+        if (raw.IndexOf("Google Chrome", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("Chromium", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("Microsoft Edge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("Firefox", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("Brave", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("中文镜像", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            raw.IndexOf("Claude ZH", StringComparison.OrdinalIgnoreCase) >= 0)
+            return false;
+
+        string core = StripWslgDistroSuffix(raw);
+        return string.Equals(core, "Claude", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude - ", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude \u2014 ", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude \u2013 ", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" - Claude", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" \u2014 Claude", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" \u2013 Claude", StringComparison.OrdinalIgnoreCase);
+    }
+
     static IntPtr FindClaudeWindow()
     {
+        IntPtr wslg = IntPtr.Zero;
         IntPtr exact = IntPtr.Zero;
-        IntPtr partial = IntPtr.Zero;
         EnumWindows((hWnd, lParam) =>
         {
             if (!IsWindowVisible(hWnd)) return true;
+            if (IsWslgClaudeWindow(hWnd))
+            {
+                wslg = hWnd;
+                return false;
+            }
             var sb = new StringBuilder(256);
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = sb.ToString();
             if (string.IsNullOrEmpty(title)) return true;
-            if (title.Contains("中文镜像") || title == "Claude ZH") return true;
+            if (title.Contains("中文镜像") || title == "Claude ZH" ||
+                title.IndexOf("Google Chrome", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Chromium", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Microsoft Edge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Firefox", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
             if (title == "Claude" || title.StartsWith("Claude - ") || title.EndsWith(" - Claude"))
             {
                 exact = hWnd;
-                return false;
-            }
-            if (partial == IntPtr.Zero && title.IndexOf("Claude", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                partial = hWnd;
             }
             return true;
         }, IntPtr.Zero);
-        return exact != IntPtr.Zero ? exact : partial;
+        return wslg != IntPtr.Zero ? wslg : exact;
     }
 
     static void SendChar(char c)
@@ -145,33 +209,109 @@ class TypeClaude
         return Math.Max(11, ms);
     }
 
+    static bool IsTargetForeground(IntPtr target)
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        if (fg == target) return true;
+        IntPtr root = GetAncestor(fg, GA_ROOT);
+        return root == target;
+    }
+
+    static bool ForceForeground(IntPtr target)
+    {
+        if (IsIconic(target)) ShowWindow(target, SW_RESTORE);
+        if (IsTargetForeground(target)) return true;
+
+        uint myThread = GetCurrentThreadId();
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            IntPtr fg = GetForegroundWindow();
+            uint fgPid;
+            uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+            uint tgtPid;
+            uint tgtThread = GetWindowThreadProcessId(target, out tgtPid);
+
+            bool attachedFg = false;
+            bool attachedTgt = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != myThread)
+                    attachedFg = AttachThreadInput(myThread, fgThread, true);
+                if (tgtThread != 0 && tgtThread != myThread && tgtThread != fgThread)
+                    attachedTgt = AttachThreadInput(myThread, tgtThread, true);
+
+                // Avoid synthesizing Alt unless normal thread-attached activation failed twice,
+                // because Alt can open menu bars in Chrome/Electron/WSLg apps.
+                if (attempt == 2)
+                {
+                    keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                    keybd_event(0x12, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                }
+                BringWindowToTop(target);
+                SetForegroundWindow(target);
+            }
+            finally
+            {
+                if (attachedTgt) AttachThreadInput(myThread, tgtThread, false);
+                if (attachedFg) AttachThreadInput(myThread, fgThread, false);
+            }
+
+            Thread.Sleep(120 + attempt * 90);
+            if (IsTargetForeground(target)) return true;
+        }
+        return false;
+    }
+
+    static string DescribeWindow(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return "0x0";
+        var sb = new StringBuilder(128);
+        GetWindowText(hWnd, sb, sb.Capacity);
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        string proc = "";
+        if (pid > 0)
+        {
+            try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+        }
+        return string.Format("0x{0:X}({1}):[{2}]", hWnd.ToInt64(), proc, sb.ToString());
+    }
+
     static int Main(string[] args)
     {
         if (args.Length < 1)
         {
-            Console.Error.WriteLine("Usage: type-claude.exe <base64_utf8> [delayMs] [autoSend:0|1]");
+            Console.Error.WriteLine("Usage: type-claude.exe <base64_utf8> [delayMs] [autoSend:0|1] [targetHwnd]");
             return 1;
         }
 
         string text = Encoding.UTF8.GetString(Convert.FromBase64String(args[0]));
         int baseDelay = args.Length >= 2 ? int.Parse(args[1]) : 42;
         bool autoSend = args.Length >= 3 ? args[2] == "1" : true;
-
-        IntPtr hwnd = FindClaudeWindow();
+        IntPtr hwnd = IntPtr.Zero;
+        if (args.Length >= 4)
+        {
+            long rawHwnd;
+            if (long.TryParse(args[3], out rawHwnd) && rawHwnd != 0)
+            {
+                var candidate = new IntPtr(rawHwnd);
+                if (IsWindow(candidate) && IsWindowVisible(candidate))
+                    hwnd = candidate;
+            }
+        }
+        if (hwnd == IntPtr.Zero)
+            hwnd = FindClaudeWindow();
         if (hwnd == IntPtr.Zero)
         {
             Console.Error.WriteLine("NO_CLAUDE_WINDOW");
             return 2;
         }
 
-        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        keybd_event(0x12, 0, 0, UIntPtr.Zero);
-        keybd_event(0x12, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-        SetForegroundWindow(hwnd);
-        Thread.Sleep(220);
-        if (GetForegroundWindow() != hwnd)
+        if (!ForceForeground(hwnd))
         {
-            Console.Error.WriteLine("CLAUDE_NOT_FOREGROUND");
+            IntPtr fg = GetForegroundWindow();
+            Console.Error.WriteLine("CLAUDE_NOT_FOREGROUND target=" + DescribeWindow(hwnd) + " fg=" + DescribeWindow(fg));
             return 3;
         }
 

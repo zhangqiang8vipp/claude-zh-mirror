@@ -1,26 +1,30 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AppWindow, Bug, Globe, Monitor, ShieldCheck, TerminalSquare, X } from 'lucide-react'
+import { AppWindow, Bug, Globe, MapPin, Monitor, Pencil, ShieldCheck, TerminalSquare, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '../lib/api'
 import {
   closeWslChromeWindow,
   controlDesktopWindow,
+  getGpsStatus,
   getWslgViewerStatus,
   openWslChromeWindow,
   openWslTerminalWindow,
   setDesktopServices,
+  setGpsSimulation,
   setWslgNative,
   setWslgViewer,
+  type GpsStatus,
 } from '../lib/desktop'
 import { cn } from '../lib/utils'
 import { useDesktop, DESKTOP_ENABLED_KEY } from '../store/useDesktop'
 import { useWorkbench } from '../store/useWorkbench'
 import { readBoolPref, writeBoolPref } from '../lib/ui-prefs'
 import { confirmAction } from './ui/ConfirmDialog'
+import { GpsConfigDialog } from './GpsConfigDialog'
 import { Switch } from './ui/Switch'
 import { Tooltip } from './ui/Tooltip'
 
-type RuntimeAction = 'wsl' | 'desktop' | 'power' | 'wslg' | 'term' | 'normal' | 'cdp' | 'checks' | 'close' | null
+type RuntimeAction = 'wsl' | 'desktop' | 'power' | 'wslg' | 'term' | 'normal' | 'cdp' | 'checks' | 'close' | 'gps' | null
 type DesktopLaunchMode = 'x99' | 'native'
 const DESKTOP_MODE_KEY = 'claude-zh:desktop-launch-mode'
 let desktopAutoStartAttempted = false
@@ -58,6 +62,8 @@ export function SidebarRuntimeCard() {
   const [vncActive, setVncActive] = useState<boolean>(false)
   const [desktopMode, setDesktopMode] = useState<'native' | 'x99' | 'none'>('none')
   const [selectedMode, setSelectedMode] = useState<DesktopLaunchMode>(readLaunchModePref)
+  const [gpsStatus, setGpsStatus] = useState<GpsStatus | null>(null)
+  const [gpsDialogOpen, setGpsDialogOpen] = useState(false)
   const [busy, setBusy] = useState<RuntimeAction>(null)
 
   const applyWslgStatus = useCallback((data?: Awaited<ReturnType<typeof getWslgViewerStatus>> | null) => {
@@ -67,6 +73,7 @@ export function SidebarRuntimeCard() {
     const nextMode = data.desktopMode || (nextNative ? 'native' : nextX99 ? 'x99' : 'none')
     setWslgActive(Boolean(data.active))
     setWslgNativeActive(nextNative)
+    useDesktop.getState().setWslgNativeActive(nextNative)
     setVncActive(Boolean(data.vncActive))
     setDesktopMode(nextMode)
     if (nextMode === 'native' || nextMode === 'x99') {
@@ -85,6 +92,16 @@ export function SidebarRuntimeCard() {
     }
   }, [applyWslgStatus])
 
+  const refreshGpsStatus = useCallback(async () => {
+    try {
+      const data = await getGpsStatus()
+      if (data?.ok) setGpsStatus(data)
+      return data
+    } catch {
+      return null
+    }
+  }, [])
+
   const refreshWslStatus = useCallback(async () => {
     try {
       const data = await api.wslStatus()
@@ -102,6 +119,7 @@ export function SidebarRuntimeCard() {
 
   useEffect(() => {
     void refreshWslStatus()
+    void refreshGpsStatus()
     void (async () => {
       const [status, wslg] = await Promise.all([refreshBridgeStatus(), refreshWslgStatus()])
       const isLive = status.ready && (status.vncOk || status.sseOk || status.controlOk)
@@ -151,6 +169,7 @@ export function SidebarRuntimeCard() {
       void refreshBridgeStatus()
       void refreshWslStatus()
       void refreshWslgStatus()
+      void refreshGpsStatus()
     }
     const bridgeTimer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
@@ -170,6 +189,7 @@ export function SidebarRuntimeCard() {
       if (document.visibilityState !== 'hidden') {
         void refreshWslStatus()
         void refreshWslgStatus()
+        void refreshGpsStatus()
       }
     }, 30_000)
     window.addEventListener('focus', onFocusOrVisible)
@@ -181,7 +201,7 @@ export function SidebarRuntimeCard() {
       window.removeEventListener('focus', onFocusOrVisible)
       document.removeEventListener('visibilitychange', onFocusOrVisible)
     }
-  }, [refreshBridgeStatus, refreshWslStatus, refreshWslgStatus])
+  }, [refreshBridgeStatus, refreshWslStatus, refreshWslgStatus, refreshGpsStatus])
 
   async function toggleWsl() {
     if (busy) return
@@ -222,8 +242,10 @@ export function SidebarRuntimeCard() {
         setPowered(false)
         setWslgActive(false)
         setWslgNativeActive(false)
+        useDesktop.getState().setWslgNativeActive(false)
         setVncActive(false)
         setDesktopMode('none')
+        setGpsStatus((prev) => (prev ? { ...prev, active: false, guardActive: false, geoclueActive: false, attachedPages: 0, port: null } : prev))
         toast.success(`WSL ${res.status.distro} 已停止，内存已释放`)
       } else {
         toast.success(`WSL ${res.status.distro} 已启动`)
@@ -256,6 +278,7 @@ export function SidebarRuntimeCard() {
     }))
     setPowered(Boolean(status?.vncOk || status?.sseOk || status?.controlOk))
     setWslgNativeActive(false)
+    useDesktop.getState().setWslgNativeActive(false)
     setDesktopMode('x99')
     setVncActive(Boolean(status?.vncOk))
     setSelectedMode('x99')
@@ -478,6 +501,30 @@ export function SidebarRuntimeCard() {
     }
   }
 
+  async function toggleGps() {
+    if (busy) return
+    const nextOn = !gpsStatus?.active
+    setBusy('gps')
+    try {
+      const res = await setGpsSimulation(nextOn ? 'start' : 'stop')
+      setGpsStatus(res)
+      if (nextOn) {
+        const coord = Number.isFinite(res.latitude) && Number.isFinite(res.longitude)
+          ? `${res.latitude?.toFixed(5)}, ${res.longitude?.toFixed(5)}`
+          : 'NY 10004'
+        const acc = res.accuracy ? ` · ±${res.accuracy}m` : ''
+        toast.success(`已开启 GPS 模拟（${coord}${acc} · 仅作用于调试浏览器与 geoclue）`)
+      } else {
+        toast.success('已关闭 GPS 模拟并清理位置覆写')
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : nextOn ? '开启 GPS 模拟失败' : '关闭 GPS 模拟失败')
+      void refreshGpsStatus()
+    } finally {
+      setBusy(null)
+    }
+  }
+
   async function closeBrowser() {
     if (busy) return
     setBusy('close')
@@ -689,6 +736,70 @@ export function SidebarRuntimeCard() {
           </Tooltip>
         </div>
       </div>
+
+      <div className="runtime-browser-block">
+        <div className="runtime-switch-row">
+          <span
+            className={cn(
+              'runtime-dot',
+              busy === 'gps'
+                ? 'is-warn'
+                : gpsStatus?.active
+                  ? (gpsStatus.attachedPages > 0 ? 'is-ok' : 'is-warn')
+                  : 'is-down',
+            )}
+          />
+          <div className="runtime-switch-copy">
+            <span className="runtime-label inline-flex items-center gap-1">
+              <MapPin size={11} className="opacity-70" />
+              GPS 模拟
+            </span>
+            <span className="runtime-sub">
+              {busy === 'gps'
+                ? (gpsStatus?.active ? '关闭中…' : '开启中…')
+                : gpsStatus?.active
+                  ? (gpsStatus.attachedPages > 0
+                    ? `NY 10004 · 已注入 ${gpsStatus.attachedPages} 页`
+                    : '已开 · 等调试浏览器')
+                  : '已关闭 · 默认不用'}
+            </span>
+          </div>
+          <Tooltip content="配置 GPS 住宅位置与精度（支持按出口 IP 自动填充）">
+            <button
+              type="button"
+              className="mini-icon-btn runtime-gps-edit-btn"
+              aria-label="配置 GPS 位置"
+              disabled={busy !== null}
+              onClick={() => setGpsDialogOpen(true)}
+            >
+              <Pencil size={11} />
+            </button>
+          </Tooltip>
+          <Tooltip
+            content={
+              gpsStatus?.active
+                ? `${gpsStatus.name || 'Millennium Tower Residences'}（${gpsStatus.address || '30 West Street, NY 10004'}）· 坐标 ${gpsStatus.latitude?.toFixed(5) ?? '40.70615'}, ${gpsStatus.longitude?.toFixed(5) ?? '-74.01687'}${gpsStatus.accuracy ? ` · ±${gpsStatus.accuracy}m` : ''} · geoclue=${gpsStatus.geoclueActive ? '开' : '关'}；点击关闭并清理覆写`
+                : '默认关闭。开启后启动 geoclue 静态住宅坐标并监听「调试」浏览器（9333/19333），以 ±15m 抖动 / 60~140m 精度在引擎层注入，不装插件、不改纯净浏览器。'
+            }
+          >
+            <span className="inline-flex shrink-0">
+              <Switch
+                checked={Boolean(gpsStatus?.active)}
+                aria-label="开关 GPS 模拟"
+                disabled={busy !== null}
+                onCheckedChange={() => void toggleGps()}
+              />
+            </span>
+          </Tooltip>
+        </div>
+      </div>
+
+      <GpsConfigDialog
+        open={gpsDialogOpen}
+        status={gpsStatus}
+        onClose={() => setGpsDialogOpen(false)}
+        onSaved={(next) => setGpsStatus(next)}
+      />
 
       <div className="runtime-status-row">
         <span className="runtime-status-item">

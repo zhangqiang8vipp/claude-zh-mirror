@@ -167,6 +167,12 @@ class MainForm : Form
     static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
     static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")]
@@ -219,6 +225,7 @@ class MainForm : Form
     private CoreWebView2Environment? _webviewEnv;
     private XingyuViewerForm? _viewer;
     private ScreenWindowForm? _screenWindow;
+    private QuickComposerForm? _quickComposerForm;
     private ClipboardSyncBridge? _clipboardBridge;
     private bool _openViewerAfterInit;
     private readonly bool _useV2;
@@ -307,6 +314,8 @@ class MainForm : Form
             SetScopedHotkey(false);
             try { _clipboardBridge?.Dispose(); } catch { }
             _clipboardBridge = null;
+            try { _quickComposerForm?.DisposeOverlay(); } catch { }
+            _quickComposerForm = null;
             try { _screenWindow?.DisposeScreenWindow(); } catch { }
             _screenWindow = null;
             try { _viewer?.DisposeViewer(); } catch { }
@@ -352,6 +361,7 @@ class MainForm : Form
         var palette = WindowThemeChrome.GetPalette(dark);
         WindowThemeChrome.ApplyWindowChrome(this, dark);
         try { _webView.DefaultBackgroundColor = palette.Caption; } catch { }
+        try { _quickComposerForm?.ApplyTheme(dark, notifyWeb: true); } catch { }
     }
 
     private void ShowTrayMenu()
@@ -750,18 +760,99 @@ class MainForm : Form
         return root != IntPtr.Zero ? root : fg;
     }
 
-    private bool IsOurWindowForeground(out bool isScreenWindow)
+    private enum WslgWindowKind { None, Claude, Browser }
+
+    private static WslgWindowKind ClassifyWslgWindow(IntPtr root, out string title)
+    {
+        title = "";
+        if (root == IntPtr.Zero) return WslgWindowKind.None;
+        var cls = new StringBuilder(128);
+        GetClassName(root, cls, cls.Capacity);
+        if (!string.Equals(cls.ToString(), "RAIL_WINDOW", StringComparison.OrdinalIgnoreCase)) return WslgWindowKind.None;
+
+        GetWindowThreadProcessId(root, out uint pid);
+        if (pid == 0) return WslgWindowKind.None;
+        try
+        {
+            string proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+            if (!string.Equals(proc, "msrdc", StringComparison.OrdinalIgnoreCase)) return WslgWindowKind.None;
+        }
+        catch { return WslgWindowKind.None; }
+
+        var sb = new StringBuilder(256);
+        GetWindowText(root, sb, sb.Capacity);
+        string raw = sb.ToString();
+        title = raw;
+        if (string.IsNullOrEmpty(raw)) return WslgWindowKind.None;
+        if (raw.Contains("中文镜像", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("Claude ZH", StringComparison.OrdinalIgnoreCase))
+            return WslgWindowKind.None;
+        if (raw.Contains("Google Chrome", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("Chromium", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("Microsoft Edge", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("Firefox", StringComparison.OrdinalIgnoreCase)
+            || raw.Contains("Brave", StringComparison.OrdinalIgnoreCase))
+            return WslgWindowKind.Browser;
+
+        string core = raw.Trim();
+        int idx = core.LastIndexOf(" (", StringComparison.Ordinal);
+        if (idx > 0 && core.EndsWith(")", StringComparison.Ordinal))
+            core = core[..idx].Trim();
+        if (string.Equals(core, "Claude", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude - ", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude \u2014 ", StringComparison.OrdinalIgnoreCase)
+            || core.StartsWith("Claude \u2013 ", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" - Claude", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" \u2014 Claude", StringComparison.OrdinalIgnoreCase)
+            || core.EndsWith(" \u2013 Claude", StringComparison.OrdinalIgnoreCase))
+            return WslgWindowKind.Claude;
+        return WslgWindowKind.None;
+    }
+
+    private bool IsOurWindowForeground(out bool isScreenWindow, out WslgWindowKind wslgKind, out IntPtr fgRoot, out string fgTitle)
     {
         isScreenWindow = false;
+        wslgKind = WslgWindowKind.None;
+        fgRoot = IntPtr.Zero;
+        fgTitle = "";
         if (!IsHandleCreated || IsDisposed) return false;
         IntPtr root = GetRootForegroundWindow();
         if (root == IntPtr.Zero) return false;
+        fgRoot = root;
+        if (_quickComposerForm != null && !_quickComposerForm.IsDisposed && _quickComposerForm.OverlayVisible && root == _quickComposerForm.Handle)
+            return true;
         if (_screenWindow != null && !_screenWindow.IsDisposed && _screenWindow.ScreenVisible && _screenWindow.WindowState != FormWindowState.Minimized && root == _screenWindow.Handle)
         {
             isScreenWindow = true;
             return true;
         }
-        return Visible && WindowState != FormWindowState.Minimized && root == Handle;
+        if (Visible && WindowState != FormWindowState.Minimized && root == Handle)
+            return true;
+        var kind = ClassifyWslgWindow(root, out fgTitle);
+        if (kind != WslgWindowKind.None)
+        {
+            wslgKind = kind;
+            return true;
+        }
+        return false;
+    }
+
+    private void EnsureQuickComposerForm()
+    {
+        if (_webviewEnv == null || (_quickComposerForm != null && !_quickComposerForm.IsDisposed)) return;
+        _quickComposerForm = new QuickComposerForm(
+            _webviewEnv,
+            _rootDir,
+            _appPort,
+            _isDark,
+            () => _quickHotkeySpec,
+            (type, val) =>
+            {
+                if (type == "set-quick-hotkey") { ApplyQuickHotkey(val, persist: true); NotifyQuickHotkeyStatus(); }
+                else if (type == "get-quick-hotkey") NotifyQuickHotkeyStatus();
+                else if (type == "hotkey-recording") SetHotkeyRecording(val == "1");
+            },
+            TryHandleQuickHotkey);
     }
 
     private void ScheduleHotkeySync()
@@ -785,7 +876,7 @@ class MainForm : Form
             return;
         }
         _hotkeyReleaseTimer.Stop();
-        SetScopedHotkey(IsOurWindowForeground(out _));
+        SetScopedHotkey(IsOurWindowForeground(out _, out _, out _, out _));
     }
 
     private void SetHotkeyRecording(bool recording)
@@ -869,6 +960,11 @@ class MainForm : Form
         try
         {
             _screenWindow?.PostHostMessageJson(json);
+        }
+        catch { }
+        try
+        {
+            _quickComposerForm?.PostHostMessageJson(json);
         }
         catch { }
     }
@@ -973,14 +1069,30 @@ class MainForm : Form
 
     private void DispatchQuickComposer()
     {
-        if (!IsOurWindowForeground(out bool isScreenWindow)) return;
+        if (!IsOurWindowForeground(out bool isScreenWindow, out WslgWindowKind wslgKind, out IntPtr fgRoot, out string fgTitle)) return;
         long now = Environment.TickCount64;
         if (now - _lastQuickDispatchTick < 220) return;
         _lastQuickDispatchTick = now;
+        if (_quickComposerForm != null && !_quickComposerForm.IsDisposed && _quickComposerForm.OverlayVisible && fgRoot == _quickComposerForm.Handle)
+        {
+            _quickComposerForm.HideOverlay(restoreFocus: true);
+            return;
+        }
         if (isScreenWindow && _screenWindow != null && !_screenWindow.IsDisposed)
         {
             _screenWindow.PostQuickComposer(openOnly: false);
             return;
+        }
+        if (wslgKind != WslgWindowKind.None)
+        {
+            // Pop a compact frameless overlay right over the WSLg window without switching back to MainForm.
+            EnsureQuickComposerForm();
+            if (_quickComposerForm != null && !_quickComposerForm.IsDisposed)
+            {
+                string source = wslgKind == WslgWindowKind.Browser ? "wslg-browser" : "wslg-native";
+                _quickComposerForm.ShowOverlay(fgRoot, source, fgTitle);
+                return;
+            }
         }
         if (!_webReady || _webView.CoreWebView2 == null) return;
         try
@@ -1204,7 +1316,7 @@ class MainForm : Form
         }
         if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_QUICK_DESKTOP)
         {
-            if (!IsOurWindowForeground(out _))
+            if (!IsOurWindowForeground(out _, out _, out _, out _))
             {
                 SetScopedHotkey(false);
                 return;

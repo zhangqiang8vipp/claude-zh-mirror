@@ -11361,84 +11361,306 @@ body.is-resizing-panels iframe {
     transform: translateY(0) scale(1);
   }
 }
-.quick-composer-dialog {
-  width: min(620px, 100%);
+.quick-composer-portal-pos {
+  width: min(600px, 100%);
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px 10px;
-  border-radius: 18px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg);
-  box-shadow: 0 22px 64px rgba(32, 24, 16, 0.24);
-  animation: quick-composer-rise 160ms ease-out;
-}
-@media (prefers-reduced-motion: reduce) {
-  .quick-composer-dialog {
-    animation: none;
-  }
-}
-.dark .quick-composer-dialog {
-  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.62);
-}
-.quick-composer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 2px;
-}
-.quick-composer-head-left,
-.quick-composer-head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-.quick-composer-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-}
-.quick-composer-mode {
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
-.quick-composer-kbd {
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  white-space: nowrap;
+  justify-content: center;
 }
 .quick-composer-error {
   margin: 0;
 }
-.quick-composer-card {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border-strong));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+html.is-quick-overlay,
+html.is-quick-overlay body,
+html.is-quick-overlay #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface);
 }
-.quick-composer-card textarea {
-  min-height: 56px;
-}
-.quick-composer-hint {
+.quick-overlay-root {
+  width: 100%;
+  min-height: 100%;
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  background: var(--surface);
+}
+/* Match Windows 11 DWMWCP_ROUND (8px) so the single card sits flush with zero nested frame. */
+.composer.quick-composer-card.is-standalone-card {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 13px 14px 11px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: none;
+  cursor: grab;
+  user-select: none;
+}
+.composer.quick-composer-card.is-standalone-card.is-portal-card {
+  border-radius: 12px;
+  box-shadow: 0 22px 64px rgba(32, 24, 16, 0.24), 0 2px 8px rgba(32, 24, 16, 0.08);
+  animation: quick-composer-rise 150ms ease-out;
+}
+.dark .composer.quick-composer-card.is-standalone-card.is-portal-card {
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.62);
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer.quick-composer-card.is-standalone-card.is-portal-card {
+    animation: none;
+  }
+}
+.composer.quick-composer-card.is-standalone-card.is-dragging,
+.composer.quick-composer-card.is-standalone-card.is-dragging * {
+  cursor: grabbing !important;
+}
+.composer.quick-composer-card.is-standalone-card textarea {
+  cursor: text;
+  user-select: text;
+}
+.composer.quick-composer-card.is-standalone-card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border-strong));
+  box-shadow: none;
+}
+.composer.quick-composer-card.is-standalone-card textarea {
+  min-height: 44px;
+  padding: 0 2px 8px;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.quick-composer-error.is-inline {
+  margin: 0 0 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+.quick-target-pill {
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 5px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.quick-target-pill.is-drag-handle {
+  cursor: grab;
+}
+.quick-drag-grip {
+  color: var(--text-muted);
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+.quick-target-pill.is-drag-handle:hover .quick-drag-grip {
+  opacity: 1;
+  color: var(--text-soft);
+}
+.quick-target-pill .runtime-dot {
+  width: 6px;
+  height: 6px;
+}
+.quick-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.quick-copied-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--green);
+  white-space: nowrap;
+}
+.send-btn.is-copied {
+  background: var(--green);
+  color: #fff;
+  border-color: transparent;
+}
+.quick-action-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.quick-action-segmented button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.quick-action-segmented button:hover:not(:disabled):not(.is-active) {
+  color: var(--text);
+  background: var(--hover);
+}
+.quick-action-segmented button.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+.quick-action-segmented button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ===== GPS Config Editor Dialog ===== */
+.runtime-gps-edit-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.runtime-gps-edit-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--hover);
+}
+.settings-modal.gps-config-modal {
+  width: min(468px, 94vw);
+  padding: 0;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.gps-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding: 0 4px;
+  padding: 15px 16px 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.gps-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.gps-modal-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.gps-modal-title-wrap h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.25;
+}
+.gps-modal-title-wrap p {
+  margin: 2px 0 0;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
+}
+.gps-modal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 18px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+.gps-modal-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+.gps-modal-error {
+  margin: 12px 18px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+}
+.gps-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px 18px;
+}
+.gps-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.gps-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+.gps-field input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.gps-field input.is-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.gps-field input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.gps-modal-note {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.gps-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px 13px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.gps-modal-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ===== Hotkey Recorder Row in Settings ===== */

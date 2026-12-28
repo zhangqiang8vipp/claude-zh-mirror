@@ -30,6 +30,17 @@ const SEND_MODE_KEY = 'claude-zh-desktop-send-mode'
 const A11Y_ENABLED_KEY = 'claude-zh-desktop-a11y-enabled'
 const SCREEN_OPEN_KEY = 'claude-zh-desktop-screen-open'
 const DESKTOP_DRAFT_KEY = 'claude-zh-desktop-draft'
+const QUICK_ACTION_KEY = 'claude-zh:quick-composer-action'
+export type QuickComposerSource = 'default' | 'wslg-native' | 'wslg-browser'
+export type QuickComposerAction = 'send' | 'clipboard'
+
+function readQuickActionPref(): QuickComposerAction {
+  try {
+    return window.localStorage.getItem(QUICK_ACTION_KEY) === 'clipboard' ? 'clipboard' : 'send'
+  } catch {
+    return 'send'
+  }
+}
 export const DESKTOP_ENABLED_KEY = 'claude-zh-desktop-enabled'
 export const GRAB_MODE_LAST_KEY = 'claude-zh-desktop-grab-mode-last'
 
@@ -163,6 +174,11 @@ interface DesktopState {
   screenPoppedOut: boolean
   screenTopmost: boolean
   quickComposerOpen: boolean
+  quickComposerSource: QuickComposerSource
+  quickComposerTargetHwnd: string | null
+  quickComposerTargetTitle: string
+  quickComposerAction: QuickComposerAction
+  wslgNativeActive: boolean
   quickComposerHotkey: string
   quickComposerHotkeyRegistered: boolean | null
   screenScale: DesktopScreenScale
@@ -198,12 +214,17 @@ interface DesktopState {
   reloadMessages: (force?: boolean) => Promise<void>
   newChat: () => Promise<void>
   sendMessage: (text: string) => Promise<boolean>
+  sendNativeMessage: (text: string, opts?: { action?: QuickComposerAction; targetHwnd?: string | null; silent?: boolean }) => Promise<boolean>
   clearSendError: () => void
   setScreenOpen: (open: boolean) => void
   setScreenExpanded: (expanded: boolean) => void
   setScreenPoppedOut: (open: boolean) => void
   setScreenTopmost: (topmost: boolean) => void
   setQuickComposerOpen: (open: boolean) => void
+  setQuickComposerSource: (source: QuickComposerSource) => void
+  setQuickComposerTarget: (target: { source: QuickComposerSource; targetHwnd?: string | null; targetTitle?: string }) => void
+  setQuickComposerAction: (action: QuickComposerAction) => void
+  setWslgNativeActive: (active: boolean) => void
   toggleQuickComposer: () => void
   setQuickComposerHotkey: (hotkey: string) => string
   setQuickComposerHotkeyStatus: (hotkey: string, registered: boolean | null) => void
@@ -475,6 +496,11 @@ export const useDesktop = create<DesktopState>((set, get) => {
     screenPoppedOut: false,
     screenTopmost: false,
     quickComposerOpen: false,
+    quickComposerSource: 'default',
+    quickComposerTargetHwnd: null,
+    quickComposerTargetTitle: '',
+    quickComposerAction: readQuickActionPref(),
+    wslgNativeActive: false,
     quickComposerHotkey: readQuickHotkeyPref(),
     quickComposerHotkeyRegistered: null,
     screenScale: initialScale(),
@@ -1363,9 +1389,65 @@ export const useDesktop = create<DesktopState>((set, get) => {
         screenExpanded: open ? false : state.screenExpanded,
       })),
 
+    sendNativeMessage: async (text, opts) => {
+      const content = text.trim()
+      if (!content || get().sending) return false
+      const { typeSpeed } = get()
+      const action: QuickComposerAction = opts?.action || get().quickComposerAction
+      const targetHwnd = opts?.targetHwnd ?? get().quickComposerTargetHwnd
+      const isClipboard = action === 'clipboard'
+      writeStringPref(DESKTOP_DRAFT_KEY, null)
+      set({ draft: '', sending: true, sendError: null })
+      try {
+        const data = await desktopRequest<{ ok?: boolean; error?: string; enText?: string }>(
+          '/api/desktop/send',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              text: content,
+              mode: isClipboard ? 'clipboard' : 'wsl-type',
+              target: 'wslg',
+              targetHwnd: isClipboard ? '' : targetHwnd || '',
+              speed: typeSpeed,
+              autoSend: !isClipboard,
+              autoCopy: false,
+            }),
+          },
+          180_000,
+        )
+        if (!data || data.ok === false) {
+          throw new Error(data?.error || (isClipboard ? '翻译并复制英文失败' : '输入到 WSLg 窗口失败'))
+        }
+        set({ sending: false })
+        return true
+      } catch (error) {
+        const message = error instanceof Error ? error.message : (isClipboard ? '翻译并复制英文失败' : '输入到 WSLg 窗口失败')
+        writeStringPref(DESKTOP_DRAFT_KEY, content)
+        set({ sending: false, sendError: message, draft: content })
+        if (!opts?.silent) toast.error(message)
+        return false
+      }
+    },
+
     setScreenTopmost: (topmost) => set({ screenTopmost: topmost }),
 
     setQuickComposerOpen: (open) => set({ quickComposerOpen: open }),
+
+    setQuickComposerSource: (source) => set({ quickComposerSource: source }),
+
+    setQuickComposerTarget: ({ source, targetHwnd = null, targetTitle = '' }) =>
+      set({ quickComposerSource: source, quickComposerTargetHwnd: targetHwnd, quickComposerTargetTitle: targetTitle }),
+
+    setQuickComposerAction: (action) => {
+      try {
+        window.localStorage.setItem(QUICK_ACTION_KEY, action)
+      } catch {
+        /* ignore */
+      }
+      set({ quickComposerAction: action })
+    },
+
+    setWslgNativeActive: (active) => set({ wslgNativeActive: active }),
 
     toggleQuickComposer: () => {
       const now = Date.now()

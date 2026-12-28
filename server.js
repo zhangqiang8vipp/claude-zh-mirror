@@ -4194,18 +4194,22 @@ async function typeIntoBgX99(enText, speedMode = "slow", autoSend = false) {
 }
 
 // ---------- Native C# Win32 Human-Like Typing (EnumWindows + SetForegroundWindow + Hardware keybd_event) ----------
-function typeIntoWslClaude(enText, speedMode = "slow", autoSend = false) {
+function typeIntoWslClaude(enText, speedMode = "slow", autoSend = false, targetHwnd = "") {
   return new Promise((resolve, reject) => {
     const delayMap = { slow: 65, natural: 38, fast: 20 };
     const baseDelay = String(delayMap[speedMode] || 38);
     const b64 = Buffer.from(enText, "utf8").toString("base64");
     const sendFlag = autoSend ? "1" : "0";
     const exePath = path.join(__dirname, "type-claude.exe");
+    const args = [b64, baseDelay, sendFlag];
+    if (/^\d+$/.test(String(targetHwnd || "").trim())) {
+      args.push(String(targetHwnd).trim());
+    }
 
-    console.log(`[type-native] Typing ${enText.length} chars into Claude Desktop (delay=${baseDelay}ms, autoSend=${autoSend})`);
+    console.log(`[type-native] Typing ${enText.length} chars into WSLg window (delay=${baseDelay}ms, autoSend=${autoSend}, hwnd=${args[3] || "auto"})`);
     execFile(
       exePath,
-      [b64, baseDelay, sendFlag],
+      args,
       { windowsHide: true, timeout: 60000 },
       (err, stdout, stderr) => {
         if (err) {
@@ -6822,7 +6826,7 @@ const server = http.createServer(async (req, res) => {
     req.on("data", (c) => (body += c));
     req.on("end", async () => {
       try {
-        const { text, mode = "clipboard", speed = "slow", autoSend = false, autoCopy = false } = JSON.parse(body || "{}");
+        const { text, mode = "clipboard", speed = "slow", autoSend = false, autoCopy = false, targetHwnd = "" } = JSON.parse(body || "{}");
         if (!text || !text.trim()) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ ok: false, error: "内容不能为空" }));
@@ -6867,9 +6871,9 @@ const server = http.createServer(async (req, res) => {
                 setStatus("connected", autoSend ? `已后台无感输入并发送！${replyHint}` : "已后台无感敲入 :99 输入框");
               }
             } else if (mode === "wsl-type") {
-              setStatus("typing", "正在前台逐字敲入 WSLg Claude Desktop...");
-              await typeIntoWslClaude(enText, speed, autoSend);
-              if (autoSend && replyMode !== "off" && replyMode !== "ocr") {
+              setStatus("typing", "正在前台逐字敲入 WSLg 窗口...");
+              await typeIntoWslClaude(enText, speed, autoSend, targetHwnd);
+              if (autoSend && autoCopy && replyMode !== "off" && replyMode !== "ocr") {
                 const watchUuid = activeSessionUuid || (sessionSnapshotCache ? inferActiveUuid(sessionSnapshotCache) : null);
                 if (watchUuid) startActiveReplyWatch(watchUuid);
               }

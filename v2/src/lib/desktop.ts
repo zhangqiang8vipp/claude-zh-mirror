@@ -458,6 +458,92 @@ export async function openWslTerminalWindow() {
   return data
 }
 
+export interface GpsStatus {
+  ok: boolean
+  active: boolean
+  guardActive: boolean
+  geoclueActive: boolean
+  scriptInstalled?: boolean
+  port?: number | null
+  attachedPages: number
+  name?: string
+  address?: string
+  latitude?: number
+  longitude?: number
+  altitude?: number
+  jitterMeters?: number
+  accuracyMin?: number
+  accuracyMax?: number
+  accuracy?: number | null
+  restarted?: boolean
+  error?: string
+}
+
+export interface GpsConfigInput {
+  name: string
+  address: string
+  latitude: number
+  longitude: number
+  altitude: number
+  jitterMeters: number
+  accuracyMin: number
+  accuracyMax: number
+}
+
+export interface DetectedIpGeo {
+  ok: boolean
+  name: string
+  address: string
+  city: string
+  region: string
+  country: string
+  postal: string
+  timezone: string
+  latitude: number
+  longitude: number
+  error?: string
+}
+
+export async function getGpsStatus() {
+  return desktopRequest<GpsStatus>('/api/desktop/gps', { method: 'GET' }, 10_000)
+}
+
+export async function setGpsSimulation(action: 'start' | 'stop') {
+  const data = await desktopRequest<GpsStatus>(
+    '/api/desktop/gps',
+    { method: 'POST', body: JSON.stringify({ action }) },
+    20_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || (action === 'stop' ? '关闭 GPS 模拟失败' : '开启 GPS 模拟失败'))
+  }
+  return data
+}
+
+export async function saveGpsConfig(input: GpsConfigInput) {
+  const data = await desktopRequest<GpsStatus>(
+    '/api/desktop/gps/config',
+    { method: 'POST', body: JSON.stringify(input) },
+    25_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || '保存 GPS 配置失败')
+  }
+  return data
+}
+
+export async function detectGpsFromExitIp() {
+  const data = await desktopRequest<DetectedIpGeo>(
+    '/api/desktop/gps/detect-ip',
+    { method: 'POST', body: '{}' },
+    15_000,
+  )
+  if (!data || data.ok === false) {
+    throw new Error(data?.error || '按出口 IP 查询失败')
+  }
+  return data
+}
+
 export interface DesktopWindowStatus {
   ok: boolean
   wslRunning?: boolean

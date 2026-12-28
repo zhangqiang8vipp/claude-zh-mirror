@@ -15,7 +15,8 @@ import { MessageItem } from './components/MessageItem'
 import { EmptyState } from './components/EmptyState'
 import { Composer } from './components/Composer'
 import { InspectorPanel } from './components/InspectorPanel'
-import { cn } from './lib/utils'
+import { api } from './lib/api'
+import { applyTheme, cn } from './lib/utils'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
 const SdkDialog = lazy(() => import('./components/SdkDialog').then((module) => ({ default: module.SdkDialog })))
@@ -74,13 +75,113 @@ function StandaloneScreenApp() {
   )
 }
 
+function StandaloneQuickComposerApp() {
+  const settingsTheme = useWorkbench((state) => state.settings?.theme)
+  const [hostTheme, setHostTheme] = useState<'light' | 'dark' | null>(() => {
+    try {
+      const cached = localStorage.getItem('claude-zh-v2-theme')
+      if (cached === 'light' || cached === 'dark') return cached
+    } catch {
+      // ignore
+    }
+    return null
+  })
+  const activeTheme = hostTheme ?? settingsTheme ?? 'system'
+
+  useEffect(() => {
+    // Hydrate only theme settings; avoid full workbench bootstrap (sessions/models/newSession).
+    let cancelled = false
+    api
+      .health(false)
+      .then((health) => {
+        if (cancelled) return
+        useWorkbench.setState({ settings: health.settings })
+        setHostTheme(null)
+        applyTheme(health.settings.theme)
+      })
+      .catch(() => {
+        // Keep cached or system theme when health is briefly unavailable.
+      })
+    const wv = (window as unknown as {
+      chrome?: {
+        webview?: {
+          addEventListener?: (type: string, cb: (event: { data: unknown }) => void) => void
+          removeEventListener?: (type: string, cb: (event: { data: unknown }) => void) => void
+        }
+      }
+    }).chrome?.webview
+    const onHostMessage = (event: { data: unknown }) => {
+      const payload = event.data as { type?: string; theme?: string } | null
+      if (payload?.type === 'host-theme' && (payload.theme === 'dark' || payload.theme === 'light')) {
+        setHostTheme(payload.theme)
+      }
+    }
+    wv?.addEventListener?.('message', onHostMessage)
+    return () => {
+      cancelled = true
+      wv?.removeEventListener?.('message', onHostMessage)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const resolved =
+      activeTheme === 'dark'
+        ? true
+        : activeTheme === 'light'
+          ? false
+          : typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+    document.documentElement.classList.toggle('dark', resolved)
+    document.documentElement.dataset.theme = resolved ? 'dark' : 'light'
+    document.documentElement.classList.add('is-quick-overlay')
+    const wv = (window as unknown as { chrome?: { webview?: { postMessage?: (msg: unknown) => void } } }).chrome?.webview
+    wv?.postMessage?.({ type: 'theme-changed', theme: resolved ? 'dark' : 'light' })
+  }, [activeTheme])
+
+  const toastTheme =
+    activeTheme === 'dark'
+      ? 'dark'
+      : activeTheme === 'light'
+        ? 'light'
+        : typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+          ? 'dark'
+          : 'light'
+
+  return (
+    <TooltipProvider delayDuration={280} skipDelayDuration={100}>
+      <div className="quick-overlay-root">
+        <DesktopQuickComposer standalone />
+        <Toaster
+          position="top-center"
+          theme={toastTheme}
+          closeButton
+          visibleToasts={1}
+          toastOptions={{
+            className: 'claude-toast',
+            style: {
+              background: 'var(--surface)',
+              color: 'var(--text)',
+              border: '1px solid var(--border-strong)',
+              boxShadow: 'var(--shadow-lg)',
+              fontFamily: 'var(--font-sans)',
+              fontSize: '12px',
+            },
+          }}
+        />
+      </div>
+    </TooltipProvider>
+  )
+}
+
 export default function App() {
-  const isScreenWindow = useMemo(
-    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('window') === 'screen',
+  const windowKind = useMemo(
+    () => (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('window') || '' : ''),
     [],
   )
-  if (isScreenWindow) {
+  if (windowKind === 'screen') {
     return <StandaloneScreenApp />
+  }
+  if (windowKind === 'quick-composer') {
+    return <StandaloneQuickComposerApp />
   }
   return <WorkbenchApp />
 }

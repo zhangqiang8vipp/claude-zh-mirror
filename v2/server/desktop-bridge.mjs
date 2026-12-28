@@ -461,11 +461,249 @@ export function createDesktopBridge({
       })
       child.on?.('error', launchFallback)
       child.unref?.()
-      return { ok: true, distro: wslDistro, terminal: 'windows-terminal' }
+    return { ok: true, distro: wslDistro, terminal: 'windows-terminal' }
     } catch {
       launchFallback()
       return { ok: true, distro: wslDistro, terminal: 'wsl-console' }
     }
+  }
+
+  async function getGpsStatus() {
+    const probeScript = [
+      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+      'GUARD_PID=""',
+      'GUARD_ACTIVE=0',
+      'if [ -f /tmp/wsl-gps-guard.pid ]; then',
+      '  GUARD_PID=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
+      '  if [ -n "$GUARD_PID" ] && kill -0 "$GUARD_PID" 2>/dev/null; then GUARD_ACTIVE=1; fi',
+      'fi',
+      'GEO_STATE=$(systemctl is-active geoclue.service 2>/dev/null | head -n 1 | tr -d "\\r\\n")',
+      '[ -z "$GEO_STATE" ] && GEO_STATE=inactive',
+      'SCRIPT_OK=0',
+      '[ -x /usr/local/bin/wsl-gps-guard.mjs ] && SCRIPT_OK=1',
+      'printf "GUARD=%s\\nPID=%s\\nGEO=%s\\nSCRIPT=%s\\n" "$GUARD_ACTIVE" "$GUARD_PID" "$GEO_STATE" "$SCRIPT_OK"',
+      'if [ -f /tmp/wsl-gps-guard.state.json ]; then printf "STATE=%s\\n" "$(cat /tmp/wsl-gps-guard.state.json | tr -d "\\r\\n")"; fi',
+      'if [ -f "$HOME/.config/claude-zh-gps.json" ]; then printf "CFG=%s\\n" "$(cat "$HOME/.config/claude-zh-gps.json" | tr -d "\\r\\n")"; fi',
+    ].join('\n')
+    const res = await runWslAsUser(probeScript, 8000)
+    if (!res.ok) {
+      return {
+        ok: false,
+        active: false,
+        guardActive: false,
+        geoclueActive: false,
+        attachedPages: 0,
+        error: (res.stderr || res.stdout || '读取 GPS 模拟状态失败').trim().slice(0, 200),
+      }
+    }
+    const kv = {}
+    for (const line of String(res.stdout || '').split(/\r?\n/)) {
+      const idx = line.indexOf('=')
+      if (idx > 0) kv[line.slice(0, idx)] = line.slice(idx + 1)
+    }
+    let stateObj = null
+    let cfgObj = null
+    try { if (kv.STATE) stateObj = JSON.parse(kv.STATE) } catch { /* ignore */ }
+    try { if (kv.CFG) cfgObj = JSON.parse(kv.CFG) } catch { /* ignore */ }
+    const guardActive = kv.GUARD === '1'
+    const geoclueActive = kv.GEO === 'active'
+    const active = guardActive || geoclueActive
+    return {
+      ok: true,
+      active,
+      guardActive,
+      geoclueActive,
+      scriptInstalled: kv.SCRIPT === '1',
+      port: guardActive && stateObj?.port ? Number(stateObj.port) : null,
+      attachedPages: guardActive && Number.isFinite(Number(stateObj?.attachedPages)) ? Number(stateObj.attachedPages) : 0,
+      name: String((guardActive ? stateObj?.name : cfgObj?.name) || cfgObj?.name || 'Millennium Tower Residences'),
+      address: String((guardActive ? stateObj?.address : cfgObj?.address) || cfgObj?.address || '30 West Street, New York, NY 10004'),
+      latitude: guardActive && Number.isFinite(Number(stateObj?.latitude))
+        ? Number(stateObj.latitude)
+        : (Number.isFinite(Number(cfgObj?.latitude)) ? Number(cfgObj.latitude) : 40.70615),
+      longitude: guardActive && Number.isFinite(Number(stateObj?.longitude))
+        ? Number(stateObj.longitude)
+        : (Number.isFinite(Number(cfgObj?.longitude)) ? Number(cfgObj.longitude) : -74.01687),
+      altitude: Number.isFinite(Number(cfgObj?.altitude)) ? Number(cfgObj.altitude) : 12,
+      jitterMeters: Number.isFinite(Number(cfgObj?.jitterMeters)) ? Number(cfgObj.jitterMeters) : 15,
+      accuracyMin: Number.isFinite(Number(cfgObj?.accuracyMin)) ? Number(cfgObj.accuracyMin) : 60,
+      accuracyMax: Number.isFinite(Number(cfgObj?.accuracyMax)) ? Number(cfgObj.accuracyMax) : 140,
+      accuracy: guardActive && Number.isFinite(Number(stateObj?.accuracy)) ? Number(stateObj.accuracy) : null,
+    }
+  }
+
+  async function saveGpsConfig(raw = {}) {
+    const lat = Number(raw.latitude)
+    const lon = Number(raw.longitude)
+    const alt = raw.altitude === '' || raw.altitude == null ? 12 : Number(raw.altitude)
+    const jitter = raw.jitterMeters === '' || raw.jitterMeters == null ? 15 : Number(raw.jitterMeters)
+    const accMin = raw.accuracyMin === '' || raw.accuracyMin == null ? 60 : Number(raw.accuracyMin)
+    const accMax = raw.accuracyMax === '' || raw.accuracyMax == null ? 140 : Number(raw.accuracyMax)
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      return { ok: false, error: '纬度必须在 -90 到 90 之间' }
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      return { ok: false, error: '经度必须在 -180 到 180 之间' }
+    }
+    if (!Number.isFinite(alt) || alt < -500 || alt > 9000) {
+      return { ok: false, error: '海拔必须在 -500 到 9000 米之间' }
+    }
+    if (!Number.isFinite(jitter) || jitter < 0 || jitter > 5000) {
+      return { ok: false, error: '抖动半径必须在 0 到 5000 米之间' }
+    }
+    if (!Number.isFinite(accMin) || accMin < 10 || accMin > 5000) {
+      return { ok: false, error: '精度下限必须在 10 到 5000 米之间' }
+    }
+    if (!Number.isFinite(accMax) || accMax < accMin || accMax > 5000) {
+      return { ok: false, error: '精度上限必须大于等于下限且不超过 5000 米' }
+    }
+    const cfg = {
+      name: String(raw.name || '').trim().slice(0, 80) || 'Custom Residence',
+      address: String(raw.address || '').trim().slice(0, 160),
+      latitude: Number(lat.toFixed(6)),
+      longitude: Number(lon.toFixed(6)),
+      altitude: Math.round(alt),
+      jitterMeters: Math.round(jitter),
+      accuracyMin: Math.round(accMin),
+      accuracyMax: Math.round(accMax),
+    }
+    const cfgB64 = Buffer.from(JSON.stringify(cfg, null, 2) + '\n', 'utf8').toString('base64')
+    const writeScript = [
+      'set -e',
+      'mkdir -p "$HOME/.config"',
+      `printf '%s' '${cfgB64}' | base64 -d > "$HOME/.config/claude-zh-gps.json.tmp"`,
+      'mv "$HOME/.config/claude-zh-gps.json.tmp" "$HOME/.config/claude-zh-gps.json"',
+    ].join('\n')
+    const wr = await runWslAsUser(writeScript, 8000)
+    if (!wr.ok) {
+      return { ok: false, error: (wr.stderr || wr.stdout || '写入 GPS 配置失败').trim().slice(0, 200) }
+    }
+    const current = await getGpsStatus()
+    if (current.active) {
+      const restarted = await controlGps('start')
+      return { ...restarted, restarted: true }
+    }
+    return { ...current, ok: true, restarted: false }
+  }
+
+  async function detectGpsFromIp() {
+    // Query exit IP location strictly inside WSL so nothing leaks out via Windows; strip raw IP before returning.
+    const py = [
+      'import json, sys, urllib.request',
+      'req = urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "curl/8.5"})',
+      'with urllib.request.urlopen(req, timeout=8) as r:',
+      '    d = json.loads(r.read().decode("utf-8"))',
+      'loc = (d.get("loc") or "").split(",")',
+      'lat = float(loc[0]) if len(loc) == 2 else None',
+      'lon = float(loc[1]) if len(loc) == 2 else None',
+      'print(json.dumps({',
+      '    "city": d.get("city") or "",',
+      '    "region": d.get("region") or "",',
+      '    "country": d.get("country") or "",',
+      '    "postal": d.get("postal") or "",',
+      '    "timezone": d.get("timezone") or "",',
+      '    "latitude": lat,',
+      '    "longitude": lon,',
+      '}))',
+    ].join('\n')
+    const pyB64 = Buffer.from(py, 'utf8').toString('base64')
+    const res = await runWslAsUser(`printf '%s' '${pyB64}' | base64 -d | python3 -`, 12_000)
+    if (!res.ok) {
+      return { ok: false, error: (res.stderr || res.stdout || '按出口 IP 查询失败').trim().slice(0, 200) }
+    }
+    let data
+    try {
+      data = JSON.parse(String(res.stdout || '').trim())
+    } catch {
+      return { ok: false, error: '解析出口 IP 地理信息失败' }
+    }
+    if (!Number.isFinite(Number(data?.latitude)) || !Number.isFinite(Number(data?.longitude))) {
+      return { ok: false, error: '出口 IP 未返回有效经纬度' }
+    }
+    const city = String(data.city || '').trim()
+    const region = String(data.region || '').trim()
+    const postal = String(data.postal || '').trim()
+    const country = String(data.country || '').trim()
+    const name = city ? `${city}${postal ? ` (${postal})` : ''}` : (country || 'Exit Node')
+    const address = [city, [region, postal].filter(Boolean).join(' '), country].filter(Boolean).join(', ')
+    return {
+      ok: true,
+      name,
+      address,
+      city,
+      region,
+      country,
+      postal,
+      timezone: String(data.timezone || ''),
+      latitude: Number(Number(data.latitude).toFixed(5)),
+      longitude: Number(Number(data.longitude).toFixed(5)),
+    }
+  }
+
+  async function controlGps(action) {
+    if (action !== 'start' && action !== 'stop') {
+      return { ok: false, active: false, error: 'action must be start or stop' }
+    }
+    if (action === 'stop') {
+      const stopScript = [
+        'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+        'if [ -f /tmp/wsl-gps-guard.pid ]; then',
+        '  P=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
+        '  if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then',
+        '    kill -TERM "$P" 2>/dev/null || true',
+        '    for i in $(seq 1 10); do kill -0 "$P" 2>/dev/null || break; sleep 0.2; done',
+        '    if kill -0 "$P" 2>/dev/null; then kill -9 "$P" 2>/dev/null || true; fi',
+        '  fi',
+        '  rm -f /tmp/wsl-gps-guard.pid',
+        'fi',
+        'rm -f /tmp/wsl-gps-guard.state.json',
+        'sudo -n rm -f /etc/geolocation 2>/dev/null || true',
+        'sudo -n systemctl stop geoclue.service 2>/dev/null || true',
+      ].join('\n')
+      await runWslAsUser(stopScript, 12_000)
+      const status = await getGpsStatus()
+      return { ...status, ok: !status.active, action }
+    }
+
+    const startScript = [
+      'set -e',
+      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+      'if [ ! -x /usr/local/bin/wsl-gps-guard.mjs ]; then echo "MISSING_SCRIPT" >&2; exit 2; fi',
+      'if [ -f /tmp/wsl-gps-guard.pid ]; then',
+      '  OLD=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
+      '  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then kill -TERM "$OLD" 2>/dev/null || true; sleep 0.4; fi',
+      '  rm -f /tmp/wsl-gps-guard.pid',
+      'fi',
+      'read -r GPS_LAT GPS_LON GPS_ALT GPS_ACC <<EOF',
+      '$(/usr/bin/node -e \'const fs=require("fs"),p=process.env.HOME+"/.config/claude-zh-gps.json";let c={latitude:40.70615,longitude:-74.01687,altitude:12,jitterMeters:15,accuracyMin:60,accuracyMax:140};try{if(fs.existsSync(p))c={...c,...JSON.parse(fs.readFileSync(p,"utf8").replace(/^\\uFEFF/,""))}}catch{};const g=()=>Math.sqrt(-2*Math.log(Math.max(1e-7,Math.random())))*Math.cos(2*Math.PI*Math.random()),R=Math.max(0,+c.jitterMeters||0),sig=R/2.2;let dx=sig>0?g()*sig:0,dy=sig>0?g()*sig:0,d=Math.hypot(dx,dy);if(R>0&&d>R){dx*=R/d;dy*=R/d;}const lat=+c.latitude+dy/111320,lon=+c.longitude+dx/Math.max(1,111320*Math.cos(+c.latitude*Math.PI/180)),min=Math.max(10,+c.accuracyMin||60),max=Math.max(min,+c.accuracyMax||140),mid=min+(max-min)*0.45,acc=Math.round(Math.min(Math.max(mid+g()*Math.max(4,(max-min)*0.22),min),max));console.log(lat.toFixed(6),lon.toFixed(6),Number(c.altitude??12),acc);\')',
+      'EOF',
+      'printf "%s\\n%s\\n%s\\n%s\\n" "$GPS_LAT" "$GPS_LON" "$GPS_ALT" "$GPS_ACC" | sudo -n tee /etc/geolocation >/dev/null',
+      'sudo -n chmod 644 /etc/geolocation',
+      'sudo -n systemctl start geoclue.service 2>/dev/null || true',
+      'GPS_LAT="$GPS_LAT" GPS_LON="$GPS_LON" GPS_ACC="$GPS_ACC" setsid -f /usr/bin/node /usr/local/bin/wsl-gps-guard.mjs </dev/null >/tmp/wsl-gps-guard.log 2>&1',
+      'for i in $(seq 1 15); do',
+      '  if [ -f /tmp/wsl-gps-guard.pid ]; then',
+      '    NP=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
+      '    if [ -n "$NP" ] && kill -0 "$NP" 2>/dev/null; then exit 0; fi',
+      '  fi',
+      '  sleep 0.2',
+      'done',
+      'exit 1',
+    ].join('\n')
+    const startRes = await runWslAsUser(startScript, 15_000)
+    if (!startRes.ok) {
+      const detail = (startRes.stderr || startRes.stdout || '').trim()
+      return {
+        ok: false,
+        active: false,
+        error: detail.includes('MISSING_SCRIPT')
+          ? 'WSL 内未找到 /usr/local/bin/wsl-gps-guard.mjs'
+          : (detail || '启动 GPS 模拟失败').slice(0, 220),
+      }
+    }
+    await sleep(450)
+    const status = await getGpsStatus()
+    return { ...status, ok: status.guardActive, action }
   }
 
   function shutdownOrphanLegacy() {
@@ -727,6 +965,10 @@ export function createDesktopBridge({
     controlWslgViewer,
     controlWslgNative,
     openWslTerminal,
+    getGpsStatus,
+    controlGps,
+    saveGpsConfig,
+    detectGpsFromIp,
     isAutoStartSuppressed: () => autoStartSuppressed,
     stop,
   }

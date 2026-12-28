@@ -406,12 +406,24 @@ export async function setDesktopServices(action: 'start' | 'stop', options?: { s
   return data
 }
 
+export interface WslgViewerStatus {
+  ok?: boolean
+  active?: boolean
+  nativeActive?: boolean
+  x99Active?: boolean
+  vncActive?: boolean
+  desktopActive?: boolean
+  desktopMode?: 'native' | 'x99' | 'none'
+  alreadyRunning?: boolean
+  error?: string
+}
+
 export async function getWslgViewerStatus() {
-  return desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean }>('/api/desktop/wslg-viewer', { method: 'GET' }, 8_000)
+  return desktopRequest<WslgViewerStatus>('/api/desktop/wslg-viewer', { method: 'GET' }, 8_000)
 }
 
 export async function setWslgViewer(action: 'start' | 'stop') {
-  const data = await desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean; alreadyRunning?: boolean; error?: string }>(
+  const data = await desktopRequest<WslgViewerStatus>(
     '/api/desktop/wslg-viewer',
     { method: 'POST', body: JSON.stringify({ action }) },
     25_000,
@@ -423,7 +435,7 @@ export async function setWslgViewer(action: 'start' | 'stop') {
 }
 
 export async function setWslgNative(action: 'start' | 'stop') {
-  const data = await desktopRequest<{ ok?: boolean; active?: boolean; nativeActive?: boolean; alreadyRunning?: boolean; error?: string }>(
+  const data = await desktopRequest<WslgViewerStatus>(
     '/api/desktop/wslg-native',
     { method: 'POST', body: JSON.stringify({ action }) },
     35_000,

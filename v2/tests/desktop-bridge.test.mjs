@@ -379,10 +379,13 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
         end(data = '') {
           record.script = String(data)
           if (record.script.includes('setsid -f /usr/local/bin/claude-desktop')) nativeStarted = true
+          if (record.script.includes('kill "$p"')) nativeStarted = false
           if (record.script.includes('setsid -f /usr/bin/xtigervncviewer')) viewerStarted = true
           queueMicrotask(() => {
-            if (record.script.includes('echo "$SHARED $NATIVE"')) {
-              const out = `${viewerStarted ? 'active' : 'inactive'} ${nativeStarted ? 'active' : 'inactive'}\n`
+            if (record.script.includes('echo "$SHARED $NATIVE $X99 $VNC_SVC"')) {
+              const x99 = !nativeStarted && viewerStarted ? 'active' : 'inactive'
+              const vncSvc = !nativeStarted && viewerStarted ? 'active' : 'inactive'
+              const out = `${viewerStarted ? 'active' : 'inactive'} ${nativeStarted ? 'active' : 'inactive'} ${x99} ${vncSvc}\n`
               for (const cb of stdoutHandlers) cb(out)
             }
             for (const cb of closeHandlers) cb(0)
@@ -405,6 +408,9 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
   const viewerRes = await bridge.controlWslgViewer('start')
   assert.equal(viewerRes.ok, true)
   assert.equal(viewerRes.active, true)
+  assert.equal(viewerRes.desktopActive, true)
+  assert.equal(viewerRes.desktopMode, 'x99')
+  assert.equal(viewerRes.vncActive, true)
   const viewerLaunch = calls.find((c) => c.script.includes('setsid -f /usr/bin/xtigervncviewer'))
   assert.ok(viewerLaunch)
   assert.equal(viewerLaunch.options.windowsHide, true)
@@ -414,6 +420,9 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
   const nativeRes = await bridge.controlWslgNative('start')
   assert.equal(nativeRes.ok, true)
   assert.equal(nativeRes.nativeActive, true)
+  assert.equal(nativeRes.desktopActive, true)
+  assert.equal(nativeRes.desktopMode, 'native')
+  assert.equal(nativeRes.vncActive, false)
   const nativeLaunch = calls.find((c) => c.script.includes('setsid -f /usr/local/bin/claude-desktop'))
   assert.ok(nativeLaunch)
   assert.equal(nativeLaunch.options.windowsHide, true)
@@ -423,4 +432,8 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
   assert.equal(nativeLaunch.script.includes('--disable-gpu'), false)
   assert.equal(nativeLaunch.script.includes('--force-renderer-accessibility'), false)
   assert.equal(nativeLaunch.script.includes('--ozone-platform=x11'), false)
+
+  const stopRes = await bridge.controlWslgNative('stop')
+  assert.equal(stopRes.ok, true)
+  assert.equal(bridge.isAutoStartSuppressed(), true)
 })

@@ -61,6 +61,7 @@ export function createDesktopBridge({
   let legacyChild = null
   let orphanShutdownPromise = null
   let nativeMode = false
+  let autoStartSuppressed = false
 
   async function pingLegacy(timeoutMs = 1800) {
     const controller = new AbortController()
@@ -125,6 +126,7 @@ export function createDesktopBridge({
 
   function startWslServices() {
     nativeMode = false
+    autoStartSuppressed = false
     if (process.platform !== 'win32') return
     try {
       // Starting claude-vnc is a no-op when already active, so an open Claude Desktop window stays intact.
@@ -218,6 +220,7 @@ export function createDesktopBridge({
     if (!res.ok) {
       return { ok: false, error: (res.stderr || res.stdout || `systemctl ${action} failed`).trim().slice(0, 240) }
     }
+    autoStartSuppressed = action === 'stop'
     const status = await getWindowStatus()
     return { ...status, ok: true, action }
   }
@@ -265,28 +268,49 @@ export function createDesktopBridge({
     const script = [
       'SHARED=inactive',
       'if pgrep -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" >/dev/null 2>&1; then SHARED=active; fi',
-      'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)',
+      'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null | head -n 1 | tr -d "\\r\\n" || true)',
+      'if [ -z "$VNC_SVC" ]; then VNC_SVC=inactive; fi',
       'NATIVE=inactive',
+      'X99=inactive',
       'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
       '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
       '  case "$cmd" in *"--type="*) continue ;; esac',
       '  disp=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DISPLAY=" | head -n 1 || true)',
-      '  if [ "$disp" = "DISPLAY=:0" ]; then NATIVE=active; break; fi',
+      '  if [ "$disp" = "DISPLAY=:0" ]; then NATIVE=active; continue; fi',
       '  if [ -z "$disp" ] && [ "$VNC_SVC" != "active" ]; then',
-      '    case "$cmd" in *"--disable-gpu"*) ;; *) NATIVE=active; break ;; esac',
+      '    case "$cmd" in *"--disable-gpu"*) X99=active ;; *) NATIVE=active ;; esac',
+      '    continue',
       '  fi',
+      '  X99=active',
       'done',
-      'echo "$SHARED $NATIVE"',
+      'echo "$SHARED $NATIVE $X99 $VNC_SVC"',
     ].join('\n')
     const res = await runWslAsUser(script, 6000)
     if (!res.ok) {
-      return { ok: false, active: false, nativeActive: nativeMode }
+      return {
+        ok: false,
+        active: false,
+        nativeActive: nativeMode,
+        x99Active: false,
+        vncActive: false,
+        desktopActive: nativeMode,
+        desktopMode: nativeMode ? 'native' : 'none',
+      }
     }
     const last = res.stdout.trim().split(/\r?\n/).pop() || ''
-    const [shared = 'inactive', native = 'inactive'] = last.split(/\s+/)
+    const [shared = 'inactive', native = 'inactive', x99 = 'inactive', vncSvc = 'inactive'] = last.split(/\s+/)
     const isNative = native === 'active'
+    const isX99 = x99 === 'active'
     nativeMode = isNative
-    return { ok: true, active: shared === 'active', nativeActive: isNative }
+    return {
+      ok: true,
+      active: shared === 'active',
+      nativeActive: isNative,
+      x99Active: isX99,
+      vncActive: vncSvc === 'active',
+      desktopActive: isNative || isX99,
+      desktopMode: isNative ? 'native' : isX99 ? 'x99' : 'none',
+    }
   }
 
   async function controlWslgNative(action) {
@@ -295,7 +319,8 @@ export function createDesktopBridge({
     }
     if (action === 'stop') {
       const stopScript = [
-        'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null || echo inactive)',
+        'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null | head -n 1 | tr -d "\\r\\n" || true)',
+      'if [ -z "$VNC_SVC" ]; then VNC_SVC=inactive; fi',
         'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
         '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
         '  case "$cmd" in *"--type="*) continue ;; esac',
@@ -308,8 +333,13 @@ export function createDesktopBridge({
       ].join('\n')
       await runWslAsUser(stopScript, 6000)
       nativeMode = false
-      await sleep(800)
-      const status = await getWslgViewerStatus()
+      autoStartSuppressed = true
+      let status = { ok: true, active: false, nativeActive: false, x99Active: false, vncActive: false, desktopActive: false, desktopMode: 'none' }
+      for (let i = 0; i < 8; i += 1) {
+        await sleep(350)
+        status = await getWslgViewerStatus()
+        if (!status.nativeActive) break
+      }
       return { ...status, ok: !status.nativeActive, action }
     }
 
@@ -521,9 +551,12 @@ export function createDesktopBridge({
     if (current.ready && current.vncOk && current.sseOk && current.controlOk) {
       return { ...current, attempted: false }
     }
-    // Never auto-start :99 claude-vnc while the user is running pure native WSLg :0 Claude Desktop.
+    // Never auto-start :99 claude-vnc while running native WSLg :0 or right after the user explicitly closed :0.
     if (nativeMode) {
       return { ...current, attempted: false, skipped: 'native-active' }
+    }
+    if (autoStartSuppressed) {
+      return { ...current, attempted: false, skipped: 'native-stopped' }
     }
     const wslg = await getWslgViewerStatus()
     if (!wslg.ok || wslg.nativeActive) {
@@ -694,6 +727,7 @@ export function createDesktopBridge({
     controlWslgViewer,
     controlWslgNative,
     openWslTerminal,
+    isAutoStartSuppressed: () => autoStartSuppressed,
     stop,
   }
 }

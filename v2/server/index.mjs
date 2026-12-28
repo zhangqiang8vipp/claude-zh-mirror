@@ -2088,6 +2088,10 @@ export async function createWorkbenchServer({
         status = { ...status, ready: false }
       } else {
         if (body.source === 'auto') {
+          if (desktopImpl.isAutoStartSuppressed?.()) {
+            const current = await desktopImpl.pingLegacy()
+            return sendJson(res, 200, { ok: false, skipped: 'native-stopped', action, status: current })
+          }
           const wslg = await desktopImpl.getWslgViewerStatus?.()
           if (!wslg?.ok || wslg.nativeActive) {
             const current = await desktopImpl.pingLegacy()

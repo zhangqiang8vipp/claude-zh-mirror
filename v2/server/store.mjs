@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = {
   claudeBin: DEFAULT_CLAUDE_BIN,
   defaultCwd: ALLOWED_HOME,
   showThinking: false,
+  onboardingDone: false,
   sdk: { ...SDK_CONTROL_DEFAULTS },
 }
 

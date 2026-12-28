@@ -19,6 +19,7 @@ import { api } from './lib/api'
 import { applyTheme, cn } from './lib/utils'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((module) => ({ default: module.SettingsDialog })))
+const OnboardingDialog = lazy(() => import('./components/OnboardingDialog').then((module) => ({ default: module.OnboardingDialog })))
 const SdkDialog = lazy(() => import('./components/SdkDialog').then((module) => ({ default: module.SdkDialog })))
 const TerminalPanel = lazy(() => import('./components/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((module) => ({ default: module.CommandPalette })))
@@ -192,9 +193,13 @@ function WorkbenchApp() {
   const bootError = useWorkbench((state) => state.bootError)
   const sidebarOpen = useWorkbench((state) => state.sidebarOpen)
   const theme = useWorkbench((state) => state.settings?.theme)
+  const settings = useWorkbench((state) => state.settings)
+  const health = useWorkbench((state) => state.health)
+  const sessions = useWorkbench((state) => state.sessions)
   const bootstrap = useWorkbench((state) => state.bootstrap)
   const newSession = useWorkbench((state) => state.newSession)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const setOnboardingOpen = useWorkbench((state) => state.setOnboardingOpen)
   const setSidebarOpen = useWorkbench((state) => state.setSidebarOpen)
   const setCommandOpen = useWorkbench((state) => state.setCommandOpen)
   const inspectorOpen = useWorkbench((state) => state.inspectorOpen)
@@ -239,6 +244,19 @@ function WorkbenchApp() {
     startedRef.current = true
     void bootstrap()
   }, [bootstrap])
+
+  const onboardingCheckedRef = useRef(false)
+  useEffect(() => {
+    if (!booted || onboardingCheckedRef.current) return
+    onboardingCheckedRef.current = true
+    if (
+      settings?.onboardingDone === false &&
+      sessions.length === 0 &&
+      !health?.translation?.llmAvailable
+    ) {
+      setOnboardingOpen(true)
+    }
+  }, [booted, settings?.onboardingDone, sessions.length, health?.translation?.llmAvailable, setOnboardingOpen])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -449,6 +467,7 @@ function WorkbenchApp() {
       </main>
       <Suspense fallback={null}>
         <SettingsDialog />
+        <OnboardingDialog />
         <SdkDialog />
         <CommandPalette />
       </Suspense>

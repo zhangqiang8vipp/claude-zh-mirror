@@ -62,7 +62,12 @@ test('throws TranslationError when every provider fails so callers can refuse un
   const configPath = await tempConfig({
     llmProviders: [{ name: 'broken', baseUrl: 'http://broken.invalid/v1', apiKey: 'x', models: [{ id: 'm1' }] }],
   })
-  const translator = new Translator({ configPath, fetchImpl: async () => new Response('bad', { status: 500 }), log: { warn() {} } })
+  const translator = new Translator({
+    configPath,
+    enableGoogleFallback: false,
+    fetchImpl: async () => new Response('bad', { status: 500 }),
+    log: { warn() {} },
+  })
   await assert.rejects(() => translator.outgoing('请修复这个错误'), (error) => {
     assert.ok(error instanceof TranslationError)
     assert.equal(error.details.length, 1)
@@ -359,6 +364,7 @@ test('translator ignores placeholder API keys like YOUR_* from example configs',
   let fetchCalls = 0
   const translator = new Translator({
     configPath,
+    enableGoogleFallback: false,
     fetchImpl: async () => {
       fetchCalls += 1
       throw new Error('should not be called')
@@ -370,4 +376,60 @@ test('translator ignores placeholder API keys like YOUR_* from example configs',
   assert.equal(desc.providers.every((p) => p.configured === false), true)
   await assert.rejects(() => translator.outgoing('你好'), (err) => err instanceof TranslationError)
   assert.equal(fetchCalls, 0)
+})
+
+test('translator falls back to Google free gtx and clients5 when no LLM key is configured', async () => {
+  const configPath = await tempConfig({ llmProviders: [], mt: { google: { enabled: true } } })
+  const seenUrls = []
+  const translator = new Translator({
+    configPath,
+    fetchImpl: async (url) => {
+      seenUrls.push(String(url))
+      if (String(url).includes('translate.googleapis.com')) {
+        return new Response(JSON.stringify([[['Hello ', '你好'], ['world', '世界']]]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      throw new Error('unexpected url')
+    },
+    log: { warn() {} },
+  })
+  const desc = await translator.describe()
+  assert.equal(desc.available, true)
+  assert.equal(desc.llmAvailable, false)
+  assert.equal(desc.googleFallback, true)
+  const out = await translator.outgoing('你好世界')
+  assert.equal(out.provider, 'google-gtx')
+  assert.equal(out.text, 'Hello world')
+  assert.equal(seenUrls.length, 1)
+
+  // Fall back to clients5 when gtx fails
+  const translator2 = new Translator({
+    configPath,
+    fetchImpl: async (url) => {
+      if (String(url).includes('translate.googleapis.com')) return new Response('blocked', { status: 503 })
+      if (String(url).includes('clients5.google.com')) {
+        return new Response(JSON.stringify(['你好，世界']), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      throw new Error('unexpected url')
+    },
+    log: { warn() {} },
+  })
+  const inc = await translator2.incoming('Hello world')
+  assert.equal(inc.provider, 'google-clients5')
+  assert.equal(inc.text, '你好，世界')
+
+  // Disabled via config
+  const disabledPath = await tempConfig({ llmProviders: [], mt: { google: { enabled: false } } })
+  const translator3 = new Translator({
+    configPath: disabledPath,
+    fetchImpl: async () => { throw new Error('must not call network') },
+    log: { warn() {} },
+  })
+  assert.equal((await translator3.describe()).available, false)
+  await assert.rejects(() => translator3.outgoing('你好'), (err) => err instanceof TranslationError)
 })

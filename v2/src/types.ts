@@ -17,6 +17,7 @@ export interface Settings {
   claudeBin: string
   defaultCwd: string
   showThinking: boolean
+  onboardingDone?: boolean
   sdk: Record<string, unknown>
 }
 
@@ -31,8 +32,10 @@ export interface ClaudeProbe {
 
 export interface TranslationSummary {
   available: boolean
+  llmAvailable?: boolean
+  googleFallback?: boolean
   providers: Array<{ name: string; baseUrl: string; models: string[]; configured: boolean }>
-  mt: { baidu: boolean; niutrans: boolean; microsoft: boolean }
+  mt: { baidu: boolean; niutrans: boolean; microsoft: boolean; google?: boolean }
 }
 
 export interface Health {

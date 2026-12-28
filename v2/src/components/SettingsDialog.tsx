@@ -54,6 +54,7 @@ export function SettingsDialog() {
   const health = useWorkbench((state) => state.health)
   const models = useWorkbench((state) => state.models)
   const setSettingsOpen = useWorkbench((state) => state.setSettingsOpen)
+  const setOnboardingOpen = useWorkbench((state) => state.setOnboardingOpen)
   const updateSettings = useWorkbench((state) => state.updateSettings)
   const refreshHealth = useWorkbench((state) => state.refreshHealth)
   const [tab, setTab] = useState<SettingsTab>('general')
@@ -177,6 +178,16 @@ export function SettingsDialog() {
                   <RefreshCw size={12} className={cn(probing && 'animate-spin')} />
                   检测
                 </button>
+                <button
+                  type="button"
+                  className="mini-link"
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    setOnboardingOpen(true)
+                  }}
+                >
+                  首次引导
+                </button>
               </div>
 
               <section className="settings-section">
@@ -261,7 +272,14 @@ export function SettingsDialog() {
                     ))
                   ) : (
                     <div className="provider-empty">
-                      <CircleAlert size={13} /> 未配置翻译服务
+                      <CircleAlert size={13} /> 未配置 LLM 翻译渠道
+                    </div>
+                  )}
+                  {translation?.googleFallback && (
+                    <div className="provider-row">
+                      <span className="runtime-dot is-ok" />
+                      <span className="provider-name">Google 免费翻译</span>
+                      <span className="provider-models">免 Key 兜底（Windows 侧直连，不经 WSL）</span>
                     </div>
                   )}
                 </div>

@@ -30,7 +30,7 @@ import { WslGitService } from './git.mjs'
 import { ClaudeSessionManager } from './claude-sessions.mjs'
 import { createTerminalManager, openWslTerminal as defaultOpenWslTerminal } from './terminal.mjs'
 import { createDesktopBridge } from './desktop-bridge.mjs'
-import { getWslDistroStatus, startWslDistro, stopWslDistro } from './wsl-control.mjs'
+import { getWslDistroStatus, listWslDistros, startWslDistro, stopWslDistro } from './wsl-control.mjs'
 import { disposeWslRunner } from './wsl-runner.mjs'
 import {
   computeQuotaBackoffMs,
@@ -42,7 +42,7 @@ import {
 } from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.8'
+const V2_VERSION = '2.1.0'
 // Restrict browser fetches, frames, images, fonts, and sockets to loopback origins only so nothing leaks off Windows.
 const LOOPBACK_CSP = [
   "default-src 'self' data: blob:",
@@ -711,6 +711,7 @@ export async function createWorkbenchServer({
       claudeBin: value.claudeBin,
       defaultCwd: value.defaultCwd,
       showThinking: value.showThinking,
+      onboardingDone: Boolean(value.onboardingDone),
       sdk: value.sdk || {},
     }
   }
@@ -2399,6 +2400,10 @@ export async function createWorkbenchServer({
     if (pathname === '/api/settings' && method === 'GET') {
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings), translation: await translatorImpl.describe() })
     }
+    if (pathname === '/api/wsl/distros' && method === 'GET') {
+      const distros = await listWslDistros()
+      return sendJson(res, 200, { ok: true, distros })
+    }
     if (pathname === '/api/settings' && method === 'PATCH') {
       const patch = await readJsonBody(req)
       if (patch.cwd !== undefined) patch.cwd = undefined
@@ -3028,6 +3033,30 @@ export async function createWorkbenchServer({
       const body = await readJsonBody(req)
       const translated = await translateOutgoingText(body.text, { allowEmpty: true })
       return sendJson(res, 200, { ok: true, ...translated })
+    }
+
+    if (pathname === '/api/translate/test' && method === 'POST') {
+      const started = Date.now()
+      const sample = '你好，帮我检查一下服务状态。'
+      try {
+        const result = await translatorImpl.translate('outgoing', sample, { skipCache: true })
+        return sendJson(res, 200, {
+          ok: true,
+          sample,
+          output: result.text,
+          provider: result.provider || 'unknown',
+          model: result.model || '',
+          latencyMs: Date.now() - started,
+        })
+      } catch (error) {
+        return sendJson(res, 200, {
+          ok: false,
+          sample,
+          error: error.message || '翻译测试失败',
+          details: Array.isArray(error.details) ? error.details.slice(0, 6) : [],
+          latencyMs: Date.now() - started,
+        })
+      }
     }
 
     if (pathname === '/api/files/workspaces' && method === 'GET') {

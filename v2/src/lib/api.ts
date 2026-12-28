@@ -259,6 +259,22 @@ export const api = {
       '/api/translate/outgoing',
       { method: 'POST', body: JSON.stringify({ text }) },
     ),
+  testTranslation: () =>
+    request<{
+      ok: boolean
+      sample: string
+      output?: string
+      provider?: string
+      model?: string
+      error?: string
+      details?: string[]
+      latencyMs: number
+    }>('/api/translate/test', { method: 'POST', body: '{}' }),
+  wslDistros: () =>
+    request<{
+      ok: boolean
+      distros: Array<{ distro: string; isDefault: boolean; running: boolean; state: string; version: number | null }>
+    }>('/api/wsl/distros'),
   searchFiles: (query: string, root: string, limit = 30) =>
     request<{ ok: boolean; root: string; results: import('../types').FileSearchEntry[]; truncated: boolean }>(
       `/api/files/search?q=${encodeURIComponent(query)}&root=${encodeURIComponent(root)}&limit=${limit}`,

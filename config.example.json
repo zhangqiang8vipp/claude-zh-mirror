@@ -58,6 +58,9 @@
     }
   },
   "mt": {
+    "google": {
+      "enabled": true
+    },
     "niutrans": {
       "apiKey": ""
     },

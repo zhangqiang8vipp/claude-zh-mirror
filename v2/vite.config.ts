@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   assetsInclude: ['**/*.wasm'],
   optimizeDeps: {
-    exclude: ['@docmentis/udoc-viewer', 'sql.js'],
+    exclude: ['sql.js'],
   },
   server: {
     host: '127.0.0.1',

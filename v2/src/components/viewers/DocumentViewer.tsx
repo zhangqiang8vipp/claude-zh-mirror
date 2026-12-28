@@ -1,87 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { rawPreviewUrlOf } from '../../lib/reply-files'
-import { readStringPref, writeStringPref } from '../../lib/ui-prefs'
 import { DataGridTable } from './CsvTableViewer'
-import { Tooltip } from '../ui/Tooltip'
 
-const DOC_ENGINE_KEY = 'claude-zh-doc-viewer-engine'
 type DocKind = 'pdf' | 'docx' | 'pptx' | 'xlsx'
-type DocEngine = 'oss' | 'udoc'
 
 const EmbedPdfViewer = lazy(() =>
   import('@embedpdf/react-pdf-viewer').then((m) => ({ default: m.PDFViewer })),
 )
-
-function UDocWasmPanel({ src, filename }: { src: string; filename: string }) {
-  const hostRef = useRef<HTMLDivElement>(null)
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const container = hostRef.current
-    if (!container) return
-    let active = true
-    let viewer: { destroy?: () => void } | null = null
-    setStatus('loading')
-    setError(null)
-    const isDark = document.documentElement.classList.contains('dark')
-
-    ;(async () => {
-      try {
-        const [{ UDocViewer }, res] = await Promise.all([
-          import('@docmentis/udoc-viewer'),
-          fetch(src),
-        ])
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const bytes = new Uint8Array(await res.arrayBuffer())
-        if (!active) return
-        const created = await UDocViewer.create(container, {
-          theme: isDark ? 'dark' : 'light',
-          locale: 'zh-CN',
-        })
-        viewer = created
-        if (!active) {
-          created.destroy?.()
-          return
-        }
-        await created.open(bytes, { filename })
-        if (active) setStatus('ready')
-      } catch (err) {
-        if (active) {
-          setStatus('error')
-          setError(err instanceof Error ? err.message : 'uDoc WASM 引擎加载失败')
-        }
-      }
-    })()
-
-    return () => {
-      active = false
-      try {
-        viewer?.destroy?.()
-      } catch {
-        // ignore teardown errors
-      }
-      container.innerHTML = ''
-    }
-  }, [src, filename])
-
-  return (
-    <div className="doc-stage">
-      {status === 'loading' && (
-        <div className="inspector-empty doc-overlay">
-          <LoaderCircle size={15} className="animate-spin" /> 正在初始化 WASM 高保真引擎…
-        </div>
-      )}
-      {status === 'error' && (
-        <div className="inspector-empty doc-overlay">
-          WASM 高保真引擎无法打开：{error}（可切换回「开源引擎」查看）
-        </div>
-      )}
-      <div ref={hostRef} className="doc-canvas-fill" />
-    </div>
-  )
-}
 
 function DocxOssPanel({ src }: { src: string }) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -324,47 +250,12 @@ function XlsxOssPanel({ src }: { src: string }) {
 }
 
 export default function DocumentViewer({ path, kind }: { path: string; kind: DocKind }) {
-  const [engine, setEngine] = useState<DocEngine>(() =>
-    readStringPref(DOC_ENGINE_KEY) === 'udoc' ? 'udoc' : 'oss',
-  )
   const src = rawPreviewUrlOf(path)
-  const filename = path.slice(path.lastIndexOf('/') + 1)
   const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
-
-  function switchEngine(next: DocEngine) {
-    setEngine(next)
-    writeStringPref(DOC_ENGINE_KEY, next)
-  }
 
   return (
     <div className="doc-viewer-root">
-      <div className="doc-engine-bar">
-        <span className="reply-file-chip-meta">{kind.toUpperCase()} 渲染引擎</span>
-        <div className="git-scope-switch" role="group" aria-label="文档渲染引擎">
-          <Tooltip content="100% 本地纯开源渲染，零外部请求">
-            <button
-              type="button"
-              className={`view-switch-btn ${engine === 'oss' ? 'is-active' : ''}`}
-              onClick={() => switchEngine('oss')}
-            >
-              开源引擎
-            </button>
-          </Tooltip>
-          <Tooltip content="uDoc Rust/WASM 高保真排版（注意：免费模式每次打开会联网获取许可并上报匿名用量）">
-            <button
-              type="button"
-              className={`view-switch-btn ${engine === 'udoc' ? 'is-active' : ''}`}
-              onClick={() => switchEngine('udoc')}
-            >
-              WASM 高保真
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-
-      {engine === 'udoc' ? (
-        <UDocWasmPanel src={src} filename={filename} />
-      ) : kind === 'pdf' ? (
+      {kind === 'pdf' ? (
         <div className="doc-stage">
           <Suspense
             fallback={

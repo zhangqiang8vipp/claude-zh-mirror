@@ -16,7 +16,6 @@ const WaveAudioPlayer = lazy(() => import('./viewers/WaveAudioPlayer'))
 const DocumentViewer = lazy(() => import('./viewers/DocumentViewer'))
 const CodeMonacoViewer = lazy(() => import('./viewers/CodeMonacoViewer'))
 const CsvTableViewer = lazy(() => import('./viewers/CsvTableViewer'))
-const Model3DViewer = lazy(() => import('./viewers/Model3DViewer'))
 const ZipViewer = lazy(() => import('./viewers/ZipViewer'))
 const SqliteViewer = lazy(() => import('./viewers/SqliteViewer'))
 
@@ -236,11 +235,7 @@ function InspectorFilePreview({
       )
     }
     if (kind === 'model3d' || kind === 'envmap') {
-      return (
-        <Suspense fallback={<div className="inspector-empty">正在加载 3D / HDR 渲染引擎…</div>}>
-          <Model3DViewer path={filePreview.path} kind={kind} />
-        </Suspense>
-      )
+      return <div className="inspector-empty">3D / HDR 预览已精简以保持安装包轻巧，可用上方「定位」或「打开」在 Windows 查看。</div>
     }
     if (kind === 'zip') {
       return (

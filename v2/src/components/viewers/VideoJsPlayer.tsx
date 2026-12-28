@@ -1,6 +1,4 @@
 import { useEffect, useRef } from 'react'
-import { Video, VideoPlayer, VideoSkin } from '@videojs/react/video'
-import '@videojs/react/video/skin.css'
 import { registerMediaPlayer } from '../../lib/media-playback'
 
 interface VideoJsPlayerProps {
@@ -10,36 +8,28 @@ interface VideoJsPlayerProps {
   maxHeight?: number
 }
 
+// Native HTML5 video player (replaces heavy @videojs/react HLS/DASH bundle).
 export default function VideoJsPlayer({ src, title, muted = true, maxHeight = 420 }: VideoJsPlayerProps) {
-  const hostRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
 
   useEffect(() => {
-    const host = hostRef.current
-    if (!host) return
-    let detach = () => {}
-    const bind = () => {
-      const el = host.querySelector('video')
-      if (el) {
-        detach()
-        detach = registerMediaPlayer(el)
-      }
-    }
-    bind()
-    const observer = new MutationObserver(bind)
-    observer.observe(host, { childList: true, subtree: true })
-    return () => {
-      observer.disconnect()
-      detach()
-    }
+    const el = videoRef.current
+    if (!el) return
+    return registerMediaPlayer(el)
   }, [src])
 
   return (
-    <div ref={hostRef} className="vjs-wrap" style={{ maxHeight }}>
-      <VideoPlayer title={title}>
-        <VideoSkin>
-          <Video src={src} muted={muted} playsInline preload="metadata" />
-        </VideoSkin>
-      </VideoPlayer>
+    <div className="vjs-wrap" style={{ maxHeight }}>
+      <video
+        ref={videoRef}
+        src={src}
+        title={title}
+        controls
+        muted={muted}
+        playsInline
+        preload="metadata"
+        style={{ width: '100%', maxHeight, display: 'block', borderRadius: 8, background: '#000' }}
+      />
     </div>
   )
 }

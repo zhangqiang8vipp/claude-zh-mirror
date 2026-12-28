@@ -276,6 +276,7 @@ interface WorkbenchState {
   composerDraft: string
   inspectorOpen: boolean
   settingsOpen: boolean
+  onboardingOpen: boolean
   sdkOpen: boolean
   terminalOpen: boolean
   commandOpen: boolean
@@ -317,6 +318,7 @@ interface WorkbenchState {
   setComposerError: (error: string | null) => void
   setInspectorOpen: (open: boolean) => void
   setSettingsOpen: (open: boolean) => void
+  setOnboardingOpen: (open: boolean) => void
   setSdkOpen: (open: boolean) => void
   setTerminalOpen: (open: boolean) => void
   setCommandOpen: (open: boolean) => void
@@ -389,6 +391,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   composerDraft: readStringPref(CLI_DRAFT_KEY) || '',
   inspectorOpen: readBoolPref(INSPECTOR_OPEN_KEY, true),
   settingsOpen: false,
+  onboardingOpen: false,
   sdkOpen: false,
   terminalOpen: readBoolPref(TERMINAL_OPEN_KEY, true),
   commandOpen: false,
@@ -772,6 +775,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   setSettingsOpen(open) {
     set({ settingsOpen: open })
+  },
+
+  setOnboardingOpen(open) {
+    set({ onboardingOpen: open })
   },
 
   setSdkOpen(open) {

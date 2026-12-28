@@ -1,93 +1,60 @@
-import { useMemo } from 'react'
-import Editor, { loader } from '@monaco-editor/react'
-import * as monaco from 'monaco-editor'
-
-// Bundle local Monaco so the workbench stays 100% offline with zero CDN fetches.
-loader.config({ monaco })
-
-const EXT_TO_LANG: Record<string, string> = {
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  jsx: 'javascript',
-  ts: 'typescript',
-  tsx: 'typescript',
-  py: 'python',
-  json: 'json',
-  jsonc: 'json',
-  md: 'markdown',
-  mdx: 'markdown',
-  css: 'css',
-  scss: 'scss',
-  less: 'less',
-  html: 'html',
-  htm: 'html',
-  xml: 'xml',
-  svg: 'xml',
-  yaml: 'yaml',
-  yml: 'yaml',
-  toml: 'ini',
-  ini: 'ini',
-  conf: 'ini',
-  sh: 'shell',
-  bash: 'shell',
-  zsh: 'shell',
-  ps1: 'powershell',
-  bat: 'bat',
-  sql: 'sql',
-  rs: 'rust',
-  go: 'go',
-  java: 'java',
-  kt: 'kotlin',
-  c: 'c',
-  h: 'c',
-  cpp: 'cpp',
-  hpp: 'cpp',
-  cs: 'csharp',
-  rb: 'ruby',
-  php: 'php',
-  lua: 'lua',
-  r: 'r',
-  graphql: 'graphql',
-}
-
-function detectLanguage(posixPath: string): string {
-  const base = posixPath.slice(posixPath.lastIndexOf('/') + 1).toLowerCase()
-  if (base === 'dockerfile') return 'dockerfile'
-  const dot = base.lastIndexOf('.')
-  if (dot < 0) return 'plaintext'
-  return EXT_TO_LANG[base.slice(dot + 1)] || 'plaintext'
-}
+import { useMemo, useState } from 'react'
+import { Check, Copy, WrapText } from 'lucide-react'
+import { copyText } from '../../lib/utils'
 
 interface CodeMonacoViewerProps {
   path: string
   text: string
 }
 
+// Lightweight read-only code viewer (replaces heavy Monaco editor bundle to keep dist/MSI small and offline).
 export default function CodeMonacoViewer({ path, text }: CodeMonacoViewerProps) {
-  const language = useMemo(() => detectLanguage(path), [path])
-  const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  const [wrap, setWrap] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const lines = useMemo(() => text.split(/\r?\n/), [text])
+  const ext = useMemo(() => {
+    const base = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+    if (base === 'dockerfile') return 'dockerfile'
+    const dot = base.lastIndexOf('.')
+    return dot >= 0 ? base.slice(dot + 1) : 'text'
+  }, [path])
+
+  async function handleCopy() {
+    if (await copyText(text)) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    }
+  }
 
   return (
-    <div className="monaco-viewer-wrap">
-      <Editor
-        value={text}
-        language={language}
-        theme={isDark ? 'vs-dark' : 'vs'}
-        loading={<div className="inspector-empty">正在加载代码编辑器…</div>}
-        options={{
-          readOnly: true,
-          domReadOnly: true,
-          minimap: { enabled: false },
-          fontSize: 12.5,
-          lineNumbersMinChars: 3,
-          scrollBeyondLastLine: false,
-          wordWrap: 'off',
-          automaticLayout: true,
-          renderLineHighlight: 'line',
-          padding: { top: 8, bottom: 8 },
-        }}
-      />
+    <div className="monaco-viewer-wrap lite-code-viewer">
+      <div className="lite-code-toolbar">
+        <span className="reply-file-chip-meta">{ext.toUpperCase()} · {lines.length} 行</span>
+        <div className="inline-flex items-center gap-2">
+          <button
+            type="button"
+            className={`mini-link inline-flex items-center gap-1${wrap ? ' is-active' : ''}`}
+            onClick={() => setWrap((v) => !v)}
+          >
+            <WrapText size={12} /> 换行
+          </button>
+          <button type="button" className="mini-link inline-flex items-center gap-1" onClick={() => void handleCopy()}>
+            {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? '已复制' : '复制'}
+          </button>
+        </div>
+      </div>
+      <div className={`lite-code-scroll${wrap ? ' is-wrap' : ''}`}>
+        <table className="lite-code-table">
+          <tbody>
+            {lines.map((line, idx) => (
+              <tr key={idx}>
+                <td className="lite-code-ln">{idx + 1}</td>
+                <td className="lite-code-text">{line || ' '}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

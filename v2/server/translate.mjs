@@ -63,6 +63,7 @@ export class Translator {
     timeoutMs = 25000,
     breakerThreshold = 2,
     breakerCooldownMs = 45000,
+    enableGoogleFallback = true,
     now = () => Date.now(),
     log = console,
   } = {}) {
@@ -71,6 +72,7 @@ export class Translator {
     this.timeoutMs = timeoutMs
     this.breakerThreshold = Math.max(1, Number(breakerThreshold) || 2)
     this.breakerCooldownMs = Math.max(0, Number(breakerCooldownMs) || 45000)
+    this.enableGoogleFallback = Boolean(enableGoogleFallback)
     this.now = now
     this.log = log
     this.cache = new Map()
@@ -106,16 +108,26 @@ export class Translator {
     }))
   }
 
+  isGoogleFallbackEnabled(config) {
+    if (!this.enableGoogleFallback) return false
+    return config?.mt?.google?.enabled !== false
+  }
+
   async describe() {
     const config = await this.readConfig()
     const providers = this.providerSummary(config)
+    const llmAvailable = providers.some((provider) => provider.configured && provider.models.length > 0)
+    const googleEnabled = this.isGoogleFallbackEnabled(config)
     return {
-      available: providers.some((provider) => provider.configured && provider.models.length > 0),
+      available: llmAvailable || googleEnabled,
+      llmAvailable,
+      googleFallback: googleEnabled,
       providers,
       mt: {
         baidu: Boolean(config?.mt?.baidu?.appId && config?.mt?.baidu?.secretKey),
         niutrans: Boolean(config?.mt?.niutrans?.apiKey),
         microsoft: Boolean(config?.mt?.microsoft?.key),
+        google: googleEnabled,
       },
     }
   }
@@ -215,13 +227,73 @@ export class Translator {
       }
     }
 
-    throw new TranslationError('All translation providers failed', failures)
+    if (this.isGoogleFallbackEnabled(config)) {
+      const googleResult = await this.callGoogleFree(direction, text, { signal }, failures)
+      if (googleResult) {
+        this.setCached(direction, text, googleResult)
+        return googleResult
+      }
+    }
+
+    throw new TranslationError(
+      this.isGoogleFallbackEnabled(config)
+        ? '翻译不可用：LLM 未配置或失败，且 Google 免费翻译不可达（请检查本机代理或在「设置」填入 API Key）'
+        : 'All translation providers failed',
+      failures,
+    )
   }
 
-  async translate(direction, text, { signal } = {}) {
+  // Run free Google Translate fallback strictly on Windows (never send Chinese text into the isolated WSL distro).
+  async callGoogleFree(direction, text, { signal } = {}, failures = []) {
+    const targetLang = direction === 'outgoing' ? 'en' : 'zh-CN'
+    const googleTimeout = Math.min(this.timeoutMs, 10000)
+    const endpoints = [
+      {
+        name: 'google-gtx',
+        url: `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${targetLang}&dt=t&q=${encodeURIComponent(text)}`,
+        parse: (data) => (Array.isArray(data?.[0]) ? data[0].map((seg) => seg?.[0] || '').join('').trim() : ''),
+      },
+      {
+        name: 'google-clients5',
+        url: `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${targetLang}&q=${encodeURIComponent(text)}`,
+        parse: (data) => {
+          if (!Array.isArray(data) || data.length === 0) return ''
+          return (Array.isArray(data[0]) ? data.map((x) => (Array.isArray(x) ? x[0] : x)).join('') : data.join('')).trim()
+        },
+      },
+    ]
+
+    for (const ep of endpoints) {
+      if (signal?.aborted) throw abortError()
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), googleTimeout)
+      const fetchSignal = signal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([controller.signal, signal])
+        : controller.signal
+      try {
+        const res = await this.fetchImpl(ep.url, { signal: fetchSignal })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = await res.json()
+        const out = ep.parse(data)
+        if (!out) throw new Error('empty translation output')
+        return { text: out, translated: true, provider: ep.name, model: 'google-free' }
+      } catch (error) {
+        if (signal?.aborted || (error?.name === 'AbortError' && signal?.aborted)) throw error
+        failures.push(`${ep.name}: ${error.message}`)
+        this.log.warn?.(`[translate] ${ep.name} failed: ${error.message}`)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    return null
+  }
+
+  async translate(direction, text, { signal, skipCache = false } = {}) {
     if (signal?.aborted) throw abortError()
-    const cached = this.getCached(direction, text)
-    if (cached) return { ...cached, cached: true }
+    if (!skipCache) {
+      const cached = this.getCached(direction, text)
+      if (cached) return { ...cached, cached: true }
+    }
 
     const key = this.cacheKey(direction, text)
     let entry = this.inflight.get(key)

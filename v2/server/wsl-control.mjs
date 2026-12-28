@@ -62,6 +62,41 @@ export function parseWslListVerbose(text, targetDistro) {
   }
 }
 
+export function parseWslDistroList(text) {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\0/g, '').trim())
+    .filter(Boolean)
+  const items = []
+  for (const line of lines) {
+    const match = line.match(/^(\*\s+)?(\S+)\s+(\S+)\s+(\d+)$/)
+    if (!match) continue
+    const [, defaultMark, name, state, versionStr] = match
+    items.push({
+      distro: name,
+      isDefault: Boolean(defaultMark),
+      running: /^running$/i.test(state),
+      state,
+      version: Number(versionStr) || null,
+    })
+  }
+  return items
+}
+
+export async function listWslDistros() {
+  if (process.platform !== 'win32') return []
+  try {
+    const { stdout } = await execFileAsync('wsl.exe', ['-l', '-v'], {
+      encoding: 'buffer',
+      timeout: 8000,
+      windowsHide: true,
+    })
+    return parseWslDistroList(decodeWslText(stdout))
+  } catch {
+    return []
+  }
+}
+
 export async function getWslDistroStatus(distro, { force = false } = {}) {
   const safeDistro = assertValidDistro(distro)
   if (process.platform !== 'win32') {

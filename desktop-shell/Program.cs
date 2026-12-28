@@ -26,15 +26,19 @@ static class LinkOpener
     public static async Task<bool> OpenInWslBrowser(string url, bool cdp = false)
     {
         if (!IsHttpUrl(url)) return false;
-        try
+        var payload = JsonSerializer.Serialize(new { mode = cdp ? "cdp" : "normal", url });
+        foreach (var endpoint in new[] { "http://127.0.0.1:18780/api/desktop/action/open-wsl-chrome", "http://127.0.0.1:18765/api/open-wsl-chrome" })
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            var payload = JsonSerializer.Serialize(new { mode = cdp ? "cdp" : "normal", url });
-            using var body = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var res = await http.PostAsync("http://127.0.0.1:18765/api/open-wsl-chrome", body);
-            return res.IsSuccessStatusCode;
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+                using var body = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var res = await http.PostAsync(endpoint, body);
+                if (res.IsSuccessStatusCode) return true;
+            }
+            catch { }
         }
-        catch { return false; }
+        return false;
     }
 }
 
@@ -507,79 +511,195 @@ class MainForm : Form
         return false;
     }
 
-    private static string ResolveNodeExecutable()
+    private static void TryAddBestNodeUnder(string root, bool versionSubdirs, ref Version? bestVer, ref string? bestPath)
     {
-        // Bypass mise shims directly so we do not spawn extra mise.exe + conhost.exe wrapper processes.
-        string? miseData = Environment.GetEnvironmentVariable("MISE_DATA_DIR");
-        string[] candidateRoots = string.IsNullOrWhiteSpace(miseData)
-            ? new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mise", "installs", "node") }
-            : new[] { Path.Combine(miseData, "installs", "node") };
-
-        Version? bestVer = null;
-        string? bestPath = null;
-        foreach (string root in candidateRoots)
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
+        try
         {
-            if (!Directory.Exists(root)) continue;
-            try
+            if (!versionSubdirs)
             {
-                foreach (string dir in Directory.GetDirectories(root))
+                string exe = Path.Combine(root, "node.exe");
+                if (File.Exists(exe) && bestPath == null) bestPath = exe;
+                return;
+            }
+            foreach (string dir in Directory.GetDirectories(root))
+            {
+                string exe = Path.Combine(dir, "node.exe");
+                if (!File.Exists(exe)) exe = Path.Combine(dir, "installation", "node.exe");
+                if (!File.Exists(exe)) continue;
+                string name = Path.GetFileName(dir).TrimStart('v', 'V');
+                if (Version.TryParse(name, out var ver))
                 {
-                    string exe = Path.Combine(dir, "node.exe");
-                    if (!File.Exists(exe)) continue;
-                    string name = Path.GetFileName(dir).TrimStart('v', 'V');
-                    if (Version.TryParse(name, out var ver))
+                    if (bestVer == null || ver > bestVer)
                     {
-                        if (bestVer == null || ver > bestVer)
-                        {
-                            bestVer = ver;
-                            bestPath = exe;
-                        }
-                    }
-                    else if (bestPath == null)
-                    {
+                        bestVer = ver;
                         bestPath = exe;
                     }
                 }
+                else if (bestPath == null)
+                {
+                    bestPath = exe;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static string? ResolveNodeExecutable()
+    {
+        // Prefer real node.exe binaries over shim wrappers so we avoid extra conhost/mise processes.
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string? miseData = Environment.GetEnvironmentVariable("MISE_DATA_DIR");
+        string? nvmHome = Environment.GetEnvironmentVariable("NVM_HOME");
+
+        Version? bestVer = null;
+        string? bestPath = null;
+        TryAddBestNodeUnder(
+            string.IsNullOrWhiteSpace(miseData)
+                ? Path.Combine(localAppData, "mise", "installs", "node")
+                : Path.Combine(miseData, "installs", "node"),
+            true, ref bestVer, ref bestPath);
+        TryAddBestNodeUnder(string.IsNullOrWhiteSpace(nvmHome) ? Path.Combine(appData, "nvm") : nvmHome, true, ref bestVer, ref bestPath);
+        TryAddBestNodeUnder(Path.Combine(appData, "fnm", "node-versions"), true, ref bestVer, ref bestPath);
+        TryAddBestNodeUnder(Path.Combine(localAppData, "Volta", "tools", "image", "node"), true, ref bestVer, ref bestPath);
+        if (bestPath != null) return bestPath;
+
+        foreach (var scoopRoot in new[]
+        {
+            Path.Combine(userProfile, "scoop", "apps"),
+            @"D:\dev\scoop\apps",
+        })
+        {
+            if (!Directory.Exists(scoopRoot)) continue;
+            try
+            {
+                foreach (string appDir in Directory.GetDirectories(scoopRoot, "nodejs*"))
+                {
+                    TryAddBestNodeUnder(Path.Combine(appDir, "current"), false, ref bestVer, ref bestPath);
+                }
             }
             catch { }
+            if (bestPath != null) return bestPath;
         }
-        if (bestPath != null) return bestPath;
+
+        foreach (var fixedDir in new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs"),
+        })
+        {
+            TryAddBestNodeUnder(fixedDir, false, ref bestVer, ref bestPath);
+            if (bestPath != null) return bestPath;
+        }
 
         string? pathEnv = Environment.GetEnvironmentVariable("PATH");
         if (!string.IsNullOrEmpty(pathEnv))
         {
+            string? shimFallback = null;
             foreach (string entry in pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                if (entry.Contains("shims", StringComparison.OrdinalIgnoreCase)) continue;
                 try
                 {
                     string exe = Path.Combine(entry, "node.exe");
-                    if (File.Exists(exe)) return exe;
+                    if (!File.Exists(exe)) continue;
+                    if (entry.Contains("shims", StringComparison.OrdinalIgnoreCase))
+                    {
+                        shimFallback ??= exe;
+                        continue;
+                    }
+                    return exe;
                 }
                 catch { }
             }
+            if (shimFallback != null) return shimFallback;
         }
-        return "node";
+        return null;
     }
 
-    private static Process? StartNodeHidden(string scriptPath, string workDir)
+    private string ReadConfiguredDistro()
     {
         try
         {
-            string nodeExe = ResolveNodeExecutable();
-            return Process.Start(new ProcessStartInfo(nodeExe, $"\"{scriptPath}\"")
+            string statePath = Path.Combine(_rootDir, "v2-data", "state.json");
+            if (File.Exists(statePath))
             {
-                WorkingDirectory = workDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            });
+                var root = JsonNode.Parse(File.ReadAllText(statePath, Encoding.UTF8)) as JsonObject;
+                string? distro = root?["settings"]?["distro"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(distro)) return distro.Trim();
+            }
         }
-        catch { return null; }
+        catch { }
+        return "claude";
+    }
+
+    private void EnsureConfigExists()
+    {
+        try
+        {
+            if (File.Exists(_configPath)) return;
+            string example = Path.Combine(_rootDir, "config.example.json");
+            if (File.Exists(example)) File.Copy(example, _configPath, overwrite: false);
+        }
+        catch { }
+    }
+
+    private static (Process? proc, StringBuilder stderrBuf) StartNodeHidden(string nodeExe, string scriptPath, string workDir)
+    {
+        var stderrBuf = new StringBuilder();
+        try
+        {
+            var p = new Process
+            {
+                StartInfo = new ProcessStartInfo(nodeExe, $"\"{scriptPath}\"")
+                {
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    RedirectStandardError = true,
+                }
+            };
+            p.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data == null) return;
+                lock (stderrBuf)
+                {
+                    if (stderrBuf.Length < 1800) stderrBuf.AppendLine(e.Data);
+                }
+            };
+            p.Start();
+            p.BeginErrorReadLine();
+            return (p, stderrBuf);
+        }
+        catch (Exception ex)
+        {
+            stderrBuf.AppendLine(ex.Message);
+            return (null, stderrBuf);
+        }
+    }
+
+    private void ShowStartupError(string message)
+    {
+        try
+        {
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(() => ShowStartupError(message)));
+                return;
+            }
+            ThemedDialogForm.ShowAlert(this, message, "Claude ZH 启动检查", ThemedDialogKind.Warning, _isDark);
+        }
+        catch
+        {
+            try { MessageBox.Show(message, "Claude ZH 启动检查", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
+        }
     }
 
     private async Task EnsureBackendRunningAsync()
     {
+        EnsureConfigExists();
         if (_useV2)
         {
             if (await PingAsync($"http://127.0.0.1:{_appPort}/api/ping"))
@@ -587,8 +707,48 @@ class MainForm : Form
                 _lastBackendOnline = true;
                 return;
             }
-            StartNodeHidden(Path.Combine(_rootDir, "v2", "server", "index.mjs"), _rootDir);
+            string? nodeExe = ResolveNodeExecutable();
+            if (nodeExe == null)
+            {
+                _lastBackendOnline = false;
+                ShowStartupError("未检测到 Node.js（需要 Node.js 20/22+）。\n请先安装 Node.js LTS（或 winget install OpenJS.NodeJS.LTS），然后重新启动 Claude ZH。");
+                return;
+            }
+            string v2Dir = Path.Combine(_rootDir, "v2");
+            string serverEntry = Path.Combine(v2Dir, "server", "index.mjs");
+            if (!File.Exists(serverEntry))
+            {
+                _lastBackendOnline = false;
+                ShowStartupError($"未找到工作台后端文件：\n{serverEntry}\n请确认解压了完整发行包或已切换到 v2.0-react-workbench 分支。");
+                return;
+            }
+            if (!Directory.Exists(Path.Combine(v2Dir, "node_modules")))
+            {
+                _lastBackendOnline = false;
+                ShowStartupError("未检测到 v2/node_modules 依赖目录。\n请双击根目录「启动-Claude中文镜像.bat」自动安装，或在 v2 目录执行：\npnpm install --prod");
+                return;
+            }
+            if (!File.Exists(Path.Combine(v2Dir, "dist", "index.html")))
+            {
+                _lastBackendOnline = false;
+                ShowStartupError("未找到前端构建产物 v2/dist/index.html。\n请下载完整 Release 包，或在 v2 目录执行 pnpm build。");
+                return;
+            }
+            var (proc, stderrBuf) = StartNodeHidden(nodeExe, serverEntry, _rootDir);
             _lastBackendOnline = await PingAsync($"http://127.0.0.1:{_appPort}/api/ping", attempts: 40, delayMs: 200);
+            if (!_lastBackendOnline)
+            {
+                string detail;
+                lock (stderrBuf) detail = stderrBuf.ToString().Trim();
+                if (proc != null && proc.HasExited)
+                {
+                    ShowStartupError($"v2 后台服务启动失败（退出码 {proc.ExitCode}）：\n" + (detail.Length > 0 ? detail : "无错误输出"));
+                }
+                else
+                {
+                    ShowStartupError("v2 后台服务在 8 秒内未响应（端口 18780）。\n" + (detail.Length > 0 ? detail : "请检查防火墙或端口占用。"));
+                }
+            }
             return;
         }
         await EnsureLegacyBackendAsync();
@@ -602,10 +762,11 @@ class MainForm : Form
             return;
         }
 
+        string distro = ReadConfiguredDistro();
         // Legacy v1.9.16 path: WSL systemd services + local Node.js server.
         try
         {
-            Process.Start(new ProcessStartInfo("wsl.exe", "-d claude -u root -- systemctl start mihomo claude-vnc claude-novnc claude-clip-sse claude-x99-control")
+            Process.Start(new ProcessStartInfo("wsl.exe", $"-d {distro} -u root -- systemctl start mihomo claude-vnc claude-novnc claude-clip-sse claude-x99-control")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -614,7 +775,14 @@ class MainForm : Form
         }
         catch { }
 
-        StartNodeHidden(Path.Combine(_rootDir, "server.js"), _rootDir);
+        string? nodeExe = ResolveNodeExecutable();
+        if (nodeExe == null)
+        {
+            _lastBackendOnline = false;
+            ShowStartupError("未检测到 Node.js，无法启动旧版桌面桥（18765）。");
+            return;
+        }
+        StartNodeHidden(nodeExe, Path.Combine(_rootDir, "server.js"), _rootDir);
         _lastBackendOnline = await PingAsync("http://127.0.0.1:18765/api/vnc-ready", attempts: 40, delayMs: 200);
     }
 
@@ -634,7 +802,16 @@ class MainForm : Form
         await EnsureBackendRunningAsync();
 
         string userData = Path.Combine(_rootDir, "webview2-data");
-        var env = await CoreWebView2Environment.CreateAsync(null, userData, WebViewIsolation.CreateEnvironmentOptions());
+        CoreWebView2Environment env;
+        try
+        {
+            env = await CoreWebView2Environment.CreateAsync(null, userData, WebViewIsolation.CreateEnvironmentOptions());
+        }
+        catch (Exception ex)
+        {
+            ShowStartupError("未检测到 Microsoft Edge WebView2 运行时，无法显示界面。\n请安装 WebView2 Evergreen Runtime（https://go.microsoft.com/fwlink/p/?LinkId=2124703）后重试。\n\n详情：" + ex.Message);
+            return;
+        }
         _webviewEnv = env;
         await _webView.EnsureCoreWebView2Async(env);
 

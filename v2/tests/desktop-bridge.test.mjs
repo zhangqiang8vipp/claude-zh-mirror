@@ -378,9 +378,9 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
       stdin: {
         end(data = '') {
           record.script = String(data)
-          if (record.script.includes('setsid -f /usr/local/bin/claude-desktop')) nativeStarted = true
+          if (record.script.includes('setsid -f "$CLAUDE_BIN"')) nativeStarted = true
           if (record.script.includes('kill "$p"')) nativeStarted = false
-          if (record.script.includes('setsid -f /usr/bin/xtigervncviewer')) viewerStarted = true
+          if (record.script.includes('setsid -f "$VIEWER_BIN"')) viewerStarted = true
           queueMicrotask(() => {
             if (record.script.includes('echo "$SHARED $NATIVE $X99 $VNC_SVC"')) {
               const x99 = !nativeStarted && viewerStarted ? 'active' : 'inactive'
@@ -404,17 +404,20 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
       unref() {},
     }
   }
-  const bridge = createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, spawnImpl, log: { warn() {} } })
+  const bridge = createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, wslDistro: 'my-distro', spawnImpl, log: { warn() {} } })
   const viewerRes = await bridge.controlWslgViewer('start')
   assert.equal(viewerRes.ok, true)
   assert.equal(viewerRes.active, true)
   assert.equal(viewerRes.desktopActive, true)
   assert.equal(viewerRes.desktopMode, 'x99')
   assert.equal(viewerRes.vncActive, true)
-  const viewerLaunch = calls.find((c) => c.script.includes('setsid -f /usr/bin/xtigervncviewer'))
+  const viewerLaunch = calls.find((c) => c.script.includes('setsid -f "$VIEWER_BIN"'))
   assert.ok(viewerLaunch)
+  assert.ok(viewerLaunch.args.includes('my-distro'))
   assert.equal(viewerLaunch.options.windowsHide, true)
   assert.notEqual(viewerLaunch.options.detached, true)
+  assert.match(viewerLaunch.script, /command -v xtigervncviewer/)
+  assert.match(viewerLaunch.script, /NO_WSLG_SOCKET/)
   assert.match(viewerLaunch.script, />\/tmp\/wslg-vnc-viewer\.log 2>&1/)
 
   const nativeRes = await bridge.controlWslgNative('start')
@@ -423,17 +426,76 @@ test('desktop bridge launches WSLg native and shared viewer silently via setsid 
   assert.equal(nativeRes.desktopActive, true)
   assert.equal(nativeRes.desktopMode, 'native')
   assert.equal(nativeRes.vncActive, false)
-  const nativeLaunch = calls.find((c) => c.script.includes('setsid -f /usr/local/bin/claude-desktop'))
+  const nativeLaunch = calls.find((c) => c.script.includes('setsid -f "$CLAUDE_BIN"'))
   assert.ok(nativeLaunch)
+  assert.ok(nativeLaunch.args.includes('my-distro'))
   assert.equal(nativeLaunch.options.windowsHide, true)
   assert.notEqual(nativeLaunch.options.detached, true)
   assert.match(nativeLaunch.script, /toolkit-accessibility false/)
+  assert.match(nativeLaunch.script, /NO_WSLG_SOCKET/)
+  assert.match(nativeLaunch.script, /NO_CLAUDE_DESKTOP/)
   assert.match(nativeLaunch.script, />\/tmp\/claude-desktop-wslg\.log 2>&1/)
   assert.equal(nativeLaunch.script.includes('--disable-gpu'), false)
   assert.equal(nativeLaunch.script.includes('--force-renderer-accessibility'), false)
   assert.equal(nativeLaunch.script.includes('--ozone-platform=x11'), false)
 
+  bridge.setDistro('other-distro')
   const stopRes = await bridge.controlWslgNative('stop')
   assert.equal(stopRes.ok, true)
   assert.equal(bridge.isAutoStartSuppressed(), true)
+  assert.ok(calls.some((c) => c.args.includes('other-distro')))
+})
+
+test('desktop bridge translates missing WSLg socket, viewer, and claude-desktop into clear errors', async () => {
+  if (process.platform !== 'win32') return
+  const makeBridge = (stderrMsg) => {
+    const spawnImpl = (command, args) => {
+      const stdoutHandlers = []
+      const stderrHandlers = []
+      const closeHandlers = []
+      return {
+        killed: false,
+        stdin: {
+          end(data = '') {
+            const isLaunch = data.includes('setsid -f')
+            queueMicrotask(() => {
+              if (data.includes('echo "$SHARED $NATIVE $X99 $VNC_SVC"')) {
+                for (const cb of stdoutHandlers) cb('inactive inactive inactive inactive\n')
+                for (const cb of closeHandlers) cb(0)
+                return
+              }
+              if (isLaunch) {
+                for (const cb of stderrHandlers) cb(stderrMsg)
+                for (const cb of closeHandlers) cb(10)
+                return
+              }
+              for (const cb of closeHandlers) cb(0)
+            })
+          },
+        },
+        stdout: { on: (ev, cb) => { if (ev === 'data') stdoutHandlers.push(cb) } },
+        stderr: { on: (ev, cb) => { if (ev === 'data') stderrHandlers.push(cb) } },
+        on: (ev, cb) => {
+          if (ev === 'close') {
+            closeHandlers.push(cb)
+            if (!args.includes('sh')) queueMicrotask(() => cb(0))
+          }
+        },
+        kill() {},
+        unref() {},
+      }
+    }
+    return createDesktopBridge({ repoRoot: FIXTURE_REPO_ROOT, spawnImpl, log: { warn() {} } })
+  }
+  const noWslg = await makeBridge('NO_WSLG_SOCKET\n').controlWslgNative('start')
+  assert.equal(noWslg.ok, false)
+  assert.match(noWslg.error, /WSLg/)
+
+  const noClaude = await makeBridge('NO_CLAUDE_DESKTOP\n').controlWslgNative('start')
+  assert.equal(noClaude.ok, false)
+  assert.match(noClaude.error, /claude-desktop/)
+
+  const noViewer = await makeBridge('NO_VNCVIEWER\n').controlWslgViewer('start')
+  assert.equal(noViewer.ok, false)
+  assert.match(noViewer.error, /xtigervncviewer/)
 })

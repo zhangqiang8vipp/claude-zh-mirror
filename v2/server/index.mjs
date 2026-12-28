@@ -42,7 +42,7 @@ import {
 } from './quota.mjs'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
-const V2_VERSION = '2.0.5'
+const V2_VERSION = '2.0.6'
 // Restrict browser fetches, frames, images, fonts, and sockets to loopback origins only so nothing leaks off Windows.
 const LOOPBACK_CSP = [
   "default-src 'self' data: blob:",
@@ -178,7 +178,7 @@ export async function createWorkbenchServer({
   const gitImpl = new WslGitService({ distro: settings.distro || DEFAULT_DISTRO })
   const claudeSessionsImpl = claudeSessions || new ClaudeSessionManager({ distro: settings.distro || DEFAULT_DISTRO, log })
   const terminalImpl = terminal || createTerminalManager({ distro: settings.distro || DEFAULT_DISTRO, log })
-  const desktopImpl = desktopBridge || createDesktopBridge({ repoRoot: ROOT_DIR, log })
+  const desktopImpl = desktopBridge || createDesktopBridge({ repoRoot: ROOT_DIR, wslDistro: settings.distro || DEFAULT_DISTRO, log })
   const activeTurns = new Map()
   const sseClients = new Set()
   const slashCommandCache = new Map()
@@ -2419,6 +2419,7 @@ export async function createWorkbenchServer({
       workspacesCache.clear()
       gitReadCache.clear()
       claudeSessionsImpl.setDistro?.(settings.distro)
+      desktopImpl.setDistro?.(settings.distro)
       emit(null, { type: 'settings.updated', settings: publicSettings(settings) })
       return sendJson(res, 200, { ok: true, settings: publicSettings(settings) })
     }

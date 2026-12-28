@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -e
 unset WSL_DISTRO_NAME WSL_INTEROP WSLENV WSL2_GUI_APPS_ENABLED
-export TZ="America/New_York"
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
+export HOME="${HOME:-/home/claude}"
+export TZ="${TZ:-America/New_York}"
+if [ -f /etc/timezone ]; then
+  export TZ="$(head -n 1 /etc/timezone | tr -d '[:space:]')"
+fi
+export LANG="${LANG:-en_US.UTF-8}"
+export LC_ALL="${LC_ALL:-en_US.UTF-8}"
 export DISPLAY=":99"
-export XDG_RUNTIME_DIR="/run/user/1000"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
 
 # Enable Linux AT-SPI accessibility tree (read-only mirror, no OCR / no extra API calls)
 gsettings set org.gnome.desktop.interface toolkit-accessibility true 2>/dev/null || true
@@ -18,8 +22,8 @@ rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
 sleep 1
 
 # Openbox config: auto-maximize Claude without titlebar decorations
-mkdir -p /home/claude/.config/openbox
-cat <<'OBEOF' > /home/claude/.config/openbox/rc.xml
+mkdir -p "$HOME/.config/openbox"
+cat <<'OBEOF' > "$HOME/.config/openbox/rc.xml"
 <?xml version="1.0" encoding="UTF-8"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">
   <focus>
@@ -42,12 +46,12 @@ XVNC_PID=$!
 sleep 1.5
 
 # 2. Start Openbox window manager on :99
-openbox --config-file /home/claude/.config/openbox/rc.xml >/tmp/openbox99.log 2>&1 &
+openbox --config-file "$HOME/.config/openbox/rc.xml" >/tmp/openbox99.log 2>&1 &
 sleep 0.5
 
 # 2b. Start tint2 taskbar on :99 (click to switch between Claude app and Chrome)
-mkdir -p /home/claude/.config/tint2
-tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
+mkdir -p "$HOME/.config/tint2"
+tint2 -c "$HOME/.config/tint2/tint2rc" >/tmp/tint2-99.log 2>&1 &
 sleep 0.5
 
 # 3. Unlock GNOME Keyring and launch Claude Desktop on :99 (noVNC websockify runs in claude-novnc.service)
@@ -65,14 +69,14 @@ while true; do
     exit 1
   fi
   if ! pgrep -x tint2 >/dev/null 2>&1; then
-    tint2 -c /home/claude/.config/tint2/tint2rc >/tmp/tint2-99.log 2>&1 &
+    tint2 -c "$HOME/.config/tint2/tint2rc" >/tmp/tint2-99.log 2>&1 &
   fi
   # Launch Claude only when the main process is not running. Re-running the
   # single-instance binary while it is alive steals focus back to Claude every
   # loop iteration and makes the :99 window switcher appear broken.
   if ! pgrep -u "$(id -u)" -f '^/usr/lib/claude-desktop/claude-desktop --disable-gpu' >/dev/null 2>&1; then
     CLAUDE_A11Y_FLAG="--force-renderer-accessibility"
-    if [ -f /home/claude/.config/claude-zh-a11y.disabled ]; then
+    if [ -f "$HOME/.config/claude-zh-a11y.disabled" ]; then
       CLAUDE_A11Y_FLAG=""
     fi
     # shellcheck disable=SC2086

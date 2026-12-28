@@ -56,6 +56,7 @@ export function createDesktopBridge({
   ensureTimeoutMs = 30_000,
   wslDistro = 'claude',
 } = {}) {
+  let currentDistro = wslDistro || 'claude'
   const legacyBase = `http://${legacyHost}:${legacyPort}`
   let ensurePromise = null
   let legacyChild = null
@@ -132,7 +133,7 @@ export function createDesktopBridge({
       // Starting claude-vnc is a no-op when already active, so an open Claude Desktop window stays intact.
       const child = spawnImpl(
         'wsl.exe',
-        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-novnc', 'claude-clip-sse', 'claude-x99-control'],
+        ['-d', currentDistro, '-u', 'root', '--', 'systemctl', 'start', 'us-killswitch', 'mihomo', 'claude-vnc', 'claude-novnc', 'claude-clip-sse', 'claude-x99-control'],
         { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
@@ -148,7 +149,7 @@ export function createDesktopBridge({
       // Stop only our noVNC proxy and bridge daemons. Keep claude-vnc (Xvnc :99 + Claude Desktop) and CLI networking alive.
       const child = spawnImpl(
         'wsl.exe',
-        ['-d', wslDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc'],
+        ['-d', currentDistro, '-u', 'root', '--', 'systemctl', 'stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc'],
         { stdio: 'ignore', windowsHide: true, env: { ...process.env } },
       )
       child.on?.('error', () => {})
@@ -177,7 +178,7 @@ export function createDesktopBridge({
       try {
         child = spawnImpl(
           'wsl.exe',
-          ['-d', wslDistro, '-u', 'root', '--', 'systemctl', ...args],
+          ['-d', currentDistro, '-u', 'root', '--', 'systemctl', ...args],
           { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env } },
         )
       } catch (error) {
@@ -225,7 +226,7 @@ export function createDesktopBridge({
     return { ...status, ok: true, action }
   }
 
-  function runWslAsUser(script, timeoutMs = 10_000, user = 'claude') {
+  function runWslAsUser(script, timeoutMs = 10_000, user = '') {
     return new Promise((resolve) => {
       if (process.platform !== 'win32') {
         resolve({ ok: false, stdout: '', stderr: 'unsupported platform' })
@@ -242,9 +243,12 @@ export function createDesktopBridge({
       }
       let child
       try {
+        const wslArgs = user
+          ? ['-d', currentDistro, '-u', user, '--', 'sh', '-s']
+          : ['-d', currentDistro, '--', 'sh', '-s']
         child = spawnImpl(
           'wsl.exe',
-          ['-d', wslDistro, '-u', user, '--', 'sh', '-s'],
+          wslArgs,
           { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env } },
         )
         // Pipe the script over stdin so wsl.exe never mangles quotes or $(...) substitutions.
@@ -264,17 +268,41 @@ export function createDesktopBridge({
     })
   }
 
+  const WSLG_ENV_PREAMBLE = [
+    'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"',
+    'MY_UID="$(id -u)"',
+    'export DISPLAY="${DISPLAY:-:0}"',
+    'export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"',
+    'if [ -S "/mnt/wslg/runtime-dir/wayland-0" ] && [ ! -S "/run/user/${MY_UID}/wayland-0" ]; then export XDG_RUNTIME_DIR="/mnt/wslg/runtime-dir"; else export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${MY_UID}}"; fi',
+    'if [ -S "/run/user/${MY_UID}/bus" ]; then export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/${MY_UID}/bus}"; fi',
+    'if [ -S "/mnt/wslg/PulseServer" ]; then export PULSE_SERVER="${PULSE_SERVER:-unix:/mnt/wslg/PulseServer}"; fi',
+    'if [ ! -S /tmp/.X11-unix/X0 ] && [ ! -S /mnt/wslg/.X11-unix/X0 ] && [ ! -S /mnt/wslg/runtime-dir/wayland-0 ]; then echo "NO_WSLG_SOCKET" >&2; exit 10; fi',
+  ]
+
+  const CLAUDE_PID_LOOP = [
+    'ME="$(id -un)"',
+    'for p in $(pgrep -u "$ME" -f "claude-desktop" 2>/dev/null); do',
+    '  [ -r "/proc/$p/cmdline" ] || continue',
+    '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
+    '  case "$cmd" in *"--type="*|*"chrome_crashpad_handler"*|*"pgrep"*|*"sh -s"*) continue ;; esac',
+    '  case "$cmd" in *"/claude-desktop"*|"claude-desktop"*) ;; *) continue ;; esac',
+  ]
+
+  async function readWslLogTail(logPath) {
+    const res = await runWslAsUser(`tail -n 6 "${logPath}" 2>/dev/null || true`, 3000)
+    return String(res.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 260)
+  }
+
   async function getWslgViewerStatus() {
     const script = [
+      'ME="$(id -un)"',
       'SHARED=inactive',
-      'if pgrep -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" >/dev/null 2>&1; then SHARED=active; fi',
+      'if pgrep -u "$ME" -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" >/dev/null 2>&1 || pgrep -u "$ME" -f "[v]ncviewer.*127\\.0\\.0\\.1:5999" >/dev/null 2>&1; then SHARED=active; fi',
       'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null | head -n 1 | tr -d "\\r\\n" || true)',
       'if [ -z "$VNC_SVC" ]; then VNC_SVC=inactive; fi',
       'NATIVE=inactive',
       'X99=inactive',
-      'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
-      '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
-      '  case "$cmd" in *"--type="*) continue ;; esac',
+      ...CLAUDE_PID_LOOP,
       '  disp=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DISPLAY=" | head -n 1 || true)',
       '  if [ "$disp" = "DISPLAY=:0" ]; then NATIVE=active; continue; fi',
       '  if [ -z "$disp" ] && [ "$VNC_SVC" != "active" ]; then',
@@ -320,10 +348,8 @@ export function createDesktopBridge({
     if (action === 'stop') {
       const stopScript = [
         'VNC_SVC=$(systemctl is-active claude-vnc 2>/dev/null | head -n 1 | tr -d "\\r\\n" || true)',
-      'if [ -z "$VNC_SVC" ]; then VNC_SVC=inactive; fi',
-        'for p in $(pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null); do',
-        '  cmd=$(tr "\\0" " " < "/proc/$p/cmdline" 2>/dev/null || true)',
-        '  case "$cmd" in *"--type="*) continue ;; esac',
+        'if [ -z "$VNC_SVC" ]; then VNC_SVC=inactive; fi',
+        ...CLAUDE_PID_LOOP,
         '  disp=$(tr "\\0" "\\n" < "/proc/$p/environ" 2>/dev/null | grep "^DISPLAY=" | head -n 1 || true)',
         '  if [ "$disp" = "DISPLAY=:0" ]; then kill "$p" 2>/dev/null || true; continue; fi',
         '  if [ -z "$disp" ] && [ "$VNC_SVC" != "active" ]; then',
@@ -348,32 +374,43 @@ export function createDesktopBridge({
 
     // Release :99 Xvnc, noVNC, bridges, and SingletonLock before launching the pure native WSLg :0 instance.
     nativeMode = true
-    await runWslAsUser('pkill -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 5000)
+    await runWslAsUser('ME="$(id -un)"; pkill -u "$ME" -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true; pkill -u "$ME" -f "[v]ncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 5000)
     await runWslSystemctl(['stop', 'claude-clip-sse', 'claude-x99-control', 'claude-novnc', 'claude-vnc'], 20_000)
     await runWslAsUser(
-      'for i in $(seq 1 20); do pgrep -u claude -f "^/usr/lib/claude-desktop/claude-desktop" >/dev/null 2>&1 || exit 0; sleep 0.25; done; pkill -9 -u claude -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null || true',
+      'ME="$(id -un)"; for i in $(seq 1 20); do pgrep -u "$ME" -f "^/usr/lib/claude-desktop/claude-desktop" >/dev/null 2>&1 || pgrep -u "$ME" -f "^/usr/bin/claude-desktop" >/dev/null 2>&1 || exit 0; sleep 0.25; done; pkill -9 -u "$ME" -f "^/usr/lib/claude-desktop/claude-desktop" 2>/dev/null || true; pkill -9 -u "$ME" -f "^/usr/bin/claude-desktop" 2>/dev/null || true',
       8000,
     )
 
     // Launch native WSLg Claude Desktop silently via setsid inside WSL so no Windows console window pops up,
     // resetting the :99-only GNOME accessibility toggle while passing NO extra CLI automation/X11 flags.
     const launchScript = [
-      'export DISPLAY=:0',
-      'export WAYLAND_DISPLAY=wayland-0',
-      'export XDG_RUNTIME_DIR=/run/user/1000',
-      'export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/1000/bus"',
+      ...WSLG_ENV_PREAMBLE,
+      'CLAUDE_BIN=""',
+      'for cand in /usr/local/bin/claude-desktop /usr/bin/claude-desktop /usr/lib/claude-desktop/claude-desktop; do',
+      '  if [ -x "$cand" ]; then CLAUDE_BIN="$cand"; break; fi',
+      'done',
+      'if [ -z "$CLAUDE_BIN" ]; then CLAUDE_BIN="$(command -v claude-desktop 2>/dev/null || true)"; fi',
+      'if [ -z "$CLAUDE_BIN" ]; then echo "NO_CLAUDE_DESKTOP" >&2; exit 12; fi',
       'gsettings set org.gnome.desktop.interface toolkit-accessibility false 2>/dev/null || true',
-      'setsid -f /usr/local/bin/claude-desktop </dev/null >/tmp/claude-desktop-wslg.log 2>&1',
+      'EXTRA_ARG=""',
+      'if [ "$CLAUDE_BIN" = "/usr/lib/claude-desktop/claude-desktop" ] || [ "$CLAUDE_BIN" = "/usr/bin/claude-desktop" ]; then',
+      '  if command -v gnome-keyring-daemon >/dev/null 2>&1 && ! pgrep -u "$MY_UID" -x gnome-keyring-daemon >/dev/null 2>&1; then',
+      '    eval "$(printf "\\n" | gnome-keyring-daemon --unlock --components=secrets 2>/dev/null)" || true',
+      '  fi',
+      '  EXTRA_ARG="--password-store=gnome-libsecret"',
+      'fi',
+      'setsid -f "$CLAUDE_BIN" $EXTRA_ARG </dev/null >/tmp/claude-desktop-wslg.log 2>&1',
     ].join('\n')
     const launchRes = await runWslAsUser(launchScript, 8000)
     if (!launchRes.ok) {
       nativeMode = false
-      return {
-        ok: false,
-        active: false,
-        nativeActive: false,
-        error: (launchRes.stderr || launchRes.stdout || '启动原生 WSLg Claude 失败').trim().slice(0, 240),
-      }
+      const rawErr = (launchRes.stderr || launchRes.stdout || '').trim()
+      const friendly = rawErr.includes('NO_WSLG_SOCKET')
+        ? '未检测到 WSLg 图形接口（请确认 %USERPROFILE%\\.wslconfig 中 guiApplications=true 且 WSL 已升级，修改后重启 WSL）'
+        : rawErr.includes('NO_CLAUDE_DESKTOP')
+          ? 'WSL 内未安装 claude-desktop，请先安装官方 Linux 版 Claude Desktop（或在「环境」执行一键初始化）'
+          : (rawErr || '启动原生 WSLg Claude 失败').slice(0, 240)
+      return { ok: false, active: false, nativeActive: false, error: friendly }
     }
 
     let status = { ok: true, active: false, nativeActive: false }
@@ -384,7 +421,12 @@ export function createDesktopBridge({
     }
     if (!status.nativeActive) {
       nativeMode = false
-      return { ...status, ok: false, error: '原生 WSLg Claude 启动后未检测到存活进程' }
+      const tail = await readWslLogTail('/tmp/claude-desktop-wslg.log')
+      return {
+        ...status,
+        ok: false,
+        error: tail ? `原生 WSLg Claude 启动后退出：${tail}` : '原生 WSLg Claude 启动后未检测到存活进程（查看 WSL /tmp/claude-desktop-wslg.log）',
+      }
     }
     nativeMode = true
     return { ...status, ok: true, action }
@@ -395,7 +437,7 @@ export function createDesktopBridge({
       return { ok: false, error: 'action must be start or stop' }
     }
     if (action === 'stop') {
-      await runWslAsUser('pkill -u claude -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 6000)
+      await runWslAsUser('ME="$(id -un)"; pkill -u "$ME" -f "[x]tigervncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true; pkill -u "$ME" -f "[v]ncviewer.*127\\.0\\.0\\.1:5999" 2>/dev/null || true', 6000)
       await sleep(250)
       const status = await getWslgViewerStatus()
       return { ...status, ok: !status.active, action }
@@ -413,27 +455,34 @@ export function createDesktopBridge({
       10_000,
     )
     if (!readyWait.ok) {
-      return { ok: false, active: false, error: 'WSL :99 VNC 端口 (5999) 未就绪' }
+      return { ok: false, active: false, error: 'WSL :99 VNC 端口 (5999) 未就绪，请先在「环境」执行一键初始化' }
     }
     // Launch xtigervncviewer silently via setsid inside WSL so no Windows console window pops up.
     const viewerScript = [
-      'export DISPLAY=:0',
-      'export WAYLAND_DISPLAY=wayland-0',
-      'export XDG_RUNTIME_DIR=/run/user/1000',
-      'setsid -f /usr/bin/xtigervncviewer -Shared -SecurityTypes None -RemoteResize=0 -FullColor 127.0.0.1:5999 </dev/null >/tmp/wslg-vnc-viewer.log 2>&1',
+      ...WSLG_ENV_PREAMBLE,
+      'VIEWER_BIN="$(command -v xtigervncviewer 2>/dev/null || command -v vncviewer 2>/dev/null || true)"',
+      'if [ -z "$VIEWER_BIN" ]; then echo "NO_VNCVIEWER" >&2; exit 13; fi',
+      'setsid -f "$VIEWER_BIN" -Shared -SecurityTypes None -RemoteResize=0 -FullColor 127.0.0.1:5999 </dev/null >/tmp/wslg-vnc-viewer.log 2>&1',
     ].join('\n')
     const launchRes = await runWslAsUser(viewerScript, 8000)
     if (!launchRes.ok) {
-      return {
-        ok: false,
-        active: false,
-        error: (launchRes.stderr || launchRes.stdout || 'WSLg xtigervncviewer 启动失败').trim().slice(0, 240),
-      }
+      const rawErr = (launchRes.stderr || launchRes.stdout || '').trim()
+      const friendly = rawErr.includes('NO_WSLG_SOCKET')
+        ? '未检测到 WSLg 图形接口（请确认 %USERPROFILE%\\.wslconfig 中 guiApplications=true 且 WSL 已升级，修改后重启 WSL）'
+        : rawErr.includes('NO_VNCVIEWER')
+          ? 'WSL 内未安装 xtigervncviewer（请在「环境」一键初始化，或在 WSL 执行 sudo apt install -y tigervnc-viewer）'
+          : (rawErr || 'WSLg xtigervncviewer 启动失败').slice(0, 240)
+      return { ok: false, active: false, error: friendly }
     }
     await sleep(900)
     const status = await getWslgViewerStatus()
     if (!status.active) {
-      return { ok: false, active: false, error: 'WSLg xtigervncviewer 启动后立即退出' }
+      const tail = await readWslLogTail('/tmp/wslg-vnc-viewer.log')
+      return {
+        ...status,
+        ok: false,
+        error: tail ? `WSLg 共享窗口启动后退出：${tail}` : 'WSLg xtigervncviewer 启动后立即退出（查看 WSL /tmp/wslg-vnc-viewer.log）',
+      }
     }
     return { ...status, ok: true, action }
   }
@@ -444,7 +493,7 @@ export function createDesktopBridge({
     }
     const launchFallback = () => {
       try {
-        const fb = spawnImpl('cmd.exe', ['/c', 'start', '', 'wsl.exe', '-d', wslDistro, '-u', 'claude', '--cd', '/home/claude'], {
+        const fb = spawnImpl('cmd.exe', ['/c', 'start', '', 'wsl.exe', '-d', currentDistro, '--cd', '~'], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
@@ -454,17 +503,17 @@ export function createDesktopBridge({
       } catch { /* ignore */ }
     }
     try {
-      const child = spawnImpl('wt.exe', ['wsl.exe', '-d', wslDistro, '-u', 'claude', '--cd', '/home/claude'], {
+      const child = spawnImpl('wt.exe', ['wsl.exe', '-d', currentDistro, '--cd', '~'], {
         detached: true,
         stdio: 'ignore',
         windowsHide: false,
       })
       child.on?.('error', launchFallback)
       child.unref?.()
-    return { ok: true, distro: wslDistro, terminal: 'windows-terminal' }
+      return { ok: true, distro: currentDistro, terminal: 'windows-terminal' }
     } catch {
       launchFallback()
-      return { ok: true, distro: wslDistro, terminal: 'wsl-console' }
+      return { ok: true, distro: currentDistro, terminal: 'wsl-console' }
     }
   }
 
@@ -667,20 +716,26 @@ export function createDesktopBridge({
 
     const startScript = [
       'set -e',
-      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+      'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"',
       'if [ ! -x /usr/local/bin/wsl-gps-guard.mjs ]; then echo "MISSING_SCRIPT" >&2; exit 2; fi',
+      'NODE_BIN="$(command -v node 2>/dev/null || echo /usr/bin/node)"',
+      'if [ ! -x "$NODE_BIN" ]; then echo "MISSING_NODE" >&2; exit 3; fi',
+      'NODE_MAJOR="$("$NODE_BIN" -p "process.versions.node.split(\'.\')[0]" 2>/dev/null || echo 0)"',
+      'if [ "$NODE_MAJOR" -lt 22 ] 2>/dev/null; then echo "NODE_TOO_OLD:$NODE_MAJOR" >&2; exit 4; fi',
       'if [ -f /tmp/wsl-gps-guard.pid ]; then',
       '  OLD=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
       '  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then kill -TERM "$OLD" 2>/dev/null || true; sleep 0.4; fi',
       '  rm -f /tmp/wsl-gps-guard.pid',
       'fi',
       'read -r GPS_LAT GPS_LON GPS_ALT GPS_ACC <<EOF',
-      '$(/usr/bin/node -e \'const fs=require("fs"),p=process.env.HOME+"/.config/claude-zh-gps.json";let c={latitude:40.70615,longitude:-74.01687,altitude:12,jitterMeters:15,accuracyMin:60,accuracyMax:140};try{if(fs.existsSync(p))c={...c,...JSON.parse(fs.readFileSync(p,"utf8").replace(/^\\uFEFF/,""))}}catch{};const g=()=>Math.sqrt(-2*Math.log(Math.max(1e-7,Math.random())))*Math.cos(2*Math.PI*Math.random()),R=Math.max(0,+c.jitterMeters||0),sig=R/2.2;let dx=sig>0?g()*sig:0,dy=sig>0?g()*sig:0,d=Math.hypot(dx,dy);if(R>0&&d>R){dx*=R/d;dy*=R/d;}const lat=+c.latitude+dy/111320,lon=+c.longitude+dx/Math.max(1,111320*Math.cos(+c.latitude*Math.PI/180)),min=Math.max(10,+c.accuracyMin||60),max=Math.max(min,+c.accuracyMax||140),mid=min+(max-min)*0.45,acc=Math.round(Math.min(Math.max(mid+g()*Math.max(4,(max-min)*0.22),min),max));console.log(lat.toFixed(6),lon.toFixed(6),Number(c.altitude??12),acc);\')',
+      '$("$NODE_BIN" -e \'const fs=require("fs"),p=process.env.HOME+"/.config/claude-zh-gps.json";let c={latitude:40.70615,longitude:-74.01687,altitude:12,jitterMeters:15,accuracyMin:60,accuracyMax:140};try{if(fs.existsSync(p))c={...c,...JSON.parse(fs.readFileSync(p,"utf8").replace(/^\\uFEFF/,""))}}catch{};const g=()=>Math.sqrt(-2*Math.log(Math.max(1e-7,Math.random())))*Math.cos(2*Math.PI*Math.random()),R=Math.max(0,+c.jitterMeters||0),sig=R/2.2;let dx=sig>0?g()*sig:0,dy=sig>0?g()*sig:0,d=Math.hypot(dx,dy);if(R>0&&d>R){dx*=R/d;dy*=R/d;}const lat=+c.latitude+dy/111320,lon=+c.longitude+dx/Math.max(1,111320*Math.cos(+c.latitude*Math.PI/180)),min=Math.max(10,+c.accuracyMin||60),max=Math.max(min,+c.accuracyMax||140),mid=min+(max-min)*0.45,acc=Math.round(Math.min(Math.max(mid+g()*Math.max(4,(max-min)*0.22),min),max));console.log(lat.toFixed(6),lon.toFixed(6),Number(c.altitude??12),acc);\')',
       'EOF',
-      'printf "%s\\n%s\\n%s\\n%s\\n" "$GPS_LAT" "$GPS_LON" "$GPS_ALT" "$GPS_ACC" | sudo -n tee /etc/geolocation >/dev/null',
-      'sudo -n chmod 644 /etc/geolocation',
-      'sudo -n systemctl start geoclue.service 2>/dev/null || true',
-      'GPS_LAT="$GPS_LAT" GPS_LON="$GPS_LON" GPS_ACC="$GPS_ACC" setsid -f /usr/bin/node /usr/local/bin/wsl-gps-guard.mjs </dev/null >/tmp/wsl-gps-guard.log 2>&1',
+      'if sudo -n true 2>/dev/null; then',
+      '  printf "%s\\n%s\\n%s\\n%s\\n" "$GPS_LAT" "$GPS_LON" "$GPS_ALT" "$GPS_ACC" | sudo -n tee /etc/geolocation >/dev/null || true',
+      '  sudo -n chmod 644 /etc/geolocation 2>/dev/null || true',
+      '  sudo -n systemctl start geoclue.service 2>/dev/null || true',
+      'fi',
+      'GPS_LAT="$GPS_LAT" GPS_LON="$GPS_LON" GPS_ACC="$GPS_ACC" setsid -f "$NODE_BIN" /usr/local/bin/wsl-gps-guard.mjs </dev/null >/tmp/wsl-gps-guard.log 2>&1',
       'for i in $(seq 1 15); do',
       '  if [ -f /tmp/wsl-gps-guard.pid ]; then',
       '    NP=$(head -n 1 /tmp/wsl-gps-guard.pid 2>/dev/null | tr -d "[:space:]")',
@@ -697,8 +752,12 @@ export function createDesktopBridge({
         ok: false,
         active: false,
         error: detail.includes('MISSING_SCRIPT')
-          ? 'WSL 内未找到 /usr/local/bin/wsl-gps-guard.mjs'
-          : (detail || '启动 GPS 模拟失败').slice(0, 220),
+          ? 'WSL 内未找到 /usr/local/bin/wsl-gps-guard.mjs（请在「环境」执行一键初始化）'
+          : detail.includes('MISSING_NODE')
+            ? 'WSL 内未安装 Node.js 22+（GPS 守卫需要内置 WebSocket）'
+            : detail.includes('NODE_TOO_OLD')
+              ? `WSL 内 Node.js 版本过低（${detail.match(/NODE_TOO_OLD:(\d+)/)?.[1] || '?'}），GPS 守卫需要 Node.js 22+`
+              : (detail || '启动 GPS 模拟失败').slice(0, 220),
       }
     }
     await sleep(450)
@@ -969,6 +1028,9 @@ export function createDesktopBridge({
     controlGps,
     saveGpsConfig,
     detectGpsFromIp,
+    setDistro(nextDistro) {
+      if (typeof nextDistro === 'string' && nextDistro.trim()) currentDistro = nextDistro.trim()
+    },
     isAutoStartSuppressed: () => autoStartSuppressed,
     stop,
   }

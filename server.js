@@ -4201,6 +4201,9 @@ function typeIntoWslClaude(enText, speedMode = "slow", autoSend = false, targetH
     const b64 = Buffer.from(enText, "utf8").toString("base64");
     const sendFlag = autoSend ? "1" : "0";
     const exePath = path.join(__dirname, "type-claude.exe");
+    if (!fs.existsSync(exePath)) {
+      return reject(new Error("缺少 type-claude.exe：请先重新执行 dotnet publish 或下载完整 Release 包"));
+    }
     const args = [b64, baseDelay, sendFlag];
     if (/^\d+$/.test(String(targetHwnd || "").trim())) {
       args.push(String(targetHwnd).trim());
@@ -5210,6 +5213,9 @@ const server = http.createServer(async (req, res) => {
       'echo "SCRIPTS=$([ -x /usr/local/bin/x99-human-type.js ] && [ -x /usr/local/bin/x99-auto-copy.py ] && [ -x /usr/local/bin/x99-clip-watch.py ] && [ -x /usr/local/bin/x99-grab-chat.py ] && [ -x /usr/local/bin/x99_human_core.py ] && [ -x /usr/local/bin/x99-control.py ] && [ -x /usr/local/bin/x99-session.py ] && [ -x /usr/local/bin/x99-a11y.py ] && [ -x /usr/local/bin/claude-web-api.py ] && [ -x /usr/local/bin/patch-novnc.py ] && [ -f /usr/local/share/claude-copy-tpl.png ] && echo ok || echo missing)"',
       'echo "NOVNC_PATCH=$(grep -q hwcursor2 /usr/share/novnc/core/rfb.js 2>/dev/null && [ -f /usr/share/novnc/vnc_clean.html ] && echo ok || echo missing)"',
       'echo "CLAUDE_BIN=$(command -v claude-desktop >/dev/null 2>&1 && command -v claude >/dev/null 2>&1 && echo ok || echo missing)"',
+      'echo "WSLG=$( ([ -S /tmp/.X11-unix/X0 ] || [ -S /mnt/wslg/.X11-unix/X0 ] || [ -S /mnt/wslg/runtime-dir/wayland-0 ]) && echo ok || echo missing )"',
+      'echo "VNCVIEWER=$( (command -v xtigervncviewer >/dev/null 2>&1 || command -v vncviewer >/dev/null 2>&1) && echo ok || echo missing )"',
+      'echo "GPS_GUARD=$([ -x /usr/local/bin/wsl-gps-guard.mjs ] && echo ok || echo missing)"',
     ].join("; ");
 
     const [wslRes, netProbe, wslChromeProbe] = await Promise.all([
@@ -5295,7 +5301,9 @@ const server = http.createServer(async (req, res) => {
       id: "scripts",
       name: "Claude 套件与拟人自动化脚本",
       ok: kv.SCRIPTS === "ok" && kv.CLAUDE_BIN === "ok",
-      detail: kv.SCRIPTS === "ok" && kv.CLAUDE_BIN === "ok" ? "claude-desktop / CLI / 拟人打字与 FFT 复制脚本齐全" : `脚本=${kv.SCRIPTS || "缺失"} · Claude=${kv.CLAUDE_BIN || "缺失"}`,
+      detail: kv.SCRIPTS === "ok" && kv.CLAUDE_BIN === "ok"
+        ? `claude-desktop / CLI / 拟人打字与 FFT 复制脚本齐全 · WSLg=${kv.WSLG || "未知"} · xtigervncviewer=${kv.VNCVIEWER || "未知"} · GPS=${kv.GPS_GUARD || "未知"}`
+        : `脚本=${kv.SCRIPTS || "缺失"} · Claude=${kv.CLAUDE_BIN || "缺失"} · WSLg=${kv.WSLG || "未知"} · xtigervncviewer=${kv.VNCVIEWER || "未知"}`,
     });
 
     const cfg = loadConfig();
@@ -6201,37 +6209,45 @@ const server = http.createServer(async (req, res) => {
       "x99-a11y.py",
       "claude-web-api.py",
       "patch-novnc.py",
+      "wsl-gps-guard.mjs",
     ];
     const unitsDir = path.join(scriptsWin, "systemd");
     const unitFiles = fs.existsSync(unitsDir)
       ? fs.readdirSync(unitsDir).filter((n) => n.endsWith(".service")).sort()
       : [];
-    const initSteps = ["sudo loginctl enable-linger claude 2>/dev/null || true"];
+    const initSteps = ['WSL_USER="$(id -un)"', 'WSL_HOME="$HOME"', 'sudo loginctl enable-linger "$WSL_USER" 2>/dev/null || true'];
     for (const f of shFiles) {
       const src = shQ(`${scriptsDir}/${f}`);
       initSteps.push(
         `if [ -f ${src} ]; then tr -d '\\r' < ${src} > /tmp/${f} && sudo mv /tmp/${f} /usr/local/bin/${f} && sudo chmod +x /usr/local/bin/${f}; fi`
       );
     }
-    initSteps.push("sudo chmod +x /usr/local/bin/x99-* /usr/local/bin/claude-web-api.py /usr/local/bin/patch-novnc.py 2>/dev/null || true");
+    const cdWrapper = shQ(`${scriptsDir}/claude-desktop.sh`);
+    initSteps.push(
+      `if [ -f ${cdWrapper} ] && [ ! -x /usr/local/bin/claude-desktop ]; then tr -d '\\r' < ${cdWrapper} > /tmp/claude-desktop && sudo mv /tmp/claude-desktop /usr/local/bin/claude-desktop && sudo chmod +x /usr/local/bin/claude-desktop; fi`
+    );
+    initSteps.push("sudo chmod +x /usr/local/bin/x99-* /usr/local/bin/claude-web-api.py /usr/local/bin/patch-novnc.py /usr/local/bin/wsl-gps-guard.mjs 2>/dev/null || true");
     // :99 桌面增强：Chrome 渲染包装（Mesa/D3D12）、Chrome 窗口化桌面项、底部任务栏 tint2 配置
     const gcWrapper = shQ(`${scriptsDir}/google-chrome-wsl.sh`);
     const tint2Cfg = shQ(`${scriptsDir}/tint2rc`);
     const gcDesktop = shQ(`${scriptsDir}/google-chrome.desktop`);
     initSteps.push(
       `if [ -f ${gcWrapper} ]; then tr -d '\\r' < ${gcWrapper} > /tmp/google-chrome-wsl && sudo mv /tmp/google-chrome-wsl /usr/local/bin/google-chrome-wsl && sudo chmod +x /usr/local/bin/google-chrome-wsl; fi`,
-      `if [ -f ${gcDesktop} ]; then mkdir -p /home/claude/.local/share/applications && tr -d '\\r' < ${gcDesktop} > /home/claude/.local/share/applications/google-chrome.desktop; fi`,
-      `if [ -f ${tint2Cfg} ]; then mkdir -p /home/claude/.config/tint2 && tr -d '\\r' < ${tint2Cfg} > /home/claude/.config/tint2/tint2rc; fi`
+      `if [ -f ${gcDesktop} ]; then mkdir -p "$WSL_HOME/.local/share/applications" && tr -d '\\r' < ${gcDesktop} > "$WSL_HOME/.local/share/applications/google-chrome.desktop"; fi`,
+      `if [ -f ${tint2Cfg} ]; then mkdir -p "$WSL_HOME/.config/tint2" && tr -d '\\r' < ${tint2Cfg} > "$WSL_HOME/.config/tint2/tint2rc"; fi`
     );
     // Thunar 启动时会同步等 xdg-desktop-portal；用户 systemd 默认没有 DISPLAY，
     // portal-gtk 激活失败会让 D-Bus StartServiceByName 卡满 25 秒。固定写入 DISPLAY=:99。
     initSteps.push(
-      "mkdir -p /home/claude/.config/systemd/user/xdg-desktop-portal-gtk.service.d",
-      "printf '[Service]\\nEnvironment=DISPLAY=:99\\nEnvironment=GDK_BACKEND=x11\\n' > /home/claude/.config/systemd/user/xdg-desktop-portal-gtk.service.d/10-display.conf",
+      'mkdir -p "$WSL_HOME/.config/systemd/user/xdg-desktop-portal-gtk.service.d"',
+      'printf \'[Service]\\nEnvironment=DISPLAY=:99\\nEnvironment=GDK_BACKEND=x11\\n\' > "$WSL_HOME/.config/systemd/user/xdg-desktop-portal-gtk.service.d/10-display.conf"',
       "systemctl --user daemon-reload >/dev/null 2>&1 || true; systemctl --user reset-failed xdg-desktop-portal-gtk >/dev/null 2>&1 || true; systemctl --user start xdg-desktop-portal-gtk >/dev/null 2>&1 || true"
     );
     if (!syncOnly) {
       initSteps.push("if ! dpkg -s tint2 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tint2; fi");
+      initSteps.push("if ! command -v xtigervncviewer >/dev/null 2>&1 && ! command -v vncviewer >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tigervnc-viewer; fi");
+      initSteps.push("if ! dpkg -s geoclue-2.0 >/dev/null 2>&1; then sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends geoclue-2.0 && sudo systemctl stop geoclue.service 2>/dev/null || true; sudo systemctl disable geoclue.service 2>/dev/null || true; fi");
+      initSteps.push("if [ -d /etc/geoclue/conf.d ] && [ ! -f /etc/geoclue/conf.d/99-claude-zh-static.conf ]; then printf '[network-nmea]\\nenable=false\\n\\n[3g]\\nenable=false\\n\\n[cdma]\\nenable=false\\n\\n[modem-gps]\\nenable=false\\n\\n[wifi]\\nenable=false\\nsubmit-data=false\\n\\n[compass]\\nenable=false\\n\\n[static-source]\\nenable=true\\n' | sudo tee /etc/geoclue/conf.d/99-claude-zh-static.conf >/dev/null; fi");
     }
     initSteps.push("if [ -x /usr/local/bin/patch-novnc.py ]; then sudo python3 /usr/local/bin/patch-novnc.py; fi");
     if (!syncOnly) {
